@@ -1111,7 +1111,7 @@ async def start_workflow_endpoint(
         .first()
     )
 
-    if not run or run.status in ("COMPLETED", "FAILED"):
+    if not run or run.status in ("COMPLETED", "FAILED", "CANCELLED"):
         run = WorkflowRunORM(
             project_id=project.id,
             current_phase="SPECIFICATION",
@@ -1120,6 +1120,9 @@ async def start_workflow_endpoint(
 
         db.add(run)
 
+        db.commit()
+    else:
+        run.status = "RUNNING"
         db.commit()
 
     save_chat_message(db, project.id, "user", req.user_requirement)
@@ -1337,7 +1340,7 @@ async def start_workflow_multipart_endpoint(
         .first()
     )
 
-    if not run or run.status in ("COMPLETED", "FAILED"):
+    if not run or run.status in ("COMPLETED", "FAILED", "CANCELLED"):
         run = WorkflowRunORM(
             project_id=project.id,
             current_phase="SPECIFICATION",
@@ -1346,6 +1349,9 @@ async def start_workflow_multipart_endpoint(
 
         db.add(run)
 
+        db.commit()
+    else:
+        run.status = "RUNNING"
         db.commit()
 
     save_chat_message(db, project.id, "user", full_requirement)

@@ -34,18 +34,30 @@ def _is_agent_enabled(state: WorkflowState, agent_num: int) -> bool:
 def route_entry(state: WorkflowState) -> str:
     if state.get("is_cancelled"):
         return END
-    # If security is already approved or project is at release stage, go straight to release
-    if state.get("security_approved") or state.get("current_phase") == "RELEASE":
+
+    phase = state.get("current_phase")
+    # Resumption routes after human approval:
+    if phase in ("RELEASE", "COMPLETED"):
         return "release_approval_gate"
-    if state.get("qa_approved") and not state.get("security_approved"):
+    if phase == "SECURITY_AUDIT":
         return "check_security"
-    if _is_agent_enabled(state, 1) and not state.get("spec_approved"):
+    if phase == "QA_VERIFICATION":
+        return "qa_engineer" if _is_agent_enabled(state, 4) else "check_security"
+    if phase == "DEVELOPMENT":
+        if _is_agent_enabled(state, 2) and state.get("requires_mock_vendor", True) and not state.get("mock_approved"):
+            return "mock_developer"
+        if _is_agent_enabled(state, 3):
+            return "main_coder"
+        return "qa_engineer" if _is_agent_enabled(state, 4) else "check_security"
+
+    # Default / Fresh run entry point:
+    if _is_agent_enabled(state, 1):
         return "doc_reviewer"
-    if _is_agent_enabled(state, 2) and state.get("requires_mock_vendor", True) and not state.get("mock_approved"):
+    if _is_agent_enabled(state, 2) and state.get("requires_mock_vendor", True):
         return "mock_developer"
-    if _is_agent_enabled(state, 3) and not state.get("code_approved"):
+    if _is_agent_enabled(state, 3):
         return "main_coder"
-    if _is_agent_enabled(state, 4) and not state.get("qa_approved"):
+    if _is_agent_enabled(state, 4):
         return "qa_engineer"
     return "check_security"
 
@@ -215,6 +227,8 @@ class WorkflowGraphBuilder:
                 "main_coder": "main_coder",
                 "qa_engineer": "qa_engineer",
                 "check_security": "check_security",
+                "release_approval_gate": "release_approval_gate",
+                END: END,
             },
         )
         workflow.add_edge("doc_reviewer", "spec_approval_gate")

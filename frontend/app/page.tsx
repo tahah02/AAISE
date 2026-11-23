@@ -505,6 +505,50 @@ export default function WorkspacePage() {
     }
   };
 
+  const handleQuickGitPush = async (defaultUrl: string = "") => {
+    const repoUrl = prompt(
+      "Enter your remote Git repository URL (e.g. https://github.com/username/my-repo.git):",
+      defaultUrl
+    );
+    if (repoUrl && repoUrl.trim()) {
+      const trimmed = repoUrl.trim();
+      const pushCommand = trimmed.startsWith("push") ? trimmed : `push ${trimmed}`;
+      if (!isSubmitting) {
+        setIsSubmitting(true);
+        const userMsg: ChatMessage = {
+          id: `user-${Date.now()}`,
+          sender: "user",
+          senderName: "You",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: pushCommand,
+        };
+        setMessages((prev) => [...prev, userMsg]);
+        try {
+          const resp = await startWorkflow({
+            project_id: selectedProject?.id,
+            user_requirement: pushCommand,
+          });
+          if (resp.assistant_reply) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `assistant-${Date.now()}`,
+                sender: "assistant",
+                senderName: "AAISE Assistant",
+                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                text: resp.assistant_reply,
+              },
+            ]);
+          }
+        } catch (err: any) {
+          alert("Git push failed: " + (err?.message || err));
+        } finally {
+          setIsSubmitting(false);
+        }
+      }
+    }
+  };
+
   // Auto-scroll to bottom of chat
   useEffect(() => {
     if (messages.length > 0) {
@@ -1711,9 +1755,9 @@ export default function WorkspacePage() {
                           handleDeleteProject(p.id, p.name);
                         }}
                         title={`Delete project ${p.name}`}
-                        className="opacity-0 group-hover:opacity-100 hover:text-rose-400 text-slate-500 p-1 rounded hover:bg-slate-800/80 transition shrink-0 ml-1"
+                        className="text-rose-400 hover:text-rose-300 p-1 rounded hover:bg-rose-500/20 transition shrink-0 ml-1"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </button>
 
                     </div>
@@ -2340,6 +2384,29 @@ export default function WorkspacePage() {
                             <span className="text-[10px] text-slate-500 truncate max-w-[170px]" title={`${m.telemetry.provider || ''}: ${m.telemetry.model}`}>
                               {m.telemetry.model}
                             </span>
+                          </div>
+                        )}
+
+                        {/* Interactive GitHub Push Quick Action Card */}
+                        {(m.text?.includes("Would you like to push this release to GitHub") || (m as any).metadata?.is_release_completed) && (
+                          <div className="mt-3 pt-3 border-t border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-blue-950/40 via-cyan-950/20 to-transparent p-3 rounded-xl border border-blue-500/30">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="h-8 w-8 rounded-lg bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400 shrink-0">
+                                <GitBranch className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-semibold text-white truncate">Push Release to Remote Git</div>
+                                <div className="text-[10px] text-slate-400 truncate">Upload branch <code className="text-cyan-300">develop</code> to GitHub / GitLab</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickGitPush()}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer"
+                            >
+                              <Play className="h-3 w-3 fill-current" />
+                              <span>🚀 Push to GitHub</span>
+                            </button>
                           </div>
                         )}
 

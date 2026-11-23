@@ -415,6 +415,7 @@ class OrchestratorService:
         initial_state: WorkflowState = {
             "project_id": str(project_id),
             "workflow_run_id": str(run.id),
+            "current_phase": run.current_phase,
             "workspace_path": workspace_path,
             "target_framework": project.target_framework,
             "user_requirement": user_requirement,
@@ -1375,7 +1376,23 @@ class OrchestratorService:
                 release_msg = f"⚠️ Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
             else:
                 run.status = "COMPLETED"
-                release_msg = "Project built and verified successfully. Code is ready in channel-app repository."
+                repo_note = (
+                    "\n*(If pushing both repositories: `channel: <channel_repo_url> mock: <mock_vendor_url>`)*"
+                    if has_mock
+                    else ""
+                )
+                release_msg = (
+                    f"### 🚀 Release Promotion Completed Successfully!\n\n"
+                    f"- **Release Tag**: `{manifest.release_tag}`\n"
+                    f"- **Target Framework**: `{project.target_framework or 'Generic'}`\n"
+                    f"- **Integration Branch**: `develop`\n"
+                    f"- **Quality Gates**: Specifications, Implementation, Contract QA & Security Audit Verified ✅\n\n"
+                    f"---\n\n"
+                    f"### 🌐 Would you like to push this release to GitHub / GitLab?\n\n"
+                    f"To push the verified codebase directly to your remote repository, reply with your repository URL:\n\n"
+                    f"`push https://github.com/your-username/your-repo.git`{repo_note}\n\n"
+                    f"*(Or click the **🚀 Push to GitHub** button below)*"
+                )
 
             # Dynamically synthesize root README.md and startup scripts in workspace
             workspace_dir = Path(s["workspace_path"])
@@ -1468,6 +1485,7 @@ class OrchestratorService:
                 project_id,
                 "assistant",
                 release_msg,
+                metadata={"is_release_completed": True, "release_tag": manifest.release_tag},
             )
 
             self.db.flush()

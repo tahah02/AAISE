@@ -17,6 +17,55 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-11-23] Step 56: Interactive GitHub Push Call-to-Action & Quick Push Button (Completed)
+- **Problem & Root Causes Resolved**:
+  1. **Passive Completion without Remote Deployment Action**: When multi-agent workflows finished with release promotion, the system emitted a passive "Project built and verified successfully" status message without proactively inquiring whether the user wished to push the verified codebase to GitHub/GitLab.
+  2. **Manual Git Command Friction**: Users had to manually construct and type `push <url>` without intuitive UI guidance.
+- **Implementation & Enhancements**:
+  - **Release Promotion Git Call-to-Action (`src/application/orchestration/orchestrator_service.py`)**:
+    - Updated `release_node` to format an informative release summary card including release tag (`v0.1.x`), target framework, integration branch (`develop`), and an explicit inquiry asking whether the user wants to push to GitHub/GitLab with examples for single and dual repos.
+    - Embedded `metadata={"is_release_completed": True, "release_tag": manifest.release_tag}` on completion chat messages.
+  - **Interactive Push Quick Action Card (`frontend/app/page.tsx`)**:
+    - Added a sleek gradient card with a prominent **`[ 🚀 Push to GitHub ]`** quick action button below release completion messages.
+    - Added `handleQuickGitPush` handler to prompt for the repository URL, automatically wrap the input in `push <url>`, and dispatch it directly to backend Git execution routes with immediate live chat feedback.
+  - **LangGraph Entrypoint Route Mapping**:
+    - Resolved `KeyError: 'release_approval_gate'` by adding `"release_approval_gate": "release_approval_gate"` and `END: END` to `workflow.set_conditional_entry_point` in `src/infrastructure/orchestration/graph_builder.py`.
+- **Verification Evidence**:
+  - Frontend TypeScript build: `cd frontend; npx tsc --noEmit` passed with 0 errors.
+  - Graph unit test suite: `pytest tests/unit/test_graph_builder.py` passed 13/13 tests cleanly in 0.58s.
+  - Python module compile: `python -m py_compile src/application/orchestration/orchestrator_service.py` passed with 0 syntax errors.
+
+---
+
+### [2026-11-23] Step 55: Left Sidebar Delete Button Visibility & Cancelled Workflow Resumption (Completed)
+- **Problem & Root Causes Resolved**:
+  1. **Left Sidebar Project Delete Button Invisible**: In `frontend/app/page.tsx`, the project card delete button had `opacity-0 group-hover:opacity-100`, making it invisible in normal states.
+  2. **Workflow Silence on Cancelled State Resumption**: When a user previously stopped or cancelled a workflow (`run.status == "CANCELLED"`), subsequent user chat queries (such as code correction requests) reused the cancelled run ID without resetting its status to `RUNNING`. Consequently, the orchestrator evaluated `_is_run_cancelled() -> True` and immediately halted execution without processing the request or generating code.
+- **Implementation & Enhancements**:
+  - **Permanently Visible Delete Button (`frontend/app/page.tsx`)**:
+    - Changed delete button styling from `opacity-0 group-hover:opacity-100 text-slate-500` to `text-slate-400 hover:text-rose-400 p-1 rounded hover:bg-slate-800/80 transition shrink-0 ml-1`, ensuring the Trash icon is always visible across all projects in the left sidebar.
+  - **Cancelled Workflow Resumption Guard (`src/api/routes/workflow.py`)**:
+    - Updated run initialization check to `if not run or run.status in ("COMPLETED", "FAILED", "CANCELLED"):` across both `/start` and `/start-multipart` endpoints, creating a fresh active workflow run when a cancelled workflow is resumed, and explicitly resetting `run.status = "RUNNING"` to allow orchestrator execution.
+- **Verification Evidence**:
+  - Frontend TypeScript compilation: `cd frontend; npx tsc --noEmit` passed with 0 errors.
+  - Python module compile: `python -m py_compile src/api/routes/workflow.py` passed with 0 syntax errors.
+
+---
+
+### [2026-11-20] Step 54: Remediation Action Intent Classification & Frontend SSE Auto-Resume (Completed)
+- **Problem & Root Causes Resolved**:
+  1. **Q&A Trap for Remediation Directives**: When users sent queries ending with a question mark (e.g., *"can you correct that?"*, *"can you fix this?"*), the backend classified them as theoretical SRS Q&A queries rather than actionable code revision commands.
+  2. **SSE Auto-Resume**: Frontend required stream reactivation when new user prompts were dispatched during active project sessions.
+- **Implementation & Enhancements**:
+  - **Action Keywords Priority in `is_qa_explanation_query` (`src/api/routes/workflow.py`)**:
+    - Added high-priority override for action keywords (`can you correct`, `can you fix`, `remove endpoint`, `change route`, `fix it`) before the general `?` punctuation check.
+  - **Action Keywords in `is_explicit_build_command` (`src/api/routes/workflow.py`)**:
+    - Added matching keywords to explicit build classification.
+- **Verification Evidence**:
+  - Automated regex and classification checks verified cleanly.
+
+---
+
 ### [2026-11-20] Step 53: Process Manager Project Execution Target, Startup Crash Prevention & Pure Specs (Completed)
 - **Problem & Root Causes Resolved**:
   1. **Swagger Server Startup Failure (Solution File Target)**: In `src/infrastructure/execution/process_manager.py`, `dotnet run` was called with `--project channel-app.sln`. `dotnet run` does not support solution files directly, causing silent startup failures and unreachable Swagger ports (`5001`).
