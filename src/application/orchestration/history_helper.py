@@ -38,7 +38,10 @@ def fetch_conversation_history(
             except Exception:
                 pass
 
-        if content.startswith("Analyzing requested changes for") or content.startswith("⚠️ Workflow Execution Error:"):
+        if (
+            content.startswith("Analyzing requested changes for")
+            or content.startswith("Workflow Execution Error:")
+        ):
             continue
 
         role = "user" if msg.sender_type.lower() == "user" else "assistant"

@@ -17,6 +17,154 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-11-23] Step 64: Interactive Tech Stack / Language Clarification Gatekeeper (Completed)
+- **Problem**:
+  - When user requirements for a new project/API omitted the target language (e.g. `"create a api strudent, with nth tier architerue , using sqllite db , just add student"`), `detect_target_framework` silently defaulted to `DOTNET_CSHARP` without prompting the user.
+  - When the user responded with short format `.NET(C#)` or numbers (`1`, `2`), Pre-LLM Guardrail ran before the clarification interceptor and rejected the reply as `OUT_OF_SCOPE` because punctuation tokens (`.` in `.net`, `#` in `c#`, parentheses) were split by `\b\w+\b`.
+  - When workflow runs were not yet created during clarification, the backend `/messages` endpoint returned an empty array, prompting the frontend auto-poller to blank out the screen to "Fresh Workspace Ready".
+- **Implemented Changes**:
+  - `src/application/guardrails/pre_llm_guardrail.py`:
+    - Updated vocabulary matching to check punctuation keywords (`.`, `#`, `+`) directly against `lower_text`, allowing `.net`, `c#`, `c++`, and `.NET(C#)` to pass scope validation.
+  - `src/api/routes/workflow.py`:
+    - Updated `detect_target_framework`: Added normalized choice detection (`re.sub(r"[\s\(\)\/]+", "", lower)`) matching `.NET(C#)`, `.net`, `c#`, `1`, `2`, `python`, etc.
+    - Moved `check_is_answering_clarification` to run **before** Pre-LLM Guardrail: When user answers clarification, automatically adopts target framework and attaches choice to original requirement.
+    - Added QA retest keywords (`"retest"`, `"run qa"`, `"test again"`, `"retest again with qa"`) to `action_keywords` so they bypass passive documentation Q&A.
+  - `src/api/routes/projects.py`:
+    - Ensured `get_project_messages` returns persisted conversation messages (`MessageORM`) even when `WorkflowRunORM` records do not yet exist, preventing empty array responses.
+  - `frontend/app/page.tsx`:
+    - Prevented auto-sync poller from wiping local messages into "Fresh Workspace Ready" when messages are active.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/guardrails/pre_llm_guardrail.py src/api/routes/workflow.py src/api/routes/projects.py`: Clean exit code 0.
+  - `pytest tests/unit/test_framework_clarification.py -v`: 7/7 passed in 5.46s.
+
+---
+
+### [2026-11-23] Step 63: Gemini Production Model Switch & SQLite Config Alignment (Completed)
+- **Problem**:
+  - Google Gemini preview models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) experienced recurring 503 `Service Unavailable` ("This model is currently experiencing high demand") spikes.
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Switched Gemini primary model to verified live `gemini-flash-lite-latest` with fallback `gemini-3.5-flash`.
+    - Added `gemini-flash-lite-latest` pricing and mapped all 5 agents (AGENT_1 to AGENT_5) to `gemini-flash-lite-latest`.
+  - `src/api/routes/projects.py`: Updated default agent configuration seeding to `gemini-flash-lite-latest`.
+  - `data/aaise.db`: Updated 55 active agent records in `project_agent_configs` to `gemini-flash-lite-latest`.
+- **Verification Evidence**:
+  - Live API testing confirmed: `gemini-flash-lite-latest` responded `SUCCESS` with 0 errors.
+  - SQLite verification query confirmed all 5 agents across projects mapped to `gemini-flash-lite-latest`.
+  - Provider resolver resolution script verified clean dispatch across all agents.
+
+---
+
+### [2026-11-23] Step 62: Compiler CS1061 Guardrail Directive in Agent 3 (Completed)
+- **Problem**:
+  - Agent 3 generated unit tests for EF Core `UtcValueConverter` calling untyped `converter.ConvertToProvider(dt)` which returns `object?`. Accessing `result.Kind` caused C# compiler error CS1061 (`'object' does not contain a definition for 'Kind'`), failing the test project build.
+  - Controllers generated with `[Route("api/[controller]s")]` produced duplicate 's' routes (e.g. `api/studentss`) when the controller class was already plural (`StudentsController`), causing 404 Not Found errors during QA testing.
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Injected explicit `DATETIME CONVERTER CS1061 RULE`: Mandates explicit casting to `(DateTime)` (`(DateTime)converter.ConvertToProvider(dt)!`) before accessing `.Kind`. Strictly prohibits calling `.Kind` on untyped `object`.
+    - Injected explicit `CONTROLLER ROUTING RULE`: Enforces literal route attributes matching TDD specs (e.g. `[Route("api/students")]`). Strictly forbids writing `[Route("api/[controller]s")]` with a trailing 's'.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/agents/main_coder.py`: Clean exit code 0.
+  - `workspace/640aca81-1873-473d-bfbd-2cea3b5a3b49/channel-app/channel-app.Tests`: `dotnet build` succeeded with 0 warnings, 0 errors.
+  - `pytest tests/unit/test_token_tracker.py tests/unit/test_approval_routing.py -v`: 8/8 passed in 5.34s.
+
+---
+
+### [2026-11-23] Step 61: Expansion of Pre-LLM Guardrail Software Domain Vocabulary (Completed)
+- **Problem**:
+  - Pre-LLM Guardrail rejected legitimate developer workflow commands such as `"Can you retest again with QA?"` and `"run agent4"` with an `OUT_OF_SCOPE` rejection because `"qa"`, `"retest"`, `"rerun"`, and agent aliases were omitted from the software domain vocabulary, and exact word tokenization did not stem compound test terms.
+- **Implemented Changes**:
+  - `config/guardrails_config.json`: Whitelisted `"qa"`, `"retest"`, `"re-test"`, `"rerun"`, `"re-run"`, `"verify"`, `"remediation"`, and agent aliases (`"agent1"`, `"agent2"`, `"agent3"`, `"agent4"`, `"agent5"`, `"agent"`).
+  - `src/application/guardrails/pre_llm_guardrail.py`: Enhanced vocabulary matching to support hyphenated multi-term phrases (`"re-test"`, `"re-run"`) and affix stemming for terms $\ge 4$ characters (allowing `"retest"` to match stem `"test"`).
+  - `tests/unit/test_pre_llm_guardrail.py`: Added regression assertions for QA operational commands (`"Can you retest again with QA?"`, `"run agent4"`, `"verify with agent5"`).
+- **Verification Evidence**:
+  - `python -m py_compile src/application/guardrails/pre_llm_guardrail.py tests/unit/test_pre_llm_guardrail.py`: Clean exit code 0.
+  - `pytest tests/unit/test_pre_llm_guardrail.py -v`: 10/10 passed in 5.78s.
+  - `pytest tests/unit/test_token_tracker.py tests/unit/test_approval_routing.py -v`: 8/8 passed in 5.15s.
+
+---
+
+### [2026-11-23] Step 60: Project Isolation & Stateful Resumption Engine in Frontend (Completed)
+- **Problem**:
+  - Creating or switching to a new project failed to terminate the active SSE stream connection (`activeEventSourceRef`), allowing background events and status updates from previous projects to bleed into the new workspace.
+  - State variables (`messages`, `artifacts`, `codeDiff`, `currentRunId`, `activeApprovalId`) were not immediately cleared on project transition.
+  - The 2.5s auto-sync polling loop in `frontend/app/page.tsx` contained a logic defect (`prev.every(m => m.sender !== 'user')`) that refused to clear chat messages when the backend returned an empty message list for new projects.
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`:
+    - Implemented centralized `handleSelectProject(p: ProjectItem)` handler: immediately closes running EventSource streams, resets workflow running flags, and clears chat, artifacts, diff, and approval state before switching.
+    - Updated project switching in sidebar, header dropdown, and project deletion fallback to use `handleSelectProject`.
+    - Fixed the 2.5s auto-sync polling loop to reliably empty messages when switching to empty or newly created projects.
+    - Added durable stateful resumption: when switching back to a paused project in `WAITING_FOR_APPROVAL`, automatically discovers and restores `activeApprovalId`, run status, and pending approval action buttons so users can resume execution seamlessly from where it stopped.
+- **Verification Evidence**:
+  - `cd frontend; npx tsc --noEmit`: Passed with 0 errors.
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_token_tracker.py tests/unit/test_approval_routing.py -v`: 18/18 passed in 5.65s.
+
+---
+
+### [2026-11-23] Step 59: Autonomous Real-World Seed Data & Realistic Entity Payloads in Agent 1 & Agent 3 Prompts (Completed)
+- **Problem**:
+  - Test specifications and C# code generation used placeholder/meta names (e.g. `Header Test`, `Integration Test Student`, `Duplicate User`), leading to unrealistic and repetitive rows in SQLite database tables.
+  - Initial project scaffoldings did not include automated seed data, resulting in blank database tables on startup.
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`: Mandated that test specifications (UT, IT, EXT) require authentic human names (e.g. `Sarah Jenkins`, `Alex Rivera`, `Muhammad Bilal`) and strictly prohibit meta names (`Header Test`, `Duplicate User`, `Integration Test Student`).
+  - `src/application/agents/main_coder.py`: 
+    - Mandated inclusion of `Data/DbInitializer.cs` invoked during startup in `Program.cs` to seed 3–5 realistic records into the SQLite database whenever empty.
+    - Enforced directory traversal in `Program.cs` locating `channel-app.csproj` to resolve `app.db` path to the root directory for both tests and live runs.
+    - Required all test suites and handlers to use authentic, realistic human names in test payloads.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/agents/doc_reviewer.py src/application/agents/main_coder.py`: Passed with 0 errors.
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_token_tracker.py tests/unit/test_approval_routing.py -v`: 18/18 passed in 5.59s.
+
+---
+
+### [2026-11-23] Step 58: Elimination of Forced Moq Boilerplate & Real Database Test Execution (Completed)
+- **Problem**: 
+  - Agent 1's Test Specification and Agent 3's C# system prompts forced `Moq` package dependencies and dummy mocked repositories (`Mock<IStudentRepository>`). Unit tests ran exclusively in RAM without persistence, creating a disconnect where 19 tests passed but the application database table appeared empty.
+  - Test runner executed against relative path `"Data Source=app.db"`, which SQLite created under `channel-app.Tests/bin/Debug/net8.0/app.db` instead of the project root `channel-app/app.db`.
+  - Frontend QA table forced all tests into HTTP columns, displaying empty boxes and `/` for non-HTTP unit tests.
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`: Updated Test Specification prompt to prioritize real SQLite persistence over fake `Moq` repositories when a local database is available.
+  - `src/application/agents/main_coder.py`: Removed hardcoded mandatory `Moq` package references and `using Moq;` requirement; mandated real `DbContext` with SQLite for handler and repository tests; added database persistence directive resolving path relative to project root (`builder.Environment.ContentRootPath`).
+  - `frontend/app/page.tsx`: Updated QA Test Results table to cleanly differentiate Unit Tests (`UNIT` badge in purple with test ID/scenario name) from Integration Tests (HTTP Method badge with endpoint route).
+- **Verification Evidence**:
+  - `python -m py_compile src/application/agents/doc_reviewer.py src/application/agents/main_coder.py`: Succeeded with code 0.
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_token_tracker.py tests/unit/test_approval_routing.py -v`: 18/18 passed in 7.41s.
+  - `npx tsc --noEmit` in `frontend/`: Verified cleanly with 0 errors.
+
+---
+
+### [2026-11-23] Step 57: Pre-LLM Guardrail Engine (Zero-Token Scope & Security Gatekeeper) (Completed)
+- **Problem & Root Causes Resolved**:
+  1. **LLM Token & Latency Waste on Non-Software Queries**: Previously, conversational questions (recipes, sports, general non-software questions) triggered `QA_EXPLANATION_PATTERNS` and invoked cloud LLMs with full project Technical Design Documents (TDD) loaded into system prompts. This consumed ~1,800 tokens, accumulated API costs, and took 11+ seconds just for the LLM to explain that it's an architect.
+  2. **Vulnerability to Jailbreak & Prompt Injection**: User inputs were forwarded without deterministic regex sanitization against prompt injection or instruction override patterns.
+  3. **Credential Leaks in User Inputs**: Pasted API keys, private keys, or passwords were forwarded directly to LLM providers.
+- **Implementation & Enhancements**:
+  - **Versioned Guardrail Configuration (`config/guardrails_config.json`)**:
+    - Clean, professional configuration defining regex patterns for prompt injection/jailbreak attacks, software domain vocabulary keywords, allowed greetings, and credential secret patterns (zero awkward/vulgar hardcoded word lists; all irrelevant non-software queries are uniformly handled by the scope gatekeeper).
+  - **Pre-LLM Guardrail Service (`src/application/guardrails/pre_llm_guardrail.py`)**:
+    - Implemented `PreLLMGuardrailService` and `GuardrailResult` data model.
+    - Zero-token credential sanitization replacing API keys and private keys with `[REDACTED_SECRET]`.
+    - Instant regex defense against prompt injection / system prompt override attempts (`PROMPT_INJECTION`).
+    - Clean domain scope gatekeeper allowing software engineering vocabulary, active project names/entities, file attachments, and conversational greetings, while instantly refusing all non-software queries (`OUT_OF_SCOPE`).
+    - Sub-5ms SLA verified (average execution latency < 0.2ms per evaluation).
+  - **Endpoint Gatekeeper Integration (`src/api/routes/workflow.py`)**:
+    - Wired `PreLLMGuardrailService.get_instance().evaluate(...)` as the entry gatekeeper in both `/workflow/start` and `/workflow/start-multipart` endpoints before Q&A classification, orchestrator execution, or git intent routing.
+    - When blocked, immediately records user prompt and structured refusal message to database chat history with metadata `{"tokens_used": 0, "guardrail_blocked": True}` and returns `StartWorkflowResponse(status="GUARDRAIL_BLOCKED", is_greeting=True, assistant_reply=...)`, seamlessly rendering refusal in frontend chat in 0 tokens and ~1ms latency.
+- **Verification Evidence**:
+  - Dedicated unit test suite: `pytest tests/unit/test_pre_llm_guardrail.py -v` $\rightarrow$ 10 passed in 5.25s:
+    - `test_prompt_injection_and_jailbreak_blocked`: PASSED
+    - `test_out_of_scope_queries_blocked`: PASSED
+    - `test_in_scope_software_queries_allowed`: PASSED
+    - `test_conversational_greetings_allowed`: PASSED
+    - `test_secret_redaction`: PASSED
+    - `test_project_name_and_entity_context_allowed`: PASSED
+    - `test_attached_files_bypasses_scope_check_but_enforces_jailbreak_defense`: PASSED
+    - `test_guardrail_evaluation_latency` (< 5ms SLA benchmark): PASSED
+    - `test_start_workflow_endpoint_blocks_out_of_scope_without_calling_llm`: PASSED
+    - `test_start_workflow_endpoint_blocks_prompt_injection`: PASSED
+
+---
+
 ### [2026-11-23] Step 56: Interactive GitHub Push Call-to-Action & Quick Push Button (Completed)
 - **Problem & Root Causes Resolved**:
   1. **Passive Completion without Remote Deployment Action**: When multi-agent workflows finished with release promotion, the system emitted a passive "Project built and verified successfully" status message without proactively inquiring whether the user wished to push the verified codebase to GitHub/GitLab.

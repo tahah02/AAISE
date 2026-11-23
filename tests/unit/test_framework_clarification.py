@@ -1,0 +1,93 @@
+import pytest
+import uuid
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.infrastructure.db.models import Base, ProjectORM, ConversationORM, MessageORM
+from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+from src.api.routes.workflow import (
+    detect_target_framework,
+    is_clarification_required,
+    check_is_answering_clarification,
+    is_qa_explanation_query,
+    FRAMEWORK_CLARIFICATION_PROMPT,
+)
+
+
+def test_detect_target_framework_unspecified():
+    res = detect_target_framework("create a api strudent, with nth tier architerue , using sqllite db , just add student.")
+    assert res is None
+
+
+def test_detect_target_framework_explicit():
+    assert detect_target_framework("create a student api in python with fastapi") == "PYTHON_FASTAPI"
+    assert detect_target_framework("build dotnet csharp microservice") == "DOTNET_CSHARP"
+    assert detect_target_framework("create nextjs typescript frontend") == "TYPESCRIPT_NEXTJS"
+
+
+def test_detect_target_framework_clarification_choices():
+    assert detect_target_framework("1") == "DOTNET_CSHARP"
+    assert detect_target_framework("option 1") == "DOTNET_CSHARP"
+    assert detect_target_framework(".net") == "DOTNET_CSHARP"
+    assert detect_target_framework(".NET(C#)") == "DOTNET_CSHARP"
+    assert detect_target_framework(".net(c#)") == "DOTNET_CSHARP"
+    assert detect_target_framework("c#") == "DOTNET_CSHARP"
+    assert detect_target_framework("2") == "PYTHON_FASTAPI"
+    assert detect_target_framework("option 2") == "PYTHON_FASTAPI"
+    assert detect_target_framework("python") == "PYTHON_FASTAPI"
+    assert detect_target_framework("3") == "TYPESCRIPT_NEXTJS"
+    assert detect_target_framework("typescript") == "TYPESCRIPT_NEXTJS"
+
+
+def test_guardrail_allows_framework_choices():
+    g = PreLLMGuardrailService.get_instance()
+    for choice in [".NET(C#)", ".net", "c#", "dotnet", "python", "fastapi", "typescript"]:
+        res = g.evaluate(choice, project_name="STUDENT CRUD")
+        assert res.passed is True, f"Failed for {choice}: {res.rejection_category}"
+
+
+def test_is_clarification_required_logic():
+    assert not is_clarification_required(None, "PYTHON_FASTAPI")
+    assert is_clarification_required(None, None)
+
+
+def test_check_is_answering_clarification_flow():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+
+    proj_id = uuid.uuid4()
+    proj = ProjectORM(id=proj_id, name="Student CRUD", target_framework="DOTNET_CSHARP", status="ACTIVE")
+    session.add(proj)
+
+    conv_id = uuid.uuid4()
+    conv = ConversationORM(id=conv_id, project_id=proj_id, title="Chat")
+    session.add(conv)
+
+    msg_user = MessageORM(
+        conversation_id=conv_id,
+        sender_type="user",
+        content="create a api strudent, with nth tier architerue , using sqllite db , just add student.",
+    )
+    msg_asst = MessageORM(
+        conversation_id=conv_id,
+        sender_type="assistant",
+        content=FRAMEWORK_CLARIFICATION_PROMPT,
+    )
+    session.add_all([msg_user, msg_asst])
+    session.commit()
+
+    # User replies with ".NET(C#)"
+    is_answering, restored_req, ans_fw = check_is_answering_clarification(session, proj, ".NET(C#)")
+
+    assert is_answering is True
+    assert ans_fw == "DOTNET_CSHARP"
+    assert proj.target_framework == "DOTNET_CSHARP"
+    assert "create a api strudent" in restored_req
+    assert "[Target Framework: DOTNET_CSHARP]" in restored_req
+
+
+def test_qa_retest_not_treated_as_doc_inquiry():
+    assert not is_qa_explanation_query("Can you retest again with QA?")
+    assert not is_qa_explanation_query("run qa")
+    assert not is_qa_explanation_query("please retest")

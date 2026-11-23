@@ -848,7 +848,7 @@ class OrchestratorService:
             if s["build_success"]:
                 if was_repaired:
                     agent3_msg = (
-                        f"✅ **Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/3)\n\n"
+                        f"**Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/3)\n\n"
                         f"Initial compilation encountered errors. Agent 3 analyzed the diagnostics and autonomously corrected the source code.\n\n"
                         f"- **Status**: `PASSED (0 Errors)`\n"
                         f"- **Artifacts**: {len(res.artifacts_created or [])} files compiled & verified\n"
@@ -860,7 +860,7 @@ class OrchestratorService:
                     ]
                 else:
                     agent3_msg = (
-                        f"✅ **Build Verified Successfully** (Attempt 1/3)\n\n"
+                        f"**Build Verified Successfully** (Attempt 1/3)\n\n"
                         f"{subsystem_label} synthesized and cleanly compiled with zero compiler errors.\n\n"
                         f"- **Status**: `PASSED (0 Errors)`\n"
                         f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
@@ -882,7 +882,7 @@ class OrchestratorService:
                     else "Compiler / syntax errors detected during build verification."
                 )
                 agent3_msg = (
-                    f"❌ **Build Verification Failed** (Attempt {attempts_taken}/3)\n\n"
+                    f"**Build Verification Failed** (Attempt {attempts_taken}/3)\n\n"
                     f"{subsystem_label} synthesized, but compilation failed. Root cause diagnostics:\n\n"
                     f"```text\n{err_summary}\n```\n\n"
                     f"Agent 3 attempted self-healing, but compiler errors persisted. Human review required."
@@ -963,7 +963,7 @@ class OrchestratorService:
                     self.db,
                     project_id,
                     "agent4",
-                    f"### ❌ Independent QA Test Report (Attempt {attempt_num})\n\n"
+                    f"### Independent QA Test Report (Attempt {attempt_num})\n\n"
                     f"- **Status**: `FAILED (BUILD_FAILED)`\n"
                     f"- **Tests Passed**: `0`\n"
                     f"- **Tests Failed**: `1`\n"
@@ -1038,7 +1038,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     ut_rows.append(f"| **{k}** | `{name}` | `{st}` | `{dur}` | {det} |")
                 table_md += (
-                    "\n\n#### 🧪 Isolated Unit Tests (Domain & Logic Assertions)\n"
+                    "\n\n#### Isolated Unit Tests (Domain & Logic Assertions)\n"
                     "| Test ID | Test Scenario | Status | Duration | Verification Assertion |\n"
                     "| :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(ut_rows)
                 )
@@ -1056,7 +1056,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     it_rows.append(f"| **{k}** | `{m} {ep}` | `{exp}` | `{act}` | `{st}` | {det} |")
                 table_md += (
-                    "\n\n#### 🌐 Integration Tests (HTTP & Persistence Contracts)\n"
+                    "\n\n#### Integration Tests (HTTP & Persistence Contracts)\n"
                     "| Test ID | Method & Route | Expected | Actual | Status | Verification Evidence |\n"
                     "| :--- | :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(it_rows)
                 )
@@ -1070,7 +1070,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     ext_rows.append(f"| **{k}** | `{name}` | `{st}` | {det} |")
                 table_md += (
-                    "\n\n#### 🛡️ Supplemental Compliance Tests\n"
+                    "\n\n#### Supplemental Compliance Tests\n"
                     "| Test ID | Test Scenario | Status | Verification Evidence |\n"
                     "| :--- | :--- | :--- | :--- |\n" + "\n".join(ext_rows)
                 )
@@ -1132,14 +1132,14 @@ class OrchestratorService:
 
             swagger_url = f"http://localhost:{live_port}/swagger"
             live_server_card = (
-                f"\n\n> 🌐 **Live Test Server Active**: `http://localhost:{live_port}`\n"
-                f"> 📄 **Interactive Swagger Documentation**: [{swagger_url}]({swagger_url}) *(Open to test live endpoints)*\n"
+                f"\n\n> **Live Test Server Active**: `http://localhost:{live_port}`\n"
+                f"> **Interactive Swagger Documentation**: [{swagger_url}]({swagger_url}) *(Open to test live endpoints)*\n"
             )
 
             if s["qa_status"] == "PASSED":
                 if remediation_count > 0:
                     report_msg = (
-                        f"### 🎉 Autonomous QA Remediation SUCCESSFUL (Attempt {attempt_num})\n\n"
+                        f"### Autonomous QA Remediation SUCCESSFUL (Attempt {attempt_num})\n\n"
                         f"- **Status**: `PASSED`\n"
                         f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                         f"- **Tests Failed**: `0`\n"
@@ -1151,7 +1151,7 @@ class OrchestratorService:
                     )
                 else:
                     report_msg = (
-                        f"### ✅ Independent QA Test Report\n\n"
+                        f"### Independent QA Test Report\n\n"
                         f"- **Status**: `PASSED`\n"
                         f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                         f"- **Tests Failed**: `0`\n"
@@ -1177,7 +1177,7 @@ class OrchestratorService:
                 )
             else:
                 report_msg = (
-                    f"### ❌ Independent QA Test Report (Attempt {attempt_num})\n\n"
+                    f"### Independent QA Test Report (Attempt {attempt_num})\n\n"
                     f"- **Status**: `FAILED`\n"
                     f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                     f"- **Tests Failed**: `{s['qa_failed_count']}`\n"
@@ -1206,7 +1206,7 @@ class OrchestratorService:
                         self.db,
                         project_id,
                         "assistant",
-                        f"⚠️ **Agent 4 identified {s['qa_failed_count']} contract test defect(s)**.\n\n"
+                        f"**Agent 4 identified {s['qa_failed_count']} contract test defect(s)**.\n\n"
                         f"Initiating **Agent 3 Autonomous QA Defect Remediation** (Attempt {attempt_num}/2)...",
                     )
                 else:
@@ -1215,7 +1215,7 @@ class OrchestratorService:
                         self.db,
                         project_id,
                         "assistant",
-                        "⛔ **Maximum autonomous remediation cycles reached (2/2)**.\n\n"
+                        "**Maximum autonomous remediation cycles reached (2/2)**.\n\n"
                         "Agent 4 still identified contract test defects. Autonomous remediation has stopped to prevent infinite looping. Human review required.",
                     )
 
@@ -1288,7 +1288,7 @@ class OrchestratorService:
                     file_loc = f"`{fp}:{ln}`" if ln else f"`{fp}`"
                     check_rows.append(f"| **{cat}** ({cwe}) | {file_loc} | `{st}` | `{snip[:45]}` | {asrt} |")
                 evidence_md = (
-                    "\n\n#### 🔍 Verifiable AST / Code Analysis Evidence\n"
+                    "\n\n#### Verifiable AST / Code Analysis Evidence\n"
                     "| Vulnerability Check | Inspected File & Line | Status | Scanned Code Snippet | Verifiable Proof Assertion |\n"
                     "| :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(check_rows)
                 )
@@ -1301,7 +1301,7 @@ class OrchestratorService:
                 self.db,
                 project_id,
                 "agent5",
-                f"### 🛡️ Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`{files_md}\n\n**Summary**: {res.summary}{evidence_md}",
+                f"### Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`{files_md}\n\n**Summary**: {res.summary}{evidence_md}",
                 metadata={
                     "telemetry": sec_telemetry,
                     "evaluated_checks": evaluated_checks,
@@ -1367,13 +1367,13 @@ class OrchestratorService:
 
             if not s.get("build_success", True):
                 run.status = "FAILED"
-                release_msg = "⚠️ Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
+                release_msg = "Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
             elif str(s.get("qa_status", "")).startswith("FAILED"):
                 run.status = "FAILED"
-                release_msg = f"⚠️ Project workflow completed with {s.get('qa_failed_count', 0)} unresolved QA defect(s). Code is committed to channel-app for remediation."
+                release_msg = f"Project workflow completed with {s.get('qa_failed_count', 0)} unresolved QA defect(s). Code is committed to channel-app for remediation."
             elif str(s.get("security_status", "")).startswith("FAILED"):
                 run.status = "FAILED"
-                release_msg = f"⚠️ Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
+                release_msg = f"Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
             else:
                 run.status = "COMPLETED"
                 repo_note = (
@@ -1382,16 +1382,16 @@ class OrchestratorService:
                     else ""
                 )
                 release_msg = (
-                    f"### 🚀 Release Promotion Completed Successfully!\n\n"
+                    f"### Release Promotion Completed Successfully!\n\n"
                     f"- **Release Tag**: `{manifest.release_tag}`\n"
                     f"- **Target Framework**: `{project.target_framework or 'Generic'}`\n"
                     f"- **Integration Branch**: `develop`\n"
-                    f"- **Quality Gates**: Specifications, Implementation, Contract QA & Security Audit Verified ✅\n\n"
+                    f"- **Quality Gates**: Specifications, Implementation, Contract QA & Security Audit Verified [PASSED]\n\n"
                     f"---\n\n"
-                    f"### 🌐 Would you like to push this release to GitHub / GitLab?\n\n"
+                    f"### Would you like to push this release to GitHub / GitLab?\n\n"
                     f"To push the verified codebase directly to your remote repository, reply with your repository URL:\n\n"
                     f"`push https://github.com/your-username/your-repo.git`{repo_note}\n\n"
-                    f"*(Or click the **🚀 Push to GitHub** button below)*"
+                    f"*(Or click the **Push to GitHub** button below)*"
                 )
 
             # Dynamically synthesize root README.md and startup scripts in workspace

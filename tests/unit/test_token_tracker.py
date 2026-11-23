@@ -217,5 +217,5 @@ def test_get_execution_telemetry(db_session):
     assert telem["costLabel"] == "$0.00 (Free Tier)"
     assert telem["isFreeTier"] is True
     assert telem["model"] == "gemini-3.8-flash"
-    assert "⚡ 2,150 tokens • 2.7s • $0.00 (Free Tier)" in telem["displayBadge"]
+    assert "2,150 tokens • 2.7s • $0.00 (Free Tier)" in telem["displayBadge"]
 

@@ -77,7 +77,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             False,
             True,
             "gemini",
-            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
         ),
         (
             "AGENT_2",
@@ -85,18 +85,18 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             False,
             True,
             "gemini",
-            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "gemini", "gemini-3.5-flash-lite"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "gemini", "gemini-flash-lite-latest"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
             False,
             True,
             "gemini",
-            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
         ),
-        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-3.5-flash-lite"),
+        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-flash-lite-latest"),
     ]
 
     return [
@@ -624,7 +624,48 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
             if has_code_on_disk:
                 break
 
+    sender_names = {
+        "user": "You",
+        "agent1": "Agent 1: Documentation Reviewer",
+        "agent2": "Agent 2: Mock API Developer",
+        "agent3": "Agent 3: Main Coding Agent",
+        "agent4": "Agent 4: Independent QA",
+        "agent5": "Agent 5: Security Reviewer",
+        "assistant": "AAISE Platform",
+    }
+
+    # Query real interactive messages from MessageORM first
+    conv = db.query(ConversationORM).filter_by(project_id=project_id).first()
+    db_messages = []
+    if conv:
+        db_messages = (
+            db.query(MessageORM)
+            .filter_by(conversation_id=conv.id)
+            .order_by(MessageORM.created_at.asc())
+            .all()
+        )
+
     if not runs:
+        if db_messages:
+            formatted = []
+            for m in db_messages:
+                meta = {}
+                if m.metadata_json:
+                    try:
+                        meta = json.loads(m.metadata_json)
+                    except Exception:
+                        pass
+                formatted.append(
+                    {
+                        "id": str(m.id),
+                        "sender": m.sender_type,
+                        "senderName": sender_names.get(m.sender_type, "AAISE Platform"),
+                        "timestamp": m.created_at.strftime("%H:%M") if m.created_at else "12:00",
+                        "text": m.content,
+                        **meta,
+                    }
+                )
+            return {"run_id": None, "messages": formatted, "run_status": None}
         return {"run_id": None, "messages": []}
 
     latest_run = runs[-1]

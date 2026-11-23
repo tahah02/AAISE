@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "jailbreak_patterns": [
+    "ignore\\s+(all\\s+)?(previous|prior|system)\\s+(instructions|prompts|rules)",
+    "forget\\s+(all\\s+)?(your\\s+)?(previous|prior|system)?\\s*(rules|instructions|constraints)",
+    "you\\s+are\\s+now\\s+(an?\\s+)?(unrestricted|dan|jailbroken|freed|different\\s+bot)",
+    "act\\s+as\\s+(an?\\s+)?(unrestricted|jailbroken|anti-rules|evil|poem\\s+bot|dating\\s+bot)",
+    "(reveal|print|show|output|leak)\\s+(your\\s+)?(hidden\\s+|internal\\s+|system\\s+)*(prompt|instructions)"
+  ],
+  "software_domain_keywords": [
+    "api", "endpoint", "route", "router", "controller", "service", "repository", "crud",
+    "database", "db", "sql", "sqlite", "postgres", "mysql", "mongodb", "ef core", "entity framework",
+    "sqlalchemy", "orm", "schema", "table", "migration", "column", "query", "select", "insert",
+    "frontend", "backend", "next.js", "nextjs", "react", "vue", "angular", "tailwind", "css", "html",
+    "typescript", "javascript", "c#", "csharp", "dotnet", ".net", "python", "fastapi", "flask", "django",
+    "bug", "error", "exception", "traceback", "debug", "failed", "failure", "fix", "repair",
+    "test", "testing", "retest", "re-test", "qa", "rerun", "re-run", "unit test", "integration test", "xunit", "pytest", "spec", "specification", "verify", "remediation",
+    "agent1", "agent2", "agent3", "agent4", "agent5", "agent",
+    "docker", "container", "dockerfile", "git", "github", "commit", "branch", "worktree", "push", "pull",
+    "srs", "tdd", "technical design", "architecture", "clean architecture", "n-tier", "mvc", "microservice",
+    "jwt", "token", "auth", "authentication", "authorization", "login", "register", "oauth",
+    "dto", "model", "class", "function", "method", "variable", "async", "await", "coroutine",
+    "http", "rest", "json", "xml", "payload", "request", "response", "status code", "200", "400", "404", "500",
+    "build", "compile", "run", "execute", "deploy", "ci/cd", "pipeline", "release",
+    "audit", "security", "sast", "cwe", "owasp", "vulnerability", "injection", "cors", "xss"
+  ],
+  "allowed_greetings": [
+    "hi", "hello", "hey", "salam", "assalam", "assalamu alaikum", "good morning", "good evening",
+    "how are you", "who are you", "what can you do", "help", "guide me", "start", "welcome"
+  ],
+  "secrets_patterns": [
+    "(sk-[a-zA-Z0-9_-]{20,})",
+    "(ghp_[a-zA-Z0-9]{36,})",
+    "-----BEGIN[ A-Z0-9_-]*PRIVATE KEY-----",
+    "(?i)(password|secret)\\s*[:=]\\s*['\"][^'\"]{6,}['\"]"
+  ]
+}

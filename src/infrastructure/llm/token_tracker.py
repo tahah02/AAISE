@@ -184,7 +184,7 @@ class TokenTrackerService:
                 "provider": provider_name,
                 "model": model_name,
                 "isFreeTier": is_free_tier,
-                "displayBadge": f"⚡ {total_tokens:,} tokens • ⏱️ {duration_display} • {cost_label} • {model_name}",
+                "displayBadge": f"{total_tokens:,} tokens • {duration_display} • {cost_label} • {model_name}",
             }
         except Exception:
             return None

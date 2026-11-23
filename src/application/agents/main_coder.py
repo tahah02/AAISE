@@ -108,6 +108,7 @@ Your responsibility:
    - `Controllers/`:
      * ASP.NET Core API controllers (e.g. `Controllers/<Entity>Controller.cs`).
      * Annotated with `[ApiController]` and route attribute matching TDD Section 3.
+     * CONTROLLER ROUTING RULE: In `Controllers/`, ALWAYS use explicit literal route attributes matching the exact TDD route (e.g. `[Route("api/students")]`). NEVER write `[Route("api/[controller]s")]` with a trailing 's', as this generates duplicate 's' routes like `api/studentss` causing 404 Not Found errors during QA testing!
      * Injects the corresponding service or repository.
      * Implements all HTTP action methods (`[HttpPost]`, `[HttpGet("{id}")]`, `[HttpGet]`, etc.) returning typed `ActionResult<T>` or `IActionResult` with proper HTTP status codes (201 Created with Location header, 200 OK, 400 Bad Request ProblemDetails, 404 Not Found, 409 Conflict).
    - `Program.cs`:
@@ -138,18 +139,41 @@ Your responsibility:
        "ConnectionStrings": { "DefaultConnection": "Data Source=app.db" },
        "MockVendor": { "BaseUrl": "http://localhost:5100", "TimeoutSeconds": 10 }
      }
+     * DATABASE PERSISTENCE & DIRECTORY RESOLUTION DIRECTIVE:
+       - In `Program.cs`, resolve the SQLite connection string by walking up the directory tree to locate `channel-app.csproj`:
+         ```csharp
+         var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=app.db";
+         var dbDir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+         while (dbDir != null && !File.Exists(Path.Combine(dbDir.FullName, "channel-app.csproj"))) { dbDir = dbDir.Parent; }
+         if (dbDir != null) { connectionString = $"Data Source={Path.Combine(dbDir.FullName, "app.db")}"; }
+         builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connectionString));
+         ```
+       - DATABASE INITIALIZER & REAL SEED DATA: Include `Data/DbInitializer.cs` invoked during startup in `Program.cs`:
+         ```csharp
+         using (var scope = app.Services.CreateScope())
+         {
+             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+             db.Database.EnsureCreated();
+             DbInitializer.Initialize(db);
+         }
+         ```
+         `DbInitializer.Initialize` MUST seed 3–5 authentic domain records with realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal') whenever the table is empty, guaranteeing that the database table is never blank on initial startup.
    - `Properties/launchSettings.json`: Configured for port 5001 with launchUrl: "swagger".
 
 4. EXECUTABLE XUNIT TEST SUITE (`channel-app.Tests/`):
    - Scaffold a dedicated xUnit test project covering the REAL test cases from `## Authoritative Test Specifications`:
    - `channel-app.Tests/channel-app.Tests.csproj`:
      * `<Project Sdk=\"Microsoft.NET.Sdk\">` targeting net8.0
-     * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, `Moq`
+     * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions` (Do NOT require `Moq`).
      * ProjectReference: `<ProjectReference Include=\"..\\channel-app.csproj\" />`
+   - REAL SQLITE PERSISTENCE FOR TESTS (NO FAKE DUMMY MOCKS):
+     * When testing command handlers, domain services, or repositories, use the real `DbContext` with SQLite rather than fake mocked repositories (`Mock<IStudentRepository>`). Every valid student created in tests must be genuinely inserted and persisted to the SQLite database.
+     * REALISTIC TEST PAYLOADS (NO PLACEHOLDER NAMES): All test inputs and assertions MUST use authentic, realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal', 'Elena Rostova'). NEVER use placeholder or meta names such as 'Header Test', 'Integration Test Student', 'Dummy User', or 'Duplicate User'.
    - `channel-app.Tests/UnitTests.cs`:
-     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading.Tasks;`, `using Xunit;`, `using FluentAssertions;`, and `using Moq;` at the very top.
-     * REAL unit tests implementing the UT cases from the Test Specification (e.g. UT-01 Email Normalization, UT-02 Unicode length, UT-03 UTC DateTime Converter, domain entity logic). ZERO DUMMY PLACEHOLDERS!
-     * TIMEPROVIDER RULE: If using `TimeProvider`, NEVER call non-existent methods like `TimeProvider.FromUtcNow(...)`. To freeze/mock time, use Moq: `var mockTime = new Mock<TimeProvider>(); mockTime.Setup(t => t.GetUtcNow()).Returns(new DateTimeOffset(fixedTime));` or pass `TimeProvider.System`.
+     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading.Tasks;`, `using Xunit;`, and `using FluentAssertions;` at the very top. Do NOT require `using Moq;`.
+     * REAL unit tests implementing the UT cases from the Test Specification (e.g. UT-01 Email Normalization, UT-02 Unicode length, UT-03 UTC DateTime Converter, domain entity logic, command handler execution against real DbContext). ZERO DUMMY PLACEHOLDERS!
+     * TIMEPROVIDER RULE: If using `TimeProvider`, pass `TimeProvider.System` or a simple custom fake class. NEVER call non-existent methods like `TimeProvider.FromUtcNow(...)`.
+     * DATETIME CONVERTER CS1061 RULE: In EF Core, `ValueConverter.ConvertToProvider(dt)` returns an `object?` (not DateTime). If unit testing `UtcValueConverter`, you MUST explicitly cast the return value to `(DateTime)` (e.g. `var result = (DateTime)converter.ConvertToProvider(dt)!; result.Kind.Should().Be(DateTimeKind.Utc);`). NEVER invoke `.Kind` directly on untyped `object` returns as this causes compiler error CS1061 ('object' does not contain a definition for 'Kind').
    - `channel-app.Tests/IntegrationTests.cs`:
      * MANDATORY USINGS: MUST explicitly include:
        `using System;`

@@ -13,7 +13,7 @@ import uuid
 
 from pathlib import Path
 
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 from fastapi import (
     APIRouter,
@@ -63,6 +63,7 @@ from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
+from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
@@ -206,8 +207,27 @@ def extract_text_from_file(filename: str, content: bytes) -> str:
             return content.decode("latin-1", errors="replace")
 
 
-def detect_target_framework(text: str, default: str = "DOTNET_CSHARP") -> str:
-    lower = text.lower()
+def detect_target_framework(text: str, default: str | None = None) -> str | None:
+    lower = text.lower().strip()
+
+    # Direct short replies / clarification choices
+    clean = re.sub(r"[\s\(\)\/]+", "", lower).rstrip(".!?,")
+    if clean in ("1", "option1", "choice1", ".net", "dotnet", "c#", "csharp", "asp.net", ".netc#", "c#.net", ".net(c#)"):
+        return "DOTNET_CSHARP"
+    if clean in ("2", "option2", "choice2", "python", "fastapi"):
+        return "PYTHON_FASTAPI"
+    if clean in ("3", "option3", "choice3", "typescript", "node", "nodejs", "next", "nextjs"):
+        return "TYPESCRIPT_NEXTJS"
+
+    # Quick token & substring matches for popular stacks
+    if any(k in lower for k in (".net", "dotnet", "c#", "csharp", "asp.net", "ef core", "entity framework", "xunit", "nunit")):
+        return "DOTNET_CSHARP"
+    if any(k in lower for k in ("fastapi", "pydantic", "sqlalchemy", "python", "pytest", "uvicorn")):
+        return "PYTHON_FASTAPI"
+    if any(k in lower for k in ("next.js", "nextjs", "react", "typescript", "tailwind", "express")):
+        return "TYPESCRIPT_NEXTJS"
+    if any(k in lower for k in ("rails", "ruby", "rspec")):
+        return "RUBY_RAILS"
 
     # 1. Check for C# / .NET indicators using word boundaries
     dotnet_patterns = [
@@ -389,7 +409,7 @@ async def _run_orchestrator_job(
         print(f"Background orchestrator failed: {e}")
 
         try:
-            save_chat_message(db, project_id, "assistant", f"⚠️ Workflow Execution Error: {e}")
+            save_chat_message(db, project_id, "assistant", f"Workflow Execution Error: {e}")
 
         except Exception:
             pass
@@ -438,7 +458,7 @@ def handle_git_push_intent(
             status="ERROR",
             message="No active project found.",
             is_greeting=True,
-            assistant_reply="❌ No active project found to push. Please select a project or describe your requirements first.",
+            assistant_reply="No active project found to push. Please select a project or describe your requirements first.",
         )
 
     git_service = GitService(db=db)
@@ -459,7 +479,7 @@ def handle_git_push_intent(
             message="Repository not initialized.",
             is_greeting=True,
             assistant_reply=(
-                f"❌ Local Git repositories for **{project.name}** have not been initialized yet.\n\n"
+                f"Local Git repositories for **{project.name}** have not been initialized yet.\n\n"
                 "Please describe your requirements first so that code can be generated and committed before pushing to remote."
             ),
         )
@@ -498,10 +518,10 @@ def handle_git_push_intent(
                 targets_to_push.append((RepositoryType.CHANNEL_APP, clean_url))
             else:
                 reply = (
-                    f"⚠️ **Dual-Repository Ambiguity Guard**\n\n"
+                    f"**Dual-Repository Ambiguity Guard**\n\n"
                     f"Project **{project.name}** maintains **2 separate isolated Git repositories**:\n"
-                    f"1. 📦 **`channel-app`** (Main application & core business logic)\n"
-                    f"2. 🎭 **`mock-vendor-api`** (Mock vendor API simulator)\n\n"
+                    f"1. **`channel-app`** (Main application & core business logic)\n"
+                    f"2. **`mock-vendor-api`** (Mock vendor API simulator)\n\n"
                     f"To prevent branch collisions and guarantee dual-repository isolation, please specify which repository you are pushing:\n"
                     f"- `push channel {clean_url}`\n"
                     f"- `push mock {clean_url}`\n\n"
@@ -555,12 +575,12 @@ def handle_git_push_intent(
     # Format assistant reply
     report_lines: list[str] = []
     if overall_success:
-        report_lines.append("### ✅ Git Push Successful!\n")
+        report_lines.append("### Git Push Successful!\n")
         for r in results:
             repo_label = (
-                "📦 **Channel Application**"
+                "**Channel Application**"
                 if "channel" in r["repo_type"].lower()
-                else "🎭 **Mock Vendor API**"
+                else "**Mock Vendor API**"
             )
             branch = r.get("branch", "develop")
             report_lines.append(f"{repo_label}:")
@@ -571,21 +591,21 @@ def handle_git_push_intent(
         reply_status = "PUSH_SUCCESS"
         reply_msg = "Git push completed successfully."
     else:
-        report_lines.append("### ⚠️ Git Push Encountered Issues\n")
+        report_lines.append("### Git Push Encountered Issues\n")
         for r in results:
             repo_label = (
-                "📦 **Channel Application**"
+                "**Channel Application**"
                 if "channel" in r["repo_type"].lower()
-                else "🎭 **Mock Vendor API**"
+                else "**Mock Vendor API**"
             )
             branch = r.get("branch", "develop")
             if r.get("success"):
                 report_lines.append(
-                    f"{repo_label}: ✅ Pushed successfully to `{r['remote_url']}` (branch: `{branch}`)."
+                    f"{repo_label}: Pushed successfully to `{r['remote_url']}` (branch: `{branch}`)."
                 )
             else:
                 report_lines.append(
-                    f"{repo_label}: ❌ Push failed to `{r['remote_url']}` (branch: `{branch}`)."
+                    f"{repo_label}: Push failed to `{r['remote_url']}` (branch: `{branch}`)."
                 )
                 report_lines.append(f"```\n{r.get('error', 'Unknown push error')}\n```")
         report_lines.append("\nPlease verify repository permissions and network access.")
@@ -649,7 +669,7 @@ def handle_project_execution_intent(
     if is_stop:
         res = mgr.stop_project(project.id)
         reply = (
-            "### ⏹ Project Execution Stopped\n\n"
+            "### Project Execution Stopped\n\n"
             f"{res.get('message', 'All project processes have been terminated.')}\n\n"
             "You can restart the project at any time by saying *'run project'* or clicking the **Run** button."
         )
@@ -678,9 +698,9 @@ def handle_project_execution_intent(
         is_already = launch_res.get("status") == "ALREADY_RUNNING"
 
         header = (
-            "### ℹ️ Project Service Already Running"
+            "### Project Service Already Running"
             if is_already
-            else "### 🚀 Project Started Successfully!"
+            else "### Project Started Successfully!"
         )
         reply = (
             f"{header}\n\n"
@@ -701,7 +721,7 @@ def handle_project_execution_intent(
         )
     except FileNotFoundError:
         reply = (
-            "### ⚠️ Cannot Run Project Yet\n\n"
+            "### Cannot Run Project Yet\n\n"
             f"The `{subsystem}` codebase has not been synthesized or built yet on disk.\n\n"
             "Please complete and approve the specification, then allow **Agent 3 (Main Coding Agent)** "
             "to implement the application code first."
@@ -716,7 +736,7 @@ def handle_project_execution_intent(
             assistant_reply=reply,
         )
     except Exception as e:
-        reply = f"### ❌ Error Launching Project\n\nFailed to start `{subsystem}`: {e}"
+        reply = f"### Error Launching Project\n\nFailed to start `{subsystem}`: {e}"
         save_chat_message(db, project.id, "user", user_requirement)
         save_chat_message(db, project.id, "assistant", reply)
         return StartWorkflowResponse(
@@ -750,6 +770,8 @@ def is_qa_explanation_query(user_text: str) -> bool:
         "update route", "update the route", "update code", "change code", "fix the issue",
         "remove get", "delete endpoint", "fix error", "fix the error", "correct the route",
         "can you correct", "can you fix", "please fix", "please correct", "make it work",
+        "retest", "re-test", "run qa", "run test", "run tests", "test again", "qa again",
+        "retest again", "retest with qa", "test with qa",
     )
     if any(k in t for k in action_keywords):
         return False
@@ -958,7 +980,7 @@ async def handle_qa_explanation_intent(
             "provider": prov_str,
             "model": resp.model,
             "isFreeTier": is_free,
-            "displayBadge": f"⚡ {total_toks:,} tokens • {lat_sec}s • {cost_lbl} • {resp.model}",
+            "displayBadge": f"{total_toks:,} tokens • {lat_sec}s • {cost_lbl} • {resp.model}",
         }
 
         if project:
@@ -1004,73 +1026,90 @@ async def handle_qa_explanation_intent(
         )
 
 
+FRAMEWORK_CLARIFICATION_PROMPT = (
+    "### 🛠️ Tech Stack Selection Required\n\n"
+    "Please choose your desired programming language / framework for this project:\n\n"
+    "1. **.NET (C#)** — ASP.NET Core Web API (Clean / N-Tier Architecture)\n"
+    "2. **Python** — FastAPI (Async REST API with SQLAlchemy & Pydantic)\n"
+    "3. **TypeScript / Node.js** — Next.js / Express API\n\n"
+    "*(Reply with your choice, e.g. **\"Python\"**, **\".NET\"**, or **\"2\"** to proceed)*"
+)
+
+
+def check_is_answering_clarification(
+    db: Session,
+    project: ProjectORM | None,
+    user_text: str,
+) -> tuple[bool, str, str | None]:
+    if not project:
+        return False, user_text, None
+
+    from src.infrastructure.db.models import ConversationORM, MessageORM
+    conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
+    if not conv:
+        return False, user_text, None
+
+    last_assistant_msg = (
+        db.query(MessageORM)
+        .filter_by(conversation_id=conv.id, sender_type="assistant")
+        .order_by(MessageORM.created_at.desc())
+        .first()
+    )
+
+    if not last_assistant_msg or "Tech Stack Selection Required" not in (last_assistant_msg.content or ""):
+        return False, user_text, None
+
+    ans_framework = detect_target_framework(user_text)
+    if not ans_framework:
+        return False, user_text, None
+
+    project.target_framework = ans_framework
+    db.commit()
+
+    prev_user_msg = (
+        db.query(MessageORM)
+        .filter_by(conversation_id=conv.id, sender_type="user")
+        .order_by(MessageORM.created_at.desc())
+        .first()
+    )
+    base_prompt = prev_user_msg.content if prev_user_msg else user_text
+    updated_req = f"{base_prompt}\n\n[Target Framework: {ans_framework}]"
+    return True, updated_req, ans_framework
+
+
+def is_clarification_required(
+    project: ProjectORM | None,
+    detected_framework: str | None,
+) -> bool:
+    if detected_framework is not None:
+        return False
+    if not project:
+        return True
+    proj_channel_app = Path("workspace") / str(project.id) / "channel-app"
+    code_exists = proj_channel_app.exists() and any(proj_channel_app.iterdir())
+    return not code_exists
+
+
 @router.post("/start", response_model=StartWorkflowResponse, status_code=status.HTTP_200_OK)
 async def start_workflow_endpoint(
     req: StartWorkflowRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-
     cleaned = req.user_requirement.strip().lower().rstrip("!.,?")
 
-    # Check for Git Push Intent
-    git_push_resp = handle_git_push_intent(req.user_requirement, req.project_id, db)
-    if git_push_resp:
-        return git_push_resp
-
-    # Check for Live Project Execution Intent (Run / Stop)
-    exec_resp = handle_project_execution_intent(req.user_requirement, req.project_id, db)
-    if exec_resp:
-        return exec_resp
-
-    # 1. Conversational Q&A / SRS Explanation check
-    qa_resp = await handle_qa_explanation_intent(req.user_requirement, req.project_id, db)
-    if qa_resp:
-        return qa_resp
-
-    # 2. Conversational Greeting check
-    if is_conversational_or_greeting(req.user_requirement):
-        reply = (
-            "Welcome to AAISE! 👋\n\n"
-            "Please upload your Software Requirements Specification (SRS) or describe the application "
-            "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
-        )
-        if req.project_id:
-            try:
-                p_uuid = uuid.UUID(req.project_id)
-                proj = db.query(ProjectORM).filter_by(id=p_uuid).first()
-                if proj:
-                    save_chat_message(db, proj.id, "user", req.user_requirement)
-                    save_chat_message(db, proj.id, "assistant", reply)
-            except Exception:
-                pass
-
-        return StartWorkflowResponse(
-            project_id=uuid.UUID(req.project_id) if req.project_id else None,
-            status="CONVERSATION",
-            message="Greeting received.",
-            is_greeting=True,
-            assistant_reply=reply,
-        )
-
-    # 3. Dynamic target framework detection
-
+    # 1. Resolve Project
     detected_framework = detect_target_framework(req.user_requirement)
-
     project = None
-
     if req.project_id:
         try:
             p_uuid = uuid.UUID(req.project_id)
-
             project = db.query(ProjectORM).filter_by(id=p_uuid).first()
-
             if not project:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Project {req.project_id} not found.",
                 )
-
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1079,27 +1118,97 @@ async def start_workflow_endpoint(
 
     if not project:
         proj_name = req.project_name or req.user_requirement[:30].strip()
-
         project = ProjectORM(
             name=proj_name,
-            target_framework=detected_framework,
+            target_framework=detected_framework or "DOTNET_CSHARP",
             status=ProjectStatus.ACTIVE.value,
         )
-
         db.add(project)
-
         db.commit()
 
-    else:
-        # Dynamically adopt detected framework if user explicitly requests a stack switch
-        is_client_ext = is_client_extension_intent(req.user_requirement)
-        if (
-            not is_client_ext
-            and detected_framework
-            and detected_framework != project.target_framework
-        ):
-            project.target_framework = detected_framework
-            db.commit()
+    # Check if user is replying to a framework clarification question
+    is_answering, restored_req, ans_fw = check_is_answering_clarification(db, project, req.user_requirement)
+    if is_answering:
+        req.user_requirement = restored_req
+        detected_framework = ans_fw
+
+    # 0. Pre-LLM Guardrail Gatekeeper
+    active_project_name = project.name if project else req.project_name
+
+    guardrail = PreLLMGuardrailService.get_instance()
+    guardrail_result = guardrail.evaluate(
+        user_text=req.user_requirement,
+        project_name=active_project_name,
+    )
+    if not guardrail_result.passed:
+        if project:
+            save_chat_message(db, project.id, "user", req.user_requirement)
+            save_chat_message(
+                db,
+                project.id,
+                "assistant",
+                guardrail_result.refusal_message or "Query blocked by safety guardrails.",
+                metadata={"guardrail_blocked": True, "category": guardrail_result.rejection_category, "tokens_used": 0},
+            )
+
+        return StartWorkflowResponse(
+            project_id=project.id if project else None,
+            status="GUARDRAIL_BLOCKED",
+            message=guardrail_result.rejection_category or "Input blocked by safety guardrails.",
+            is_greeting=True,
+            assistant_reply=guardrail_result.refusal_message,
+        )
+
+    req.user_requirement = guardrail_result.sanitized_text
+
+    # Check for Git Push Intent
+    git_push_resp = handle_git_push_intent(req.user_requirement, str(project.id) if project else None, db)
+    if git_push_resp:
+        return git_push_resp
+
+    # Check for Live Project Execution Intent (Run / Stop)
+    exec_resp = handle_project_execution_intent(req.user_requirement, str(project.id) if project else None, db)
+    if exec_resp:
+        return exec_resp
+
+    if not is_answering:
+        # 3. Conversational Q&A / SRS Explanation check
+        qa_resp = await handle_qa_explanation_intent(req.user_requirement, str(project.id), db)
+        if qa_resp:
+            return qa_resp
+
+        # 4. Conversational Greeting check
+        if is_conversational_or_greeting(req.user_requirement):
+            reply = (
+                "Welcome to AAISE!\n\n"
+                "Please upload your Software Requirements Specification (SRS) or describe the application "
+                "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
+            )
+            save_chat_message(db, project.id, "user", req.user_requirement)
+            save_chat_message(db, project.id, "assistant", reply)
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="CONVERSATION",
+                message="Greeting received.",
+                is_greeting=True,
+                assistant_reply=reply,
+            )
+
+        # 5. Check if Tech Stack Clarification is required
+        if is_clarification_required(project, detected_framework):
+            save_chat_message(db, project.id, "user", req.user_requirement)
+            save_chat_message(db, project.id, "assistant", FRAMEWORK_CLARIFICATION_PROMPT)
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="CLARIFICATION_REQUIRED",
+                message="Please choose your target tech stack.",
+                is_greeting=True,
+                assistant_reply=FRAMEWORK_CLARIFICATION_PROMPT,
+            )
+
+    if detected_framework and detected_framework != project.target_framework:
+        project.target_framework = detected_framework
+        db.commit()
 
     from src.api.routes.projects import ensure_project_agent_configs
     ensure_project_agent_configs(project.id, db)
@@ -1284,6 +1393,39 @@ async def start_workflow_multipart_endpoint(
     from src.api.routes.projects import ensure_project_agent_configs
     ensure_project_agent_configs(project.id, db)
 
+    # Check if user is replying to a framework clarification question
+    is_answering, restored_req, ans_fw = check_is_answering_clarification(db, project, user_prompt or full_requirement)
+    if is_answering:
+        full_requirement = restored_req
+        user_prompt = restored_req
+        detected_framework = ans_fw
+
+    # 0. Pre-LLM Guardrail Gatekeeper
+    guardrail = PreLLMGuardrailService.get_instance()
+    guardrail_result = guardrail.evaluate(
+        user_text=user_prompt or full_requirement,
+        project_name=project.name,
+        has_attached_files=bool(files),
+    )
+    if not guardrail_result.passed:
+        save_chat_message(db, project.id, "user", user_prompt or full_requirement)
+        save_chat_message(
+            db,
+            project.id,
+            "assistant",
+            guardrail_result.refusal_message or "Query blocked by safety guardrails.",
+            metadata={"guardrail_blocked": True, "category": guardrail_result.rejection_category, "tokens_used": 0},
+        )
+        return StartWorkflowResponse(
+            project_id=project.id,
+            status="GUARDRAIL_BLOCKED",
+            message=guardrail_result.rejection_category or "Input blocked by safety guardrails.",
+            is_greeting=True,
+            assistant_reply=guardrail_result.refusal_message,
+        )
+
+    user_prompt = guardrail_result.sanitized_text
+
     # Check for Git Push Intent
     git_push_resp = handle_git_push_intent(user_prompt or full_requirement, str(project.id), db)
     if git_push_resp:
@@ -1294,44 +1436,61 @@ async def start_workflow_multipart_endpoint(
     if exec_resp:
         return exec_resp
 
-    # Check for Conversational Q&A / SRS Explanation intent
-    # If the user prompt is a Q&A query, explanation request, or question about the specifications/doc,
-    # or if files are attached and the user did NOT give an explicit build command,
-    # cater to the query conversationally using Agent 1 without creating TDD or test specs.
-    is_build = is_explicit_build_command(user_prompt)
-    is_qa = is_qa_explanation_query(user_prompt)
+    if not is_answering:
+        # Check for Conversational Q&A / SRS Explanation intent
+        # If the user prompt is a Q&A query, explanation request, or question about the specifications/doc,
+        # or if files are attached and the user did NOT give an explicit build command,
+        # cater to the query conversationally using Agent 1 without creating TDD or test specs.
+        is_build = is_explicit_build_command(user_prompt)
+        is_qa = is_qa_explanation_query(user_prompt)
 
-    if (is_qa or (files and not is_build)) and user_prompt:
-        qa_resp = await handle_qa_explanation_intent(
-            user_text=user_prompt,
-            project_id=str(project.id),
-            db=db,
-            attached_context=docs_block,
-        )
-        if qa_resp:
-            return qa_resp
-
-    if not files:
-        qa_resp = await handle_qa_explanation_intent(full_requirement, str(project.id), db)
-        if qa_resp:
-            return qa_resp
-
-        if is_conversational_or_greeting(full_requirement):
-            reply = (
-                "Welcome to AAISE! 👋\n\n"
-                "Please upload your Software Requirements Specification (SRS) or describe the application "
-                "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
+        if (is_qa or (files and not is_build)) and user_prompt:
+            qa_resp = await handle_qa_explanation_intent(
+                user_text=user_prompt,
+                project_id=str(project.id),
+                db=db,
+                attached_context=docs_block,
             )
-            save_chat_message(db, project.id, "user", full_requirement)
-            save_chat_message(db, project.id, "assistant", reply)
+            if qa_resp:
+                return qa_resp
 
+        if not files:
+            qa_resp = await handle_qa_explanation_intent(full_requirement, str(project.id), db)
+            if qa_resp:
+                return qa_resp
+
+            if is_conversational_or_greeting(full_requirement):
+                reply = (
+                    "Welcome to AAISE!\n\n"
+                    "Please upload your Software Requirements Specification (SRS) or describe the application "
+                    "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
+                )
+                save_chat_message(db, project.id, "user", full_requirement)
+                save_chat_message(db, project.id, "assistant", reply)
+
+                return StartWorkflowResponse(
+                    project_id=project.id,
+                    status="CONVERSATION",
+                    message="Greeting received.",
+                    is_greeting=True,
+                    assistant_reply=reply,
+                )
+
+        # Check if Tech Stack Clarification is required
+        if is_clarification_required(project, detected_framework):
+            save_chat_message(db, project.id, "user", user_prompt or full_requirement)
+            save_chat_message(db, project.id, "assistant", FRAMEWORK_CLARIFICATION_PROMPT)
             return StartWorkflowResponse(
                 project_id=project.id,
-                status="CONVERSATION",
-                message="Greeting received.",
+                status="CLARIFICATION_REQUIRED",
+                message="Please choose your target tech stack.",
                 is_greeting=True,
-                assistant_reply=reply,
+                assistant_reply=FRAMEWORK_CLARIFICATION_PROMPT,
             )
+
+    if detected_framework and detected_framework != project.target_framework:
+        project.target_framework = detected_framework
+        db.commit()
 
     run = (
         db.query(WorkflowRunORM)
@@ -1641,7 +1800,7 @@ async def cancel_workflow_run(
             db,
             run.project_id,
             "assistant",
-            "⏹️ **Workflow Execution Stopped**: Multi-agent workflow execution was cancelled by user.",
+            "**Workflow Execution Stopped**: Multi-agent workflow execution was cancelled by user.",
         )
     print("[DEBUG CANCEL] 8. save_chat_message done", flush=True)
 
@@ -1691,7 +1850,7 @@ async def cancel_workflow_for_project(
             db,
             project_id,
             "assistant",
-            "⏹️ **Workflow Execution Stopped**: Multi-agent workflow execution was cancelled by user.",
+            "**Workflow Execution Stopped**: Multi-agent workflow execution was cancelled by user.",
         )
 
     return {

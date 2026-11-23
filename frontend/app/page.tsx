@@ -491,6 +491,22 @@ export default function WorkspacePage() {
     }
   }, [selectedProject?.id]);
 
+  const handleSelectProject = (p: ProjectItem) => {
+    if (selectedProject?.id === p.id) return;
+    if (activeEventSourceRef.current) {
+      activeEventSourceRef.current.close();
+      activeEventSourceRef.current = null;
+    }
+    setIsWorkflowRunning(false);
+    setStreamStatus("ready");
+    setMessages([]);
+    setArtifacts([]);
+    setCodeDiff("");
+    setCurrentRunId(null);
+    setActiveApprovalId(null);
+    setSelectedProject(p);
+  };
+
   const handleDeleteProject = async (projectId: string, projectName: string) => {
     if (!window.confirm(`Are you sure you want to delete project "${projectName}"?`)) return;
     const ok = await deleteProject(projectId);
@@ -498,9 +514,16 @@ export default function WorkspacePage() {
       const remaining = projects.filter((p) => p.id !== projectId);
       setProjects(remaining);
       if (selectedProject?.id === projectId) {
-        setSelectedProject(remaining.length > 0 ? remaining[0] : null);
-        setMessages([]);
-        setArtifacts([]);
+        if (remaining.length > 0) {
+          handleSelectProject(remaining[0]);
+        } else {
+          setSelectedProject(null);
+          setMessages([]);
+          setArtifacts([]);
+          setCodeDiff("");
+          setCurrentRunId(null);
+          setActiveApprovalId(null);
+        }
       }
     }
   };
@@ -610,8 +633,15 @@ export default function WorkspacePage() {
       if (isMounted) {
         if (data && data.messages && data.messages.length > 0) {
           setMessages(data.messages);
+          const pendingApproval = data.messages.find((m: any) => m.isApprovalCard && m.approvalId);
+          if (pendingApproval) {
+            setActiveApprovalId(pendingApproval.approvalId);
+          } else {
+            setActiveApprovalId(null);
+          }
         } else {
           setMessages((prev) => (isSubmitting && prev.length > 0 ? prev : []));
+          setActiveApprovalId(null);
         }
         if (data && data.run_id) {
           setCurrentRunId(data.run_id);
@@ -621,8 +651,12 @@ export default function WorkspacePage() {
         if (data && data.run_status === "RUNNING") {
           setIsWorkflowRunning(true);
           setStreamStatus("running");
+        } else if (data && data.run_status === "WAITING_FOR_APPROVAL") {
+          setIsWorkflowRunning(false);
+          setStreamStatus("waiting_approval");
         } else {
           setIsWorkflowRunning(false);
+          setStreamStatus("ready");
         }
       }
     });
@@ -648,6 +682,9 @@ export default function WorkspacePage() {
           if (data.run_status === "RUNNING") {
             setIsWorkflowRunning(true);
             setStreamStatus((prev) => (prev === "idle" || prev === "ready" ? "running" : prev));
+          } else if (data.run_status === "WAITING_FOR_APPROVAL") {
+            setIsWorkflowRunning(false);
+            setStreamStatus("waiting_approval");
           } else {
             setIsWorkflowRunning(false);
             setStreamStatus((prev) => (prev === "running" || prev === "streaming" ? "ready" : prev));
@@ -666,8 +703,13 @@ export default function WorkspacePage() {
               }
               return prev;
             });
+            const pendingApproval = data.messages.find((m: any) => m.isApprovalCard && m.approvalId);
+            if (pendingApproval) {
+              setActiveApprovalId(pendingApproval.approvalId);
+            }
           } else if (!isSubmitting) {
-            setMessages((prev) => (prev.length > 0 && prev.every(m => m.sender !== "user") ? [] : prev));
+            setMessages((prev) => (prev.length > 0 ? prev : []));
+            setActiveApprovalId(null);
           }
         }
       });
@@ -1422,13 +1464,8 @@ export default function WorkspacePage() {
                         type="button"
 
                         onClick={() => {
-
-                          setSelectedProject(p);
-
+                          handleSelectProject(p);
                           setShowProjectMenu(false);
-
-                          setMessages([]);
-
                         }}
 
                         className={`w-full flex items-center justify-between p-2 rounded-lg text-left text-[12px] transition ${
@@ -1458,36 +1495,18 @@ export default function WorkspacePage() {
                     type="button"
 
                     onClick={async () => {
-
                       const name = prompt("Enter project name:", "New Project");
                       if (name) {
                         try {
-                        const p = await createProject(name, undefined, undefined, undefined, agentToggles);
-                        if (activeEventSourceRef.current) {
-                          activeEventSourceRef.current.close();
-                          activeEventSourceRef.current = null;
-                        }
-                        setIsWorkflowRunning(false);
-                        setStreamStatus("ready");
-                        setProjects((prev) => [p, ...prev]);
-                        setSelectedProject(p);
-                        setMessages([]);
-                        setArtifacts([]);
-                        setCodeDiff("");
-                        setCurrentRunId(null);
-                        setActiveApprovalId(null);
-                        setShowProjectMenu(false);
-                        setMessages([]);
-                        setArtifacts([]);
-                        setCodeDiff("");
-                        setCurrentRunId(null);
-                        setActiveApprovalId(null);
+                          const p = await createProject(name, undefined, undefined, undefined, agentToggles);
+                          setProjects((prev) => [p, ...prev]);
+                          handleSelectProject(p);
+                          setShowProjectMenu(false);
                         } catch (err: any) {
                           console.error("Create project failed:", err);
                           alert("Could not connect to backend API: " + (err?.message || "Server unreachable. Please check backend."));
                         }
                       }
-
                     }}
 
                     className="w-full mt-1 flex items-center gap-1.5 p-1.5 rounded-lg text-[11.5px] text-cyan-400 hover:bg-cyan-950/40 border border-dashed border-cyan-500/30"
@@ -1663,19 +1682,8 @@ export default function WorkspacePage() {
                     if (name) {
                       try {
                         const p = await createProject(name, undefined, undefined, undefined, agentToggles);
-                        if (activeEventSourceRef.current) {
-                          activeEventSourceRef.current.close();
-                          activeEventSourceRef.current = null;
-                        }
-                        setIsWorkflowRunning(false);
-                        setStreamStatus("ready");
                         setProjects((prev) => [p, ...prev]);
-                        setSelectedProject(p);
-                        setMessages([]);
-                        setArtifacts([]);
-                        setCodeDiff("");
-                        setCurrentRunId(null);
-                        setActiveApprovalId(null);
+                        handleSelectProject(p);
                       } catch (err: any) {
                         console.error("Create project failed:", err);
                         alert("Could not connect to backend API: " + (err?.message || "Server unreachable. Please check backend."));
@@ -1716,7 +1724,7 @@ export default function WorkspacePage() {
 
                       key={p.id}
 
-                      onClick={() => setSelectedProject(p)}
+                      onClick={() => handleSelectProject(p)}
 
                       className={`group p-2 rounded-lg cursor-pointer transition flex items-center justify-between ${
 
@@ -2031,7 +2039,7 @@ export default function WorkspacePage() {
 
                     >
 
-                      💡 <span className="font-medium text-white">Student Management API</span>
+                      <span className="font-medium text-white">Student Management API</span>
 
                       <p className="text-[10px] text-slate-500 mt-1">FastAPI CRUD with SQLite persistence</p>
 
@@ -2045,7 +2053,7 @@ export default function WorkspacePage() {
 
                     >
 
-                      💡 <span className="font-medium text-white">JWT Auth Service</span>
+                      <span className="font-medium text-white">JWT Auth Service</span>
 
                       <p className="text-[10px] text-slate-500 mt-1">Role-based access control & refresh tokens</p>
 
@@ -2135,7 +2143,7 @@ export default function WorkspacePage() {
                             <div className="space-y-2">
                               <div className="flex items-center justify-between text-[11px] text-cyan-300 font-medium bg-cyan-950/60 px-3 py-1.5 rounded-lg border border-cyan-500/30">
                                 <span className="flex items-center gap-1.5">
-                                  <span>📎</span>
+                                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
                                   <span>Complete Ingested Requirements &amp; Specifications ({m.text.length.toLocaleString()} characters)</span>
                                 </span>
                                 <span className="text-[10px] text-slate-400">Full Text Available</span>
@@ -2253,8 +2261,8 @@ export default function WorkspacePage() {
                                 <thead>
                                   <tr className="border-b border-slate-800 bg-slate-900/60 text-slate-400 text-[10px] uppercase tracking-wider">
                                     <th className="py-2 px-2.5">Status</th>
-                                    <th className="py-2 px-2">Method</th>
-                                    <th className="py-2 px-2.5">Route</th>
+                                    <th className="py-2 px-2">Type / Method</th>
+                                    <th className="py-2 px-2.5">Target / Scenario</th>
                                     <th className="py-2 px-2">Expected</th>
                                     <th className="py-2 px-2">Actual</th>
                                     <th className="py-2 px-2">Latency</th>
@@ -2263,7 +2271,9 @@ export default function WorkspacePage() {
                                 <tbody className="divide-y divide-slate-800/60">
                                   {m.qaReport.testResults.map((tr, idx) => {
                                     const isPass = tr.status === "PASSED";
+                                    const isUnitTest = !tr.httpMethod || tr.category === "UNIT_TEST" || tr.testKey?.startsWith("UT") || tr.endpoint === "/" || !tr.endpoint;
                                     const methodColor =
+                                      isUnitTest ? "bg-purple-500/20 text-purple-300 border-purple-500/30" :
                                       tr.httpMethod === "POST" ? "bg-blue-500/20 text-blue-300 border-blue-500/30" :
                                       tr.httpMethod === "GET" ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" :
                                       tr.httpMethod === "DELETE" ? "bg-rose-500/20 text-rose-300 border-rose-500/30" :
@@ -2286,11 +2296,17 @@ export default function WorkspacePage() {
                                           </td>
                                           <td className="py-2 px-2">
                                             <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${methodColor}`}>
-                                              {tr.httpMethod}
+                                              {isUnitTest ? "UNIT" : tr.httpMethod}
                                             </span>
                                           </td>
                                           <td className="py-2 px-2.5 font-mono text-slate-200">
-                                            {tr.endpoint}
+                                            {isUnitTest ? (
+                                              <span className="truncate max-w-[280px] inline-block" title={tr.name || tr.details}>
+                                                {tr.testKey ? `${tr.testKey}: ${tr.name || tr.details || 'Logic Assertion'}` : (tr.name || 'Unit Assertion')}
+                                              </span>
+                                            ) : (
+                                              <span>{tr.endpoint}</span>
+                                            )}
                                           </td>
                                           <td className="py-2 px-2 text-slate-400">
                                             {tr.expectedStatus}
@@ -2405,7 +2421,7 @@ export default function WorkspacePage() {
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer"
                             >
                               <Play className="h-3 w-3 fill-current" />
-                              <span>🚀 Push to GitHub</span>
+                              <span>Push to GitHub</span>
                             </button>
                           </div>
                         )}
@@ -3270,7 +3286,7 @@ export default function WorkspacePage() {
 
                   const latestQa = qaMsgs[qaMsgs.length - 1];
                   const qaText = latestQa.text || "";
-                  const isFailed = qaText.includes("FAILED") || qaText.includes("❌");
+                  const isFailed = qaText.includes("FAILED");
                   const isSkipped = qaText.includes("SKIPPED");
 
                   const badgeClass = isSkipped
@@ -3436,7 +3452,7 @@ export default function WorkspacePage() {
                       {secEvidenceRows.length > 0 && (
                         <div className="border border-slate-800 rounded-lg overflow-hidden">
                           <div className="text-[10.5px] font-semibold text-slate-300 bg-slate-900/90 px-2.5 py-1.5 border-b border-slate-800 flex items-center justify-between">
-                            <span>🔍 Verifiable AST / Code Audit Evidence</span>
+                            <span>Verifiable AST / Code Audit Evidence</span>
                             <span className="text-amber-400 font-mono text-[10px]">{secEvidenceRows.length} Checkpoints Inspected</span>
                           </div>
                           <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60 text-[11px]">
