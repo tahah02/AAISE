@@ -2,13 +2,36 @@
   "version": "1.0.0",
   "providers": {
     "ollama": {
-      "default_model": "qwen2.5-coder:7b",
-      "fallback_model": "qwen2.5:3b",
+      "default_model": "qwen3-coder:30b",
+      "fallback_model": "qwen3-coder:30b",
       "available_models": [
-        "qwen2.5-coder:7b",
-        "qwen2.5:3b"
+        "qwen3-coder:30b",
+        "qwen3-vl:8b",
+        "qwen3-vl:4b",
+        "qwen2.5-coder:32b",
+        "qwen2.5-coder:7b"
       ],
       "pricing": {
+        "qwen3-coder:30b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen3-vl:8b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen3-vl:4b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen2.5-coder:32b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen2.5:32b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
         "qwen2.5-coder:7b": {
           "prompt_cost_per_1k": 0.0,
           "completion_cost_per_1k": 0.0
@@ -20,8 +43,8 @@
       }
     },
     "gemini": {
-      "default_model": "gemini-3-flash-preview",
-      "fallback_model": "gemini-flash-lite-latest",
+      "default_model": "gemini-3.5-flash-lite",
+      "fallback_model": "gemini-3.8-flash",
       "available_models": [
         "gemini-flash-lite-latest",
         "gemini-3.5-flash",
@@ -32,15 +55,11 @@
         "gemini-flash-latest"
       ],
       "pricing": {
-        "gemini-flash-lite-latest": {
+        "gemini-3.5-flash-lite": {
           "prompt_cost_per_1k": 7.5e-05,
           "completion_cost_per_1k": 0.0003
         },
         "gemini-3-flash-preview": {
-          "prompt_cost_per_1k": 7.5e-05,
-          "completion_cost_per_1k": 0.0003
-        },
-        "gemini-3.5-flash-lite": {
           "prompt_cost_per_1k": 7.5e-05,
           "completion_cost_per_1k": 0.0003
         },
@@ -73,15 +92,30 @@
       }
     },
     "openrouter": {
-      "default_model": "openai/gpt-oss-120b",
-      "fallback_model": null,
+      "default_model": "google/gemini-2.0-flash-exp:free",
+      "fallback_model": "meta-llama/llama-3.3-70b-instruct:free",
       "available_models": [
-        "openai/gpt-oss-120b"
+        "google/gemini-2.0-flash-exp:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemini-2.0-flash-001",
+        "google/gemini-2.5-flash"
       ],
       "pricing": {
-        "openai/gpt-oss-120b": {
-          "prompt_cost_per_1k": 0.0005,
-          "completion_cost_per_1k": 0.0015
+        "google/gemini-2.0-flash-exp:free": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "meta-llama/llama-3.3-70b-instruct:free": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "google/gemini-2.0-flash-001": {
+          "prompt_cost_per_1k": 0.0001,
+          "completion_cost_per_1k": 0.0004
+        },
+        "google/gemini-2.5-flash": {
+          "prompt_cost_per_1k": 0.0001,
+          "completion_cost_per_1k": 0.0004
         }
       }
     },
@@ -127,33 +161,33 @@
   "agent_assignments": {
     "AGENT_1": {
       "provider": "gemini",
-      "model": "gemini-3-flash-preview",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-lite-latest"
+      "fallback_model": "gemini-3.8-flash"
     },
     "AGENT_2": {
       "provider": "gemini",
-      "model": "gemini-3-flash-preview",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-lite-latest"
+      "fallback_model": "gemini-3.8-flash"
     },
     "AGENT_3": {
       "provider": "gemini",
-      "model": "gemini-3-flash-preview",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-lite-latest"
+      "fallback_model": "gemini-3.8-flash"
     },
     "AGENT_4": {
       "provider": "gemini",
-      "model": "gemini-3-flash-preview",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-lite-latest"
+      "fallback_model": "gemini-3.8-flash"
     },
     "AGENT_5": {
       "provider": "gemini",
-      "model": "gemini-3-flash-preview",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-lite-latest"
+      "fallback_model": "gemini-3.8-flash"
     }
   }
 }

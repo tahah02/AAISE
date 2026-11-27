@@ -267,17 +267,37 @@ class QAEngineerAgent(BaseAgent):
                     t_key = tc.get("test_key", "TC")
                     t_name = tc.get("test_name") or tc.get("name") or t_key
                     cat = tc.get("category", "CONTRACT")
-                    method = (tc.get("http_method") or "GET").upper()
-                    ep = tc.get("endpoint", "/")
+                    raw_method = (tc.get("http_method") or "").strip().upper()
+                    ep = (tc.get("endpoint") or "").strip()
+
+                    # Filter out unit tests and in-memory non-HTTP assertions (e.g. UT-* or N/A routes)
+                    if (
+                        t_key.startswith("UT-")
+                        or cat.upper() in ("UNIT", "DOMAIN")
+                        or raw_method in ("N/A", "NONE", "")
+                        or ep in ("N/A", "/N/A", "")
+                    ):
+                        continue
+
+                    method = raw_method or "GET"
                     if not ep.startswith("/"):
                         ep = f"/{ep}"
                     exp_status = int(tc.get("expected_status", 200))
                     payload = tc.get("payload")
-                    headers = tc.get("headers") or {}
+                    headers = dict(tc.get("headers") or {})
+
+                    # Sanitize dummy/placeholder authorization tokens to avoid false-negative 401s on public APIs
+                    if "Authorization" in headers:
+                        auth_val = str(headers["Authorization"]).strip()
+                        if "<" in auth_val and ">" in auth_val:
+                            headers.pop("Authorization", None)
+
                     if payload and method in ("POST", "PUT", "PATCH") and "Content-Type" not in headers:
                         headers["Content-Type"] = "application/json"
 
                     full_url = f"{base_url}{ep}"
+                    is_conflict_test = (exp_status == 409) or any(k in (t_name + t_key).lower() for k in ("conflict", "duplicate"))
+                    is_large_payload_test = (exp_status == 413) or "413" in t_name or ("payload" in t_name.lower() and exp_status == 413)
 
                     # Dynamically randomize unique fields (email, username, etc.) to prevent false-negative 409 conflict loops
                     def _randomize_payload(obj):
@@ -295,18 +315,30 @@ class QAEngineerAgent(BaseAgent):
                             return [_randomize_payload(i) for i in obj]
                         return obj
 
-                    effective_payload = _randomize_payload(payload) if payload else payload
+                    effective_payload = payload if is_conflict_test else (_randomize_payload(payload) if payload else payload)
 
                     curl_cmd = f"curl -X {method} \"{full_url}\""
                     for hk, hv in headers.items():
                         curl_cmd += f" -H \"{hk}: {hv}\""
-                    if effective_payload and method in ("POST", "PUT", "PATCH"):
+                    if is_large_payload_test:
+                        curl_cmd += " -d '<oversized_payload_32MB>'"
+                    elif effective_payload and method in ("POST", "PUT", "PATCH"):
                         curl_cmd += f" -d '{json.dumps(effective_payload)}'"
+
+                    # Pre-seed duplicate conflict record so subsequent assertion triggers authentic 409 Conflict
+                    if is_conflict_test and method in ("POST", "PUT", "PATCH") and effective_payload:
+                        try:
+                            await client.request(method, full_url, headers=headers, json=effective_payload)
+                        except Exception:
+                            pass
 
                     t0 = time.perf_counter()
                     try:
                         req_kw = {"headers": headers}
-                        if effective_payload is not None:
+                        if is_large_payload_test:
+                            req_kw["content"] = b"X" * (32 * 1024 * 1024)
+                            req_kw["headers"]["Content-Type"] = "application/json"
+                        elif effective_payload is not None:
                             if method in ("POST", "PUT", "PATCH"):
                                 req_kw["json"] = effective_payload
                             elif method == "GET" and isinstance(effective_payload, dict):

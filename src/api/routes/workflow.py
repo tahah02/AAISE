@@ -140,6 +140,14 @@ TECHNICAL_KEYWORDS = {
 }
 
 
+CONTINUATION_WORDS = {
+    "continue", "proceed", "go ahead", "start", "proceed with build",
+    "start coding", "write code", "code", "build", "build it", "approve",
+    "approved", "yes", "ok", "okay", "chalo", "kro", "kardo", "kar do",
+    "shuru karo", "next", "run"
+}
+
+
 def is_conversational_or_greeting(text: str) -> bool:
     import re
 
@@ -149,6 +157,12 @@ def is_conversational_or_greeting(text: str) -> bool:
 
     cleaned = raw.lower().rstrip("!.,? \t\n")
     alpha_only = re.sub(r"[^a-zA-Z\s]", "", cleaned).strip()
+
+    # Continuation and approval commands must NEVER be classified as greetings
+    if cleaned in CONTINUATION_WORDS or alpha_only in CONTINUATION_WORDS:
+        return False
+    if any(w in cleaned for w in ("continue", "proceed", "start coding", "build")):
+        return False
 
     if cleaned in GREETING_WORDS or alpha_only in GREETING_WORDS:
         return True
@@ -469,8 +483,18 @@ def handle_git_push_intent(
         git_service.get_repository_path(project.id, RepositoryType.MOCK_VENDOR_API)
     )
 
-    has_channel = (channel_repo_path / ".git").exists()
-    has_mock = (mock_repo_path / ".git").exists()
+    def _repo_has_content(p: Path) -> bool:
+        if not p.exists():
+            return False
+        if (p / ".git").exists():
+            return True
+        try:
+            return any(f for f in p.iterdir() if f.name not in (".git", ".gitignore", "README.md"))
+        except Exception:
+            return False
+
+    has_channel = _repo_has_content(channel_repo_path)
+    has_mock = _repo_has_content(mock_repo_path)
 
     if not has_channel and not has_mock:
         return StartWorkflowResponse(
@@ -604,10 +628,20 @@ def handle_git_push_intent(
                     f"{repo_label}: Pushed successfully to `{r['remote_url']}` (branch: `{branch}`)."
                 )
             else:
+                err_text = r.get("error", "Unknown push error")
                 report_lines.append(
                     f"{repo_label}: Push failed to `{r['remote_url']}` (branch: `{branch}`)."
                 )
-                report_lines.append(f"```\n{r.get('error', 'Unknown push error')}\n```")
+                report_lines.append(f"```\n{err_text}\n```")
+                if any(k in err_text.lower() for k in ("auth", "credential", "terminal prompt", "password", "permission", "not found")):
+                    slug_match = re.search(r"github\.com[/:]([^\s/]+/[^\s/.]+)", r["remote_url"])
+                    slug_hint = slug_match.group(1) if slug_match else "your-user/your-repo"
+                    report_lines.append(
+                        "\n💡 **Push Tips**:\n"
+                        "- Verify that the repository exists on GitHub and your account has write access.\n"
+                        "- To authenticate without Windows credential prompts, pass a GitHub Personal Access Token (PAT) in the URL:\n"
+                        f"  `push https://<YOUR_GITHUB_TOKEN>@github.com/{slug_hint}.git`\n"
+                    )
         report_lines.append("\nPlease verify repository permissions and network access.")
         reply_status = "PUSH_FAILED"
         reply_msg = "One or more git push operations failed."
@@ -762,6 +796,16 @@ def is_qa_explanation_query(user_text: str) -> bool:
         return False
 
     # Explicit build commands should never be treated as Q&A
+    spec_or_build_directives = (
+        "make tdd", "create tdd", "generate tdd", "build tdd", "write tdd",
+        "make unit test", "create unit test", "generate unit test", "write unit test",
+        "make test spec", "create test spec", "generate test spec", "write test spec",
+        "make spec", "create spec", "generate spec", "write spec",
+        "make technical design", "generate technical design", "create technical design",
+    )
+    if any(k in t for k in spec_or_build_directives):
+        return False
+
     # Action/Correction overrides: If user asks to correct, fix, modify, remove, update or change code,
     # it must NEVER be treated as a passive Q&A explanation, even if ending with a question mark.
     action_keywords = (
@@ -824,6 +868,17 @@ def is_explicit_build_command(user_text: str) -> bool:
     if "please implement the attached" in t or "implement the attached" in t:
         return True
 
+    # Directives to generate TDD / specs count as explicit build/spec workflow
+    spec_or_build_directives = (
+        "make tdd", "create tdd", "generate tdd", "build tdd", "write tdd",
+        "make unit test", "create unit test", "generate unit test", "write unit test",
+        "make test spec", "create test spec", "generate test spec", "write test spec",
+        "make spec", "create spec", "generate spec", "write spec",
+        "make technical design", "generate technical design", "create technical design",
+    )
+    if any(k in t for k in spec_or_build_directives):
+        return True
+
     # If it ends with question mark and doesn't start with imperative build verbs
     if t.endswith("?"):
         return False
@@ -832,9 +887,17 @@ def is_explicit_build_command(user_text: str) -> bool:
         "build",
         "implement",
         "develop",
+        "make",
+        "make tdd",
+        "make spec",
+        "create",
+        "create api",
+        "create app",
+        "create backend",
+        "make api",
+        "make backend",
         "generate tdd",
         "generate spec",
-        "create app",
         "start build",
         "proceed with build",
         "code this",
@@ -877,8 +940,23 @@ async def handle_qa_explanation_intent(
         project = db.query(ProjectORM).order_by(ProjectORM.created_at.desc()).first()
 
     context_text = ""
+    srs_text = ""
     if project:
         workspace_base = Path("workspace")
+        possible_srs_paths = [
+            workspace_base / str(project.id) / "docs" / "SRS.md",
+            workspace_base / project.name / "docs" / "SRS.md",
+            workspace_base / str(project.id) / "SRS.md",
+            Path("docs/SRS.md"),
+        ]
+        for sp in possible_srs_paths:
+            if sp.exists():
+                try:
+                    srs_text = sp.read_text(encoding="utf-8")[:35000]
+                    break
+                except Exception:
+                    pass
+
         possible_tdd_paths = [
             workspace_base / str(project.id) / "docs" / "TECHNICAL_DESIGN.md",
             workspace_base / project.name / "docs" / "TECHNICAL_DESIGN.md",
@@ -909,29 +987,50 @@ async def handle_qa_explanation_intent(
     proj_name = project.name if project else "General Software Project"
     target_fw = project.target_framework if project else "FastAPI / Clean Architecture"
 
+    context_sections: list[str] = []
     if attached_context:
-        context_block = (
-            f"### Attached User Requirements / Specifications Document:\n{attached_context[:35000]}\n\n"
-        )
-    elif context_text:
-        context_block = (
-            f"### Authoritative Project Technical Design & Specifications:\n{context_text}\n\n"
-        )
-    else:
-        context_block = "No formal Technical Design Document has been compiled on disk yet for this project.\n\n"
+        context_sections.append(f"### Attached User Requirements / Specifications Document:\n{attached_context[:35000]}")
+    elif srs_text:
+        context_sections.append(f"### Ingested Software Requirements Specification (SRS):\n{srs_text[:35000]}")
 
-    qa_prompt = (
-        f"You are Agent 1 (Documentation Reviewer & Software Architect) for the Autonomous AI Software Engineer (AAISE) platform.\n"
-        f"The user is asking an architectural, requirements, or design question.\n\n"
+    if context_text and not attached_context:
+        context_sections.append(f"### Authoritative Project Technical Design & Specifications:\n{context_text}")
+
+    if context_sections:
+        context_block = "\n\n".join(context_sections) + "\n\n"
+    else:
+        context_block = "No formal Requirements or Technical Design Document has been uploaded or compiled on disk yet for this project.\n\n"
+
+    from src.application.orchestration.history_helper import fetch_conversation_history
+
+    conv_history: list[LLMMessage] = []
+    if project:
+        try:
+            conv_history = fetch_conversation_history(db, project.id, max_turns=6, max_content_chars=2000)
+        except Exception as e:
+            logger.warning(f"Failed to fetch conversation history for Q&A: {e}")
+
+    system_instructions = (
+        "You are Agent 1 (Documentation Reviewer & Software Architect) for the Autonomous AI Software Engineer (AAISE) platform.\n"
+        "The user is asking an architectural, requirements, or design question.\n\n"
         f"Project: {proj_name}\n"
         f"Target Framework: {target_fw}\n\n"
         f"{context_block}"
-        f"User Query:\n{user_text}\n\n"
-        f"Instructions:\n"
-        f"- Provide a direct, thorough, technically rigorous answer in clean Markdown.\n"
-        f"- Reference specific sections, entities, endpoints, or requirements from the attached specifications if applicable.\n"
-        f"- Do NOT trigger a new build or ask to re-implement anything unless requested.\n"
+        "Instructions:\n"
+        "- Provide a direct, thorough, technically rigorous answer in clean Markdown.\n"
+        "- Reference specific sections, entities, endpoints, or requirements from the attached specifications.\n"
+        "- Accurately cite the actual headings and points from the provided SRS / specifications without guessing.\n"
+        "- Do NOT trigger a new build or ask to re-implement anything unless requested."
     )
+
+    llm_messages: list[LLMMessage] = [
+        LLMMessage(role="system", content=system_instructions),
+    ]
+
+    for h_msg in conv_history:
+        llm_messages.append(h_msg)
+
+    llm_messages.append(LLMMessage(role="user", content=user_text))
 
     try:
         resolver = LLMProviderResolver()
@@ -946,10 +1045,7 @@ async def handle_qa_explanation_intent(
             model=cfg.model,
             fallback_provider=cfg.fallback_provider,
             fallback_model=cfg.fallback_model,
-            messages=[
-                LLMMessage(role="system", content="You are Agent 1 (Documentation Reviewer & Software Architect) in AAISE."),
-                LLMMessage(role="user", content=qa_prompt),
-            ],
+            messages=llm_messages,
             temperature=0.2,
             max_tokens=2500,
         )
@@ -1134,11 +1230,22 @@ async def start_workflow_endpoint(
 
     # 0. Pre-LLM Guardrail Gatekeeper
     active_project_name = project.name if project else req.project_name
+    has_active_context = False
+    if project:
+        from src.infrastructure.db.models import ConversationORM, MessageORM
+        conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
+        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
+            has_active_context = True
+        elif (Path("workspace") / str(project.id) / "docs" / "SRS.md").exists():
+            has_active_context = True
+        elif (Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md").exists():
+            has_active_context = True
 
     guardrail = PreLLMGuardrailService.get_instance()
     guardrail_result = guardrail.evaluate(
         user_text=req.user_requirement,
         project_name=active_project_name,
+        has_active_context=has_active_context,
     )
     if not guardrail_result.passed:
         if project:
@@ -1172,7 +1279,7 @@ async def start_workflow_endpoint(
         return exec_resp
 
     if not is_answering:
-        # 3. Conversational Q&A / SRS Explanation check
+        # Conversational Q&A / SRS Explanation check
         qa_resp = await handle_qa_explanation_intent(req.user_requirement, str(project.id), db)
         if qa_resp:
             return qa_resp
@@ -1232,6 +1339,9 @@ async def start_workflow_endpoint(
         db.commit()
     else:
         run.status = "RUNNING"
+        tdd_path = Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md"
+        if not tdd_path.exists():
+            run.current_phase = "SPECIFICATION"
         db.commit()
 
     save_chat_message(db, project.id, "user", req.user_requirement)
@@ -1393,6 +1503,16 @@ async def start_workflow_multipart_endpoint(
     from src.api.routes.projects import ensure_project_agent_configs
     ensure_project_agent_configs(project.id, db)
 
+    # Persist uploaded requirements / specifications document to disk for long-term project context
+    if docs_block and project:
+        try:
+            srs_dir = Path("workspace") / str(project.id) / "docs"
+            srs_dir.mkdir(parents=True, exist_ok=True)
+            srs_path = srs_dir / "SRS.md"
+            srs_path.write_text(docs_block, encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Failed to persist SRS document to disk: {e}")
+
     # Check if user is replying to a framework clarification question
     is_answering, restored_req, ans_fw = check_is_answering_clarification(db, project, user_prompt or full_requirement)
     if is_answering:
@@ -1401,11 +1521,21 @@ async def start_workflow_multipart_endpoint(
         detected_framework = ans_fw
 
     # 0. Pre-LLM Guardrail Gatekeeper
+    has_active_context = False
+    if project:
+        from src.infrastructure.db.models import ConversationORM, MessageORM
+        conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
+        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
+            has_active_context = True
+        elif (Path("workspace") / str(project.id) / "docs" / "SRS.md").exists():
+            has_active_context = True
+
     guardrail = PreLLMGuardrailService.get_instance()
     guardrail_result = guardrail.evaluate(
         user_text=user_prompt or full_requirement,
         project_name=project.name,
         has_attached_files=bool(files),
+        has_active_context=has_active_context,
     )
     if not guardrail_result.passed:
         save_chat_message(db, project.id, "user", user_prompt or full_requirement)
@@ -1438,9 +1568,6 @@ async def start_workflow_multipart_endpoint(
 
     if not is_answering:
         # Check for Conversational Q&A / SRS Explanation intent
-        # If the user prompt is a Q&A query, explanation request, or question about the specifications/doc,
-        # or if files are attached and the user did NOT give an explicit build command,
-        # cater to the query conversationally using Agent 1 without creating TDD or test specs.
         is_build = is_explicit_build_command(user_prompt)
         is_qa = is_qa_explanation_query(user_prompt)
 
@@ -1459,6 +1586,11 @@ async def start_workflow_multipart_endpoint(
             if qa_resp:
                 return qa_resp
 
+        # 4. Conversational Greeting check
+                if qa_resp:
+                    return qa_resp
+
+        if not files:
             if is_conversational_or_greeting(full_requirement):
                 reply = (
                     "Welcome to AAISE!\n\n"
@@ -1511,6 +1643,9 @@ async def start_workflow_multipart_endpoint(
         db.commit()
     else:
         run.status = "RUNNING"
+        tdd_path = Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md"
+        if not tdd_path.exists():
+            run.current_phase = "SPECIFICATION"
         db.commit()
 
     save_chat_message(db, project.id, "user", full_requirement)

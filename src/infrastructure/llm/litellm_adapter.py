@@ -46,21 +46,17 @@ class LiteLLMAdapter(ILLMGateway):
     }
 
     def _get_api_key(self, provider: LLMProvider) -> str | None:
-        if provider == LLMProvider.GEMINI:
-            return settings.GEMINI_API_KEY
-        if provider == LLMProvider.GROQ:
-            return settings.GROQ_API_KEY
-        if provider == LLMProvider.OPENROUTER:
-            return settings.OPENROUTER_API_KEY
-        if provider == LLMProvider.ANTHROPIC:
-            return settings.ANTHROPIC_API_KEY
-        if provider == LLMProvider.OPENAI:
-            return settings.OPENAI_API_KEY
-        if provider == LLMProvider.DEEPSEEK:
-            return settings.DEEPSEEK_API_KEY
+        key_var = f"{provider.value.upper()}_API_KEY"
+        try:
+            from dotenv import dotenv_values
+            file_vals = dotenv_values(".env")
+            if file_vals.get(key_var):
+                return file_vals[key_var]
+        except Exception:
+            pass
         if provider == LLMProvider.CUSTOM:
             return settings.CUSTOM_LLM_API_KEY or "dummy-key"
-        return getattr(settings, f"{provider.value.upper()}_API_KEY", None)
+        return os.environ.get(key_var) or getattr(settings, key_var, None)
 
     def get_default_model(self, provider: LLMProvider) -> str:
         provider_cfg = settings.llm_config.providers.get(provider)
@@ -145,7 +141,7 @@ class LiteLLMAdapter(ILLMGateway):
             "messages": messages_payload,
             "api_key": api_key,
             "temperature": request.temperature,
-            "timeout": request.timeout_seconds,
+            "timeout": max(request.timeout_seconds, 180.0),
         }
 
         if settings.CUSTOM_LLM_API_BASE:
@@ -173,8 +169,7 @@ class LiteLLMAdapter(ILLMGateway):
         start_time = time.perf_counter()
         attempts = 0
         max_attempts = max(1, request.max_retries + 1)
-        has_fallback = bool(getattr(request, "fallback_model", None))
-        transient_max_attempts = max(max_attempts, 4 if has_fallback else 6)
+        transient_max_attempts = 6
         last_exception: Exception | None = None
 
         while attempts < transient_max_attempts:
@@ -286,15 +281,29 @@ class LiteLLMAdapter(ILLMGateway):
                     model=model_name,
                     message=f"Provider error: {clean_msg}",
                 )
-                # Retry transient connection, DNS/socket, and 503 overload / high demand errors
+                # Specific Smart Wait & Retry for Google 503 / High Demand spikes
+                is_503_high_demand = any(
+                    k in clean_msg.lower()
+                    for k in ("503", "high demand", "spikes in demand", "temporarily unavailable", "serviceunavailable")
+                )
+                if is_503_high_demand and attempts < transient_max_attempts:
+                    backoff = min(15.0 + (5.0 * (attempts - 1)), 35.0)
+                    logger.warning(
+                        f"Google 503 High Demand on {model_name} (attempt {attempts}/{transient_max_attempts}). "
+                        f"Waiting {backoff:.0f}s for cluster demand spike to clear before automatic smart retry..."
+                    )
+                    await asyncio.sleep(backoff)
+                    continue
+
+                # Standard retry for transient socket/connection errors
                 transient_signals = (
-                    "connection", "503", "overloaded", "unavailable", "timeout",
-                    "getaddrinfo", "socket", "dns", "ssl", "high demand", "spikes in demand"
+                    "connection", "overloaded", "unavailable", "timeout",
+                    "getaddrinfo", "socket", "dns", "ssl"
                 )
                 if attempts < transient_max_attempts and any(k in clean_msg.lower() for k in transient_signals):
                     backoff = 3.0 + (3.0 * attempts)
                     logger.warning(
-                        f"Transient provider error on {model_name} (attempt {attempts}/{transient_max_attempts}). "
+                        f"Transient connection error on {model_name} (attempt {attempts}/{transient_max_attempts}). "
                         f"Backing off {backoff:.1f}s before retry."
                     )
                     await asyncio.sleep(backoff)

@@ -56,6 +56,7 @@ class PreLLMGuardrailService:
         project_name: str | None = None,
         project_entities: list[str] | None = None,
         has_attached_files: bool = False,
+        has_active_context: bool = False,
     ) -> GuardrailResult:
         raw_stripped = user_text.strip()
         if not raw_stripped:
@@ -79,8 +80,8 @@ class PreLLMGuardrailService:
                 )
 
         # 3. Scope & Relevance Check
-        # If user attached an SRS, PDF, or specification document, automatically consider in-scope
-        if has_attached_files:
+        # If user attached an SRS, PDF, or specification document, or is in an active project with prior chat/docs, consider in-scope
+        if has_attached_files or has_active_context:
             return GuardrailResult(passed=True, sanitized_text=sanitized)
 
         # Allow conversational greetings

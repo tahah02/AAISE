@@ -77,7 +77,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             False,
             True,
             "gemini",
-            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
         ),
         (
             "AGENT_2",
@@ -85,18 +85,18 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             False,
             True,
             "gemini",
-            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "gemini", "gemini-flash-lite-latest"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "gemini", "gemini-3.5-flash-lite"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
             False,
             True,
             "gemini",
-            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
         ),
-        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-flash-lite-latest"),
+        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-3.5-flash-lite"),
     ]
 
     return [

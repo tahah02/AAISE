@@ -406,35 +406,66 @@ class GitService(IGitService):
 
         repo_path = Path(self.get_repository_path(project_id, repo_type))
 
+        if not repo_path.exists():
+            return {
+                "success": False,
+                "remote_url": remote_url,
+                "branch": branch_name or "develop",
+                "error": f"Repository directory not found at {repo_path}.",
+            }
+
+        # Auto-initialize local Git repository if in File Mode
         if not (repo_path / ".git").exists():
-            return "FILE_SAVED"
+            try:
+                self._run_git(repo_path, ["init", "-b", "main"])
+                self._run_git(repo_path, ["add", "-A"])
+                self._run_git(repo_path, ["commit", "-m", "feat: initial release implementation"])
+                self._run_git(repo_path, ["checkout", "-b", "develop"])
+            except Exception as e:
+                return {
+                    "success": False,
+                    "remote_url": remote_url,
+                    "branch": branch_name or "develop",
+                    "error": f"Failed to initialize local Git repository: {e}",
+                }
+        else:
+            # Commit any uncommitted changes before pushing
+            try:
+                status_res = self._run_git(repo_path, ["status", "--porcelain"])
+                if status_res.stdout.strip():
+                    self._run_git(repo_path, ["add", "-A"])
+                    self._run_git(repo_path, ["commit", "-m", "feat: update release artifacts"])
+            except Exception:
+                pass
 
         # Ensure clean remote URL format
-
         remote_url = remote_url.strip()
 
         # Check existing remotes
-
         remotes_res = self._run_git(repo_path, ["remote"])
-
         existing_remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
 
         if "origin" in existing_remotes:
             self._run_git(repo_path, ["remote", "set-url", "origin", remote_url])
-
         else:
             self._run_git(repo_path, ["remote", "add", "origin", remote_url])
 
-        # Get current branch if not specified
+        if self.db:
+            try:
+                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+                if proj and getattr(proj, "git_remote_url", None) != remote_url:
+                    proj.git_remote_url = remote_url
+                    self.db.commit()
+            except Exception:
+                pass
 
+        # Get current branch if not specified
         if not branch_name:
             branch_res = self._run_git(repo_path, ["branch", "--show-current"])
-
-            branch_name = branch_res.stdout.strip() or "main"
+            branch_name = branch_res.stdout.strip() or "develop"
 
         try:
             push_res = self._run_git(repo_path, ["push", "-u", "origin", branch_name])
-
             output = push_res.stdout or push_res.stderr or "Pushed successfully."
 
             return {

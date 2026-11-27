@@ -1,6 +1,7 @@
 from src.application.chat.chat_service import save_chat_message
 
 import logging
+import re
 import uuid
 
 from typing import Any
@@ -164,7 +165,13 @@ class OrchestratorService:
             .first()
         )
 
-        cleaned_req = user_requirement.strip().lower().rstrip("!.,?")
+        user_directive = user_requirement
+        if "## Attached Specifications:" in user_directive:
+            user_directive = user_directive.split("## Attached Specifications:")[0].strip()
+        elif "### Document:" in user_directive:
+            user_directive = user_directive.split("### Document:")[0].strip()
+
+        cleaned_req = user_directive.strip().lower().rstrip("!.,?")
 
         is_revision_intent = any(
             w in cleaned_req
@@ -184,6 +191,23 @@ class OrchestratorService:
                 "change karo",
                 "revising",
                 "please revise",
+            ]
+        )
+
+        is_qa_or_sec_only = any(
+            re.search(rf"\b{re.escape(w)}\b", cleaned_req)
+            for w in [
+                "run qa",
+                "run test",
+                "run tests",
+                "test it",
+                "test application",
+                "agent4",
+                "agent 4",
+                "agent5",
+                "agent 5",
+                "run security",
+                "security scan",
             ]
         )
 
@@ -210,26 +234,12 @@ class OrchestratorService:
             or any(
                 w in cleaned_req
                 for w in [
-                    "approved",
                     "proceed with full application",
-                    "continue",
                     "start coding",
                     "write code",
-                    "agent4",
-                    "agent 4",
-                    "qa",
-                    "test",
-                    "agent5",
-                    "agent 5",
-                    "security",
-                    "audit",
                 ]
             )
-        )
-
-        is_qa_or_sec_only = any(
-            w in cleaned_req
-            for w in ["agent4", "agent 4", "qa", "test", "agent5", "agent 5", "security", "audit"]
+            or is_qa_or_sec_only
         )
 
         tdd_check = (
@@ -314,21 +324,25 @@ class OrchestratorService:
         if is_security_revision:
             is_security_approved = False
 
-        target_phase = "SPECIFICATION"
-        if is_qa_revision:
-            target_phase = "QA_VERIFICATION"
-        elif is_dev_revision:
-            target_phase = "DEVELOPMENT"
-        elif is_mock_revision:
-            target_phase = "MOCK_DEVELOPMENT"
-        elif is_security_revision:
-            target_phase = "SECURITY_AUDIT"
-        elif is_security_approved:
-            target_phase = "RELEASE"
-        elif is_qa_approved:
-            target_phase = "SECURITY_AUDIT"
-        elif is_spec_approved:
-            target_phase = "DEVELOPMENT"
+        if not tdd_check.exists():
+            is_spec_approved = False
+            target_phase = "SPECIFICATION"
+        else:
+            target_phase = "SPECIFICATION"
+            if is_qa_revision:
+                target_phase = "QA_VERIFICATION"
+            elif is_dev_revision:
+                target_phase = "DEVELOPMENT"
+            elif is_mock_revision:
+                target_phase = "MOCK_DEVELOPMENT"
+            elif is_security_revision:
+                target_phase = "SECURITY_AUDIT"
+            elif is_security_approved:
+                target_phase = "RELEASE"
+            elif is_qa_approved:
+                target_phase = "SECURITY_AUDIT"
+            elif is_spec_approved:
+                target_phase = "DEVELOPMENT"
 
         if not run or run.status in ("COMPLETED", "FAILED"):
             run = WorkflowRunORM(
@@ -1365,6 +1379,13 @@ class OrchestratorService:
 
             run.current_phase = "COMPLETED"
 
+            # Dynamically determine workspace and mock vendor presence
+            workspace_dir = Path(s["workspace_path"])
+            tf = (project.target_framework or "").lower()
+            has_mock = s.get("requires_mock_vendor", True) and (
+                bool(s.get("mock_commit_hash")) or (workspace_dir / "mock-vendor-api").exists()
+            )
+
             if not s.get("build_success", True):
                 run.status = "FAILED"
                 release_msg = "Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
@@ -1393,13 +1414,6 @@ class OrchestratorService:
                     f"`push https://github.com/your-username/your-repo.git`{repo_note}\n\n"
                     f"*(Or click the **Push to GitHub** button below)*"
                 )
-
-            # Dynamically synthesize root README.md and startup scripts in workspace
-            workspace_dir = Path(s["workspace_path"])
-            tf = (project.target_framework or "").lower()
-            has_mock = s.get("requires_mock_vendor", True) and (
-                bool(s.get("mock_commit_hash")) or (workspace_dir / "mock-vendor-api").exists()
-            )
 
             # Ensure primary integration branch 'develop' is checked out at release
             try:

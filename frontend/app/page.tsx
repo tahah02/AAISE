@@ -45,6 +45,7 @@ import {
   Wrench,
 
   ChevronDown,
+  ChevronUp,
 
   RotateCcw,
 
@@ -70,6 +71,8 @@ import {
   Clock,
   Activity,
   Trash2,
+  Rocket,
+  MessageSquare,
 } from "lucide-react";
 
 import {
@@ -144,6 +147,12 @@ interface ChatMessage {
   isApproved?: boolean;
 
   status?: string;
+
+  attachedFiles?: {
+    name: string;
+    size?: number;
+    type?: string;
+  }[];
 
   workingTasks?: string[];
   buildInfo?: {
@@ -307,6 +316,16 @@ export default function WorkspacePage() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
+  const [gitPushUrl, setGitPushUrl] = useState("");
+  const [isPushingGit, setIsPushingGit] = useState(false);
+  const [expandedDocMessages, setExpandedDocMessages] = useState<Record<string, boolean>>({});
+
+  const toggleDocExpanded = (msgId: string) => {
+    setExpandedDocMessages((prev) => ({
+      ...prev,
+      [msgId]: !prev[msgId],
+    }));
+  };
 
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
 
@@ -528,47 +547,44 @@ export default function WorkspacePage() {
     }
   };
 
-  const handleQuickGitPush = async (defaultUrl: string = "") => {
-    const repoUrl = prompt(
-      "Enter your remote Git repository URL (e.g. https://github.com/username/my-repo.git):",
-      defaultUrl
-    );
-    if (repoUrl && repoUrl.trim()) {
-      const trimmed = repoUrl.trim();
-      const pushCommand = trimmed.startsWith("push") ? trimmed : `push ${trimmed}`;
-      if (!isSubmitting) {
-        setIsSubmitting(true);
-        const userMsg: ChatMessage = {
-          id: `user-${Date.now()}`,
-          sender: "user",
-          senderName: "You",
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          text: pushCommand,
-        };
-        setMessages((prev) => [...prev, userMsg]);
-        try {
-          const resp = await startWorkflow({
-            project_id: selectedProject?.id,
-            user_requirement: pushCommand,
-          });
-          if (resp.assistant_reply) {
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: `assistant-${Date.now()}`,
-                sender: "assistant",
-                senderName: "AAISE Assistant",
-                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                text: resp.assistant_reply,
-              },
-            ]);
-          }
-        } catch (err: any) {
-          alert("Git push failed: " + (err?.message || err));
-        } finally {
-          setIsSubmitting(false);
-        }
+  const handleQuickGitPush = async (explicitUrl?: string) => {
+    const rawUrl = (explicitUrl || gitPushUrl || "").trim();
+    if (!rawUrl) return;
+
+    const pushCommand = rawUrl.startsWith("push") ? rawUrl : `push ${rawUrl}`;
+    setIsPushingGit(true);
+    setIsSubmitting(false);
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      sender: "user",
+      senderName: "You",
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      text: pushCommand,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    try {
+      const resp = await startWorkflow({
+        project_id: selectedProject?.id,
+        user_requirement: pushCommand,
+      });
+      if (resp.assistant_reply) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-${Date.now()}`,
+            sender: "assistant",
+            senderName: "AAISE Assistant",
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            text: resp.assistant_reply,
+          },
+        ]);
       }
+    } catch (err: any) {
+      alert("Git push failed: " + (err?.message || err));
+    } finally {
+      setIsPushingGit(false);
+      setIsSubmitting(false);
     }
   };
 
@@ -780,6 +796,8 @@ export default function WorkspacePage() {
         } else if (eventData.event === "stream_end") {
 
           setStreamStatus("ready");
+          setIsWorkflowRunning(false);
+          setIsSubmitting(false);
 
           es.close();
 
@@ -850,7 +868,13 @@ export default function WorkspacePage() {
 
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
 
-      text: userText || (filesToSend.length > 0 ? `Uploaded document: ${filesToSend.map(f => f.name).join(", ")}` : ""),
+      text: userText || (filesToSend.length > 0 ? `Please implement the attached software requirements document.` : ""),
+
+      attachedFiles: filesToSend.map((f) => ({
+        name: f.name,
+        size: f.size,
+        type: f.type,
+      })),
 
     };
 
@@ -1014,30 +1038,34 @@ export default function WorkspacePage() {
 
   // Handle Workflow Cancellation (Stop Button)
   const handleCancelWorkflow = async () => {
-    if (isCancelling) return;
-    setIsCancelling(true);
-    try {
-      if (currentRunId) {
-        await cancelWorkflow({ runId: currentRunId });
-      } else if (selectedProject?.id) {
-        await cancelWorkflow({ projectId: selectedProject.id });
-      }
-      setIsSubmitting(false);
-      setIsWorkflowRunning(false);
-      setStreamStatus("idle");
-      if (selectedProject?.id) {
-        const data = await fetchProjectMessages(selectedProject.id);
-        if (data && data.messages) {
-          setMessages(data.messages);
-        }
-      }
-    } catch (err: any) {
-      console.error("Failed to cancel workflow:", err);
-      setIsSubmitting(false);
-      setIsWorkflowRunning(false);
-    } finally {
-      setIsCancelling(false);
+    // 1. Optimistic instant UI reset (0ms delay)
+    setIsSubmitting(false);
+    setIsWorkflowRunning(false);
+    setStreamStatus("ready");
+    if (activeEventSourceRef.current) {
+      activeEventSourceRef.current.close();
+      activeEventSourceRef.current = null;
     }
+
+    const runIdToCancel = currentRunId;
+    const projIdToCancel = selectedProject?.id;
+
+    // 2. Dispatch background cancel without blocking UI
+    try {
+      if (runIdToCancel) {
+        cancelWorkflow({ runId: runIdToCancel }).catch(() => {});
+      } else if (projIdToCancel) {
+        cancelWorkflow({ projectId: projIdToCancel }).catch(() => {});
+      }
+      if (projIdToCancel) {
+        setTimeout(async () => {
+          try {
+            const data = await fetchProjectMessages(projIdToCancel);
+            if (data && data.messages) setMessages(data.messages);
+          } catch {}
+        }, 800);
+      }
+    } catch {}
   };
 
   // Handle Human Approval Gate (Approve)
@@ -1065,8 +1093,12 @@ export default function WorkspacePage() {
 
       } catch (err: any) {
         console.warn("Approve failed:", err?.message || err);
+      } finally {
+        setIsSubmitting(false);
       }
 
+    } else {
+      setIsSubmitting(false);
     }
 
 
@@ -1495,16 +1527,23 @@ export default function WorkspacePage() {
                     type="button"
 
                     onClick={async () => {
-                      const name = prompt("Enter project name:", "New Project");
-                      if (name) {
+                      const defaultName = `Project ${projects.length + 1}`;
+                      let name: string | null = null;
+                      try {
+                        name = prompt("Enter project name:", defaultName);
+                      } catch {
+                        name = defaultName;
+                      }
+                      if (name !== null) {
+                        const finalName = name.trim() || defaultName;
                         try {
-                          const p = await createProject(name, undefined, undefined, undefined, agentToggles);
+                          const p = await createProject(finalName, undefined, undefined, undefined, agentToggles);
                           setProjects((prev) => [p, ...prev]);
                           handleSelectProject(p);
                           setShowProjectMenu(false);
                         } catch (err: any) {
                           console.error("Create project failed:", err);
-                          alert("Could not connect to backend API: " + (err?.message || "Server unreachable. Please check backend."));
+                          alert("Could not connect to backend API: " + (err?.message || "Server unreachable."));
                         }
                       }
                     }}
@@ -1677,19 +1716,24 @@ export default function WorkspacePage() {
                 <button
 
                   onClick={async () => {
-
-                    const name = prompt("Enter project name:", "My AI Project");
-                    if (name) {
+                    const defaultName = `Project ${projects.length + 1}`;
+                    let name: string | null = null;
+                    try {
+                      name = prompt("Enter project name:", defaultName);
+                    } catch {
+                      name = defaultName;
+                    }
+                    if (name !== null) {
+                      const finalName = name.trim() || defaultName;
                       try {
-                        const p = await createProject(name, undefined, undefined, undefined, agentToggles);
+                        const p = await createProject(finalName, undefined, undefined, undefined, agentToggles);
                         setProjects((prev) => [p, ...prev]);
                         handleSelectProject(p);
                       } catch (err: any) {
                         console.error("Create project failed:", err);
-                        alert("Could not connect to backend API: " + (err?.message || "Server unreachable. Please check backend."));
+                        alert("Could not connect to backend API: " + (err?.message || "Server unreachable."));
                       }
                     }
-
                   }}
 
                   className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-600/20 text-cyan-400 border border-cyan-500/30 hover:bg-blue-600/30 transition"
@@ -1954,7 +1998,9 @@ export default function WorkspacePage() {
 
                 <span className="font-semibold text-slate-200 text-[13px]">Chat & Agent Activity</span>
 
-                <span className="text-[11px] text-slate-500 hidden md:inline">Ask, plan, approve and build with autonomous AI agents</span>
+                <span className="text-[11px] text-slate-500 hidden md:inline">
+                  Ask, plan, approve and build with autonomous AI agents
+                </span>
 
                 {streamStatus !== "idle" && (
 
@@ -2138,24 +2184,110 @@ export default function WorkspacePage() {
 
                         </div>
 
-                        {m.text && (
-                          m.text.length > 1200 ? (
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between text-[11px] text-cyan-300 font-medium bg-cyan-950/60 px-3 py-1.5 rounded-lg border border-cyan-500/30">
-                                <span className="flex items-center gap-1.5">
-                                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
-                                  <span>Complete Ingested Requirements &amp; Specifications ({m.text.length.toLocaleString()} characters)</span>
-                                </span>
-                                <span className="text-[10px] text-slate-400">Full Text Available</span>
-                              </div>
-                              <div className="max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700 bg-black/40 p-3 rounded-lg border border-slate-800 text-slate-200 text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-words select-text">
-                                {m.text}
-                              </div>
+                        {m.text && (() => {
+                          const markerIdx = m.text.indexOf("## Attached Specifications:");
+                          const hasAttachedDoc = markerIdx !== -1;
+                          const promptPart = hasAttachedDoc ? m.text.slice(0, markerIdx).trim() : m.text;
+                          const docPart = hasAttachedDoc ? m.text.slice(markerIdx).trim() : "";
+                          const docNameMatch = docPart ? docPart.match(/### Document:\s*([^\n\r]+)/) : null;
+                          const docName = docNameMatch ? docNameMatch[1].trim() : (m.attachedFiles?.[0]?.name || "Attached Requirements Specification");
+                          const isExpanded = Boolean(expandedDocMessages[m.id]);
+
+                          return (
+                            <div className="space-y-3">
+                              {/* Clean user prompt or regular message */}
+                              {promptPart && (
+                                <FormattedMessageText text={promptPart} />
+                              )}
+
+                              {/* Prominent Attached Document Card */}
+                              {(hasAttachedDoc || (m.attachedFiles && m.attachedFiles.length > 0)) && (
+                                <div className="rounded-xl border border-cyan-500/40 bg-gradient-to-br from-[#0e1628] to-[#090e1a] p-3 shadow-md shadow-cyan-950/40 transition-all">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-rose-500/20 to-orange-500/10 border border-rose-500/40 flex items-center justify-center text-rose-400 shrink-0 shadow-sm shadow-rose-950/30">
+                                        <FileText className="h-5 w-5" />
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-slate-100 text-[12.5px] truncate max-w-[280px] sm:max-w-md">
+                                          {docName}
+                                        </div>
+                                        <div className="text-[10.5px] text-slate-400 flex items-center gap-2 mt-0.5">
+                                          <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                            Document Ingested
+                                          </span>
+                                          {docPart && (
+                                            <>
+                                              <span>&bull;</span>
+                                              <span className="text-cyan-400 font-mono">
+                                                {docPart.length.toLocaleString()} characters
+                                              </span>
+                                            </>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {docPart && (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleDocExpanded(m.id)}
+                                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700/90 text-slate-200 border border-slate-700 transition shrink-0 cursor-pointer shadow-sm"
+                                        title={isExpanded ? "Collapse document text" : "Expand extracted text"}
+                                      >
+                                        {isExpanded ? (
+                                          <>
+                                            <ChevronUp className="h-3.5 w-3.5 text-cyan-400" />
+                                            <span>Hide</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <ChevronDown className="h-3.5 w-3.5 text-cyan-400" />
+                                            <span>Preview</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {/* Collapsible Extracted Document Body */}
+                                  {isExpanded && docPart && (
+                                    <div className="mt-3 pt-2.5 border-t border-slate-800/80 animate-in fade-in duration-200">
+                                      <div className="max-h-80 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700 bg-black/50 p-3 rounded-lg border border-slate-800/90 text-slate-300 text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap select-text">
+                                        {docPart}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Long text messages without attached docs (e.g. large code/spec) */}
+                              {!hasAttachedDoc && !m.attachedFiles?.length && m.text.length > 1200 && (
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between text-[11px] text-cyan-300 font-medium bg-cyan-950/60 px-3 py-1.5 rounded-lg border border-cyan-500/30">
+                                    <span className="flex items-center gap-1.5">
+                                      <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                                      <span>Full Message Text ({m.text.length.toLocaleString()} characters)</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleDocExpanded(m.id)}
+                                      className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                                    >
+                                      {isExpanded ? "Collapse" : "Expand"}
+                                    </button>
+                                  </div>
+                                  {isExpanded && (
+                                    <div className="max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700 bg-black/40 p-3 rounded-lg border border-slate-800 text-slate-200 text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-words select-text">
+                                      {m.text}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                          ) : (
-                            <FormattedMessageText text={m.text} />
-                          )
-                        )}
+                          );
+                        })()}
 
 
 
@@ -2271,13 +2403,16 @@ export default function WorkspacePage() {
                                 <tbody className="divide-y divide-slate-800/60">
                                   {m.qaReport.testResults.map((tr, idx) => {
                                     const isPass = tr.status === "PASSED";
-                                    const isUnitTest = !tr.httpMethod || tr.category === "UNIT_TEST" || tr.testKey?.startsWith("UT") || tr.endpoint === "/" || !tr.endpoint;
+                                    const isIntegrationTest = tr.category === "INTEGRATION_TEST" || tr.testKey?.startsWith("IT") || tr.name?.startsWith("IT");
+                                    const isUnitTest = !isIntegrationTest && (tr.category === "UNIT_TEST" || tr.testKey?.startsWith("UT") || tr.name?.startsWith("UT") || !tr.httpMethod);
                                     const methodColor =
+                                      isIntegrationTest ? "bg-sky-500/20 text-sky-300 border-sky-500/30" :
                                       isUnitTest ? "bg-purple-500/20 text-purple-300 border-purple-500/30" :
                                       tr.httpMethod === "POST" ? "bg-blue-500/20 text-blue-300 border-blue-500/30" :
                                       tr.httpMethod === "GET" ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" :
                                       tr.httpMethod === "DELETE" ? "bg-rose-500/20 text-rose-300 border-rose-500/30" :
                                       "bg-amber-500/20 text-amber-300 border-amber-500/30";
+                                    const badgeLabel = isIntegrationTest ? "INTEG" : isUnitTest ? "UNIT" : tr.httpMethod;
                                     return (
                                       <React.Fragment key={idx}>
                                         <tr className="hover:bg-slate-800/30 transition-colors">
@@ -2296,13 +2431,13 @@ export default function WorkspacePage() {
                                           </td>
                                           <td className="py-2 px-2">
                                             <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${methodColor}`}>
-                                              {isUnitTest ? "UNIT" : tr.httpMethod}
+                                              {badgeLabel}
                                             </span>
                                           </td>
                                           <td className="py-2 px-2.5 font-mono text-slate-200">
-                                            {isUnitTest ? (
+                                            {(isUnitTest || isIntegrationTest) ? (
                                               <span className="truncate max-w-[280px] inline-block" title={tr.name || tr.details}>
-                                                {tr.testKey ? `${tr.testKey}: ${tr.name || tr.details || 'Logic Assertion'}` : (tr.name || 'Unit Assertion')}
+                                                {tr.testKey ? `${tr.testKey}: ${tr.name || tr.details || 'Assertion'}` : (tr.name || 'Assertion')}
                                               </span>
                                             ) : (
                                               <span>{tr.endpoint}</span>
@@ -2403,26 +2538,45 @@ export default function WorkspacePage() {
                           </div>
                         )}
 
-                        {/* Interactive GitHub Push Quick Action Card */}
+                        {/* Interactive GitHub Push Quick Action Card with Inline Input */}
                         {(m.text?.includes("Would you like to push this release to GitHub") || (m as any).metadata?.is_release_completed) && (
-                          <div className="mt-3 pt-3 border-t border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-blue-950/40 via-cyan-950/20 to-transparent p-3 rounded-xl border border-blue-500/30">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="h-8 w-8 rounded-lg bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400 shrink-0">
+                          <div className="mt-3 pt-3 border-t border-slate-800 bg-gradient-to-r from-blue-950/40 via-cyan-950/20 to-transparent p-3.5 rounded-xl border border-blue-500/30">
+                            <div className="flex items-center gap-2.5 mb-2.5">
+                              <div className="h-7 w-7 rounded-lg bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400 shrink-0">
                                 <GitBranch className="h-4 w-4" />
                               </div>
                               <div className="min-w-0">
-                                <div className="text-[12px] font-semibold text-white truncate">Push Release to Remote Git</div>
-                                <div className="text-[10px] text-slate-400 truncate">Upload branch <code className="text-cyan-300">develop</code> to GitHub / GitLab</div>
+                                <div className="text-[12px] font-semibold text-white">Push Release to Remote Git</div>
+                                <div className="text-[10px] text-slate-400">Upload verified branch <code className="text-cyan-300">develop</code> to GitHub / GitLab</div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleQuickGitPush()}
-                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer"
-                            >
-                              <Play className="h-3 w-3 fill-current" />
-                              <span>Push to GitHub</span>
-                            </button>
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                              <input
+                                type="text"
+                                value={gitPushUrl}
+                                onChange={(e) => setGitPushUrl(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && gitPushUrl.trim() && !isPushingGit) {
+                                    handleQuickGitPush();
+                                  }
+                                }}
+                                placeholder="https://github.com/username/repository.git"
+                                className="flex-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-1.5 text-[12px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={!gitPushUrl.trim() || isPushingGit}
+                                onClick={() => handleQuickGitPush()}
+                                className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer"
+                              >
+                                {isPushingGit ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Play className="h-3 w-3 fill-current" />
+                                )}
+                                <span>{isPushingGit ? "Pushing..." : "Push to GitHub"}</span>
+                              </button>
+                            </div>
                           </div>
                         )}
 
@@ -2663,7 +2817,7 @@ export default function WorkspacePage() {
               <form
                 suppressHydrationWarning
                 onSubmit={handleSendMessage}
-                className="border border-slate-800 focus-within:border-cyan-500/60 rounded-xl bg-[#101420] p-2 transition"
+                className="border border-slate-800 bg-[#101420] focus-within:border-cyan-500/60 shadow-md shadow-cyan-950/20 rounded-xl p-2 transition-all duration-300"
               >
 
                 <textarea
@@ -2692,8 +2846,8 @@ export default function WorkspacePage() {
                   rows={1}
                   placeholder={
                     attachedFiles.length > 0
-                      ? "Add notes or prompt for the attached document..."
-                      : "Describe your software project, or say 'Hi'..."
+                      ? "Describe how to build this specification, or ask questions about it..."
+                      : "Describe your software project, ask a question, or say 'Hi'..."
                   }
                   disabled={isSubmitting}
                   className="w-full bg-transparent text-[13px] text-slate-200 placeholder:text-slate-600 focus:outline-none px-2 py-1 disabled:opacity-50 resize-none min-h-[32px] max-h-44 overflow-y-auto leading-relaxed"
@@ -2715,7 +2869,7 @@ export default function WorkspacePage() {
 
                       title="Attach requirements document (Word, PDF, Markdown, Text)"
 
-                      className="text-slate-500 hover:text-cyan-400 p-1.5 rounded-lg hover:bg-slate-800/70 transition"
+                      className="text-slate-500 p-1.5 rounded-lg hover:bg-slate-800/70 hover:text-cyan-400 transition"
 
                     >
 
@@ -2741,7 +2895,7 @@ export default function WorkspacePage() {
 
                       title="Mention an Agent"
 
-                      className="text-slate-500 hover:text-cyan-400 p-1.5 rounded-lg hover:bg-slate-800/70 transition"
+                      className="text-slate-500 p-1.5 rounded-lg hover:bg-slate-800/70 hover:text-cyan-400 transition"
 
                     >
 
@@ -2890,8 +3044,8 @@ export default function WorkspacePage() {
                     <button
                       type="submit"
                       disabled={isSubmitting || isWorkflowRunning || (!inputMessage.trim() && attachedFiles.length === 0)}
-                      className="h-7 w-7 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:hover:bg-blue-600 text-white flex items-center justify-center transition shadow-md shadow-blue-600/30"
-                      title="Send message"
+                      className="h-7 w-7 rounded-lg text-white flex items-center justify-center transition shadow-md disabled:opacity-40 cursor-pointer bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 shadow-blue-600/30"
+                      title="Send message or build request"
                     >
                       {isSubmitting || isWorkflowRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                     </button>

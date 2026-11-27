@@ -22,7 +22,8 @@
     "dto", "model", "class", "function", "method", "variable", "async", "await", "coroutine",
     "http", "rest", "json", "xml", "payload", "request", "response", "status code", "200", "400", "404", "500",
     "build", "compile", "run", "execute", "deploy", "ci/cd", "pipeline", "release",
-    "audit", "security", "sast", "cwe", "owasp", "vulnerability", "injection", "cors", "xss"
+    "audit", "security", "sast", "cwe", "owasp", "vulnerability", "injection", "cors", "xss",
+    "point", "section", "summary", "summarize", "explain", "requirement", "requirements", "feature", "module", "step", "rule", "contract", "overview", "document", "docs", "specs", "validation", "detail", "details", "clause", "design"
   ],
   "allowed_greetings": [
     "hi", "hello", "hey", "salam", "assalam", "assalamu alaikum", "good morning", "good evening",

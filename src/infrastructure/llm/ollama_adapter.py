@@ -87,7 +87,7 @@ class OllamaAdapter(ILLMGateway):
         if request.response_schema is not None:
             payload["format"] = "json"
 
-        timeout = httpx.Timeout(request.timeout_seconds, connect=10.0)
+        timeout = httpx.Timeout(max(request.timeout_seconds, 300.0), connect=15.0)
         attempts = 0
         max_attempts = max(1, request.max_retries + 1)
         last_exception: Exception | None = None

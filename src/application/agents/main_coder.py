@@ -164,22 +164,24 @@ Your responsibility:
    - Scaffold a dedicated xUnit test project covering the REAL test cases from `## Authoritative Test Specifications`:
    - `channel-app.Tests/channel-app.Tests.csproj`:
      * `<Project Sdk=\"Microsoft.NET.Sdk\">` targeting net8.0
-     * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions` (Do NOT require `Moq`).
+     * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, `Microsoft.EntityFrameworkCore.InMemory` (Do NOT require `Moq`).
      * ProjectReference: `<ProjectReference Include=\"..\\channel-app.csproj\" />`
    - REAL SQLITE PERSISTENCE FOR TESTS (NO FAKE DUMMY MOCKS):
      * When testing command handlers, domain services, or repositories, use the real `DbContext` with SQLite rather than fake mocked repositories (`Mock<IStudentRepository>`). Every valid student created in tests must be genuinely inserted and persisted to the SQLite database.
      * REALISTIC TEST PAYLOADS (NO PLACEHOLDER NAMES): All test inputs and assertions MUST use authentic, realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal', 'Elena Rostova'). NEVER use placeholder or meta names such as 'Header Test', 'Integration Test Student', 'Dummy User', or 'Duplicate User'.
    - `channel-app.Tests/UnitTests.cs`:
-     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading.Tasks;`, `using Xunit;`, and `using FluentAssertions;` at the very top. Do NOT require `using Moq;`.
+     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading;`, `using System.Threading.Tasks;`, `using Xunit;`, `using FluentAssertions;`, and `using Microsoft.EntityFrameworkCore;` at the very top. Do NOT require `using Moq;`.
      * REAL unit tests implementing the UT cases from the Test Specification (e.g. UT-01 Email Normalization, UT-02 Unicode length, UT-03 UTC DateTime Converter, domain entity logic, command handler execution against real DbContext). ZERO DUMMY PLACEHOLDERS!
      * TIMEPROVIDER RULE: If using `TimeProvider`, pass `TimeProvider.System` or a simple custom fake class. NEVER call non-existent methods like `TimeProvider.FromUtcNow(...)`.
      * DATETIME CONVERTER CS1061 RULE: In EF Core, `ValueConverter.ConvertToProvider(dt)` returns an `object?` (not DateTime). If unit testing `UtcValueConverter`, you MUST explicitly cast the return value to `(DateTime)` (e.g. `var result = (DateTime)converter.ConvertToProvider(dt)!; result.Kind.Should().Be(DateTimeKind.Utc);`). NEVER invoke `.Kind` directly on untyped `object` returns as this causes compiler error CS1061 ('object' does not contain a definition for 'Kind').
    - `channel-app.Tests/IntegrationTests.cs`:
      * MANDATORY USINGS: MUST explicitly include:
        `using System;`
+       `using System.Threading;`
        `using System.Threading.Tasks;`
        `using System.Net;`
        `using System.Net.Http;`
+       `using System.Net.Http.Json;`
        `using System.Text.Json;`
        `using Xunit;`
        `using FluentAssertions;`
@@ -489,6 +491,8 @@ class MainCodingAgent(BaseAgent):
                 continue
 
             for rel_path, content in files_dict.items():
+                if rel_path.endswith(".cs") and "CancellationToken" in content and "using System.Threading;" not in content:
+                    content = "using System.Threading;\n" + content
                 execute_file_write(target_repo_path, rel_path, content)
                 if rel_path not in written_files:
                     written_files.append(rel_path)
@@ -548,8 +552,10 @@ class MainCodingAgent(BaseAgent):
                         f"The generated code failed compilation / verification. Errors:\n\n"
                         f"```\n{build_output}\n```\n\n"
                         f"CRITICAL COMPILATION FIX RULES:\n"
-                        f"1. If CS1061 or CS0246 occurs in `channel-app.Tests` (e.g. `UnitTests.cs` or `IntegrationTests.cs`), check the actual return type of the controller action or service. Do NOT invoke properties like `.Kind` on untyped `object` or `IActionResult`. Use concrete DTO casting (e.g. `var res = (OkObjectResult)actionResult; var val = (MyDto)res.Value!;`) or assert directly using FluentAssertions `res.Should().BeOfType<OkObjectResult>()`.\n"
-                        f"2. If CS9202 occurs (ref/unsafe in async methods), do not pass ref structs or spans across await boundaries. Use standard primitive types or records.\n"
+                        f"1. If CS0246 occurs on `CancellationToken`, add `using System.Threading;` at the top of the file.\n"
+                        f"2. If CS1061 occurs on `HttpClient` for `PostAsJsonAsync`, add `using System.Net.Http.Json;` at the top of the test file. If CS1061 occurs on `DbContextOptionsBuilder` for `UseInMemoryDatabase`, ensure `using Microsoft.EntityFrameworkCore;` is included and `Microsoft.EntityFrameworkCore.InMemory` is referenced.\n"
+                        f"3. If CS1061 or CS0246 occurs in `channel-app.Tests` (e.g. `UnitTests.cs` or `IntegrationTests.cs`), check the actual return type of the controller action or service. Do NOT invoke properties like `.Kind` on untyped `object` or `IActionResult`. Use concrete DTO casting (e.g. `var res = (OkObjectResult)actionResult; var val = (MyDto)res.Value!;`) or assert directly using FluentAssertions `res.Should().BeOfType<OkObjectResult>()`.\n"
+                        f"4. If CS9202 occurs (ref/unsafe in async methods), do not pass ref structs or spans across await boundaries. Use standard primitive types or records.\n"
                         f"3. Return ONLY the corrected or modified files in the exact JSON format:\n"
                         f'{{"files": {{"path/to/ModifiedFile.cs": "complete corrected file contents..."}}}}\n'
                         f"CRITICAL: Return ONLY the files that you modified to resolve the errors. Do NOT re-emit files that require no changes."

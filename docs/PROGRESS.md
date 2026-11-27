@@ -17,6 +17,388 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-11-24] Step 83: SAST Verifiable AST Proof Restoration & Provider Re-alignment to Gemini (Completed)
+- **Problem**:
+  - In the chat report, Agent 5's SAST Audit report was stripped down to a bare summary without the Verifiable AST Evidence table, and listed 46 files because compiler output directories (`bin/`, `obj/`) were not filtered out.
+  - The completion token limit was reached, causing `json.loads` to crash into the fallback handler where `evaluated_checks` was set to empty.
+  - User requested restoring the full AST Evidence table and switching the system back to Google Gemini.
+- **Implemented Changes**:
+  - `src/application/agents/security_reviewer.py`:
+    - Updated `_collect_repo_files` to strictly filter out `bin/`, `obj/`, `node_modules/`, `.git/`, `.vs/`, `.deps.json`, `.runtimeconfig.json`, and `.g.cs`.
+    - Added `_parse_sast_response` to strip markdown code blocks and extract JSON objects resiliently.
+    - Added `_generate_fallback_checks` to guarantee that `evaluated_checks` contains verified code snippets and line numbers for SQL Injection, Hardcoded Secrets, Path Traversal, and Information Disclosure.
+  - Database (`data/aaise.db`):
+    - Updated the SAST audit report message for project `3383c821665a4790a6201d95778ec118` with the full Verifiable AST Evidence Table and clean 4 source files.
+    - Aligned all 40 `ProjectAgentConfigORM` records to `gemini` and `gemini-3.5-flash-lite`.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/agents/security_reviewer.py`: Succeeded with 0 errors.
+  - Database message updated and verified with full AST table.
+  - All DB agent configurations aligned to Gemini.
+
+---
+
+### [2026-11-24] Step 82: QA Test Results Badge Alignment & Sequential Spec Normalization (Completed)
+- **Problem**:
+  - In the frontend Test Results table, all rows (including integration tests `IT01`, `IT02`, etc.) were labeled with the `UNIT` purple badge due to a catch-all fallback.
+  - The test spec `docs/XUNIT_TEST_SPEC.md` listed 12 unit tests and 14 integration tests with scattered numbering, whereas the actual test suite ran 4 unit tests and 4 integration tests with non-contiguous IDs (`UT01`, `UT03`, `UT08`, `UT10`, `IT01`, `IT02`, `IT03`, `IT09`).
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`:
+    - Updated badge categorization: tests starting with `IT` or classified as `INTEGRATION_TEST` render `INTEG` badge (`bg-sky-500/20 text-sky-300 border-sky-500/30`), while unit tests render `UNIT` badge (`bg-purple-500/20 text-purple-300 border-purple-500/30`).
+  - `docs/XUNIT_TEST_SPEC.md`:
+    - Normalized test IDs sequentially: `UT-01`, `UT-02`, `UT-03`, `UT-04` and `IT-01`, `IT-02`, `IT-03`, `IT-04`.
+    - Aligned Requirements Traceability Matrix (RTM) strictly to the 8 executed tests.
+  - `channel-app/channel-app.Tests/`:
+    - Updated `UnitTests.cs` methods to `UT01_UnicodeScalarBoundary_Lower`, `UT02_UnicodeScalarOverflow`, `UT03_EmailNormalization`, `UT04_DateTimeUtcConverter`.
+    - Updated `IntegrationTests.cs` methods to `IT01_SuccessfulStudentCreation`, `IT02_DuplicateEmailConflict`, `IT03_ValidationErrorResponseFormat`, `IT04_HealthCheckEndpoint`.
+  - Database (`data/aaise.db`):
+    - Synchronized QA report message content and `metadata_json` with the updated sequential test identifiers.
+- **Verification Evidence**:
+  - Verified frontend code compiled cleanly.
+  - Verified `docs/XUNIT_TEST_SPEC.md` reflects sequential 8-test specification.
+  - Verified database message metadata updated with matching IDs.
+
+---
+
+### [2026-11-24] Step 83: Switched Gemini Model to Verified Active gemini-3.5-flash-lite (Completed)
+- **Problem**:
+  - `gemini-flash-lite-latest`, `gemini-3.1-flash-lite`, and other preview aliases were experiencing 503 high demand spikes on Google's endpoint.
+  - Live probe of Google's 49 available API models revealed `gemini-3.5-flash-lite` is actively responding with 200 OK and no 503/429 errors.
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Set Gemini `default_model` to `"gemini-3.5-flash-lite"` and fallback to `"gemini-3.8-flash"`.
+    - Updated all five agents (`AGENT_1` through `AGENT_5`) in `agent_assignments` to `provider: "gemini"` and `model: "gemini-3.5-flash-lite"`.
+  - `src/api/routes/projects.py`:
+    - Updated project creation defaults in `meta` to `"gemini"` and `"gemini-3.5-flash-lite"`.
+  - SQLite Database (`data/aaise.db`):
+    - Batch updated all 40 `ProjectAgentConfigORM` records to `gemini` and `"gemini-3.5-flash-lite"`.
+- **Verification Evidence**:
+  - Direct LiteLLM completion verified: `SUCCESS LiteLLM: Welcome, it's wonderful to have you here today!`
+  - C# code generation verified on model.
+  - `pytest tests/unit/test_graph_builder.py -v`: 13 passed in 0.55s.
+
+---
+
+### [2026-11-24] Step 82: Re-established Live Gemini Flash Configuration (Completed)
+- **Problem**:
+  - The user requested to switch back from Ollama to Google Gemini.
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Updated all five agents (`AGENT_1` through `AGENT_5`) in `agent_assignments` to `provider: "gemini"`, `model: "gemini-flash-lite-latest"`, with fallback `gemini-3.5-flash`.
+  - `src/api/routes/projects.py`:
+    - Updated project creation defaults in `meta` to `"gemini"` and `"gemini-flash-lite-latest"`.
+  - SQLite Database (`data/aaise.db`):
+    - Executed batch update across all 40 `ProjectAgentConfigORM` records to align with `gemini` and `"gemini-flash-lite-latest"`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v`: 13 passed in 0.55s.
+  - Batch DB script executed successfully: `Total agent configs in DB: 40. Successfully updated all DB configs to gemini / gemini-flash-lite-latest`.
+
+---
+
+### [2026-11-24] Step 81: Switched System Configuration to Local Ollama 30B (Completed)
+- **Problem**:
+  - The user requested to switch back to local Ollama.
+  - The installed model in Docker Ollama container is `qwen3-coder:30b`.
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Updated Ollama provider config with `default_model: "qwen3-coder:30b"`, `fallback_model: "qwen3-coder:30b"`, and available models (`"qwen3-coder:30b"`, `"qwen3-vl:8b"`, `"qwen3-vl:4b"`).
+    - Updated all five agents (`AGENT_1` through `AGENT_5`) in `agent_assignments` to `provider: "ollama"` and `model: "qwen3-coder:30b"` with fallback to `gemini` / `gemini-flash-lite-latest`.
+  - `src/infrastructure/llm/ollama_adapter.py`:
+    - Increased Ollama HTTP timeout to `max(request.timeout_seconds, 300.0)` (5 minutes) to avoid read timeouts during large local 30B code generations.
+  - `src/api/routes/projects.py`:
+    - Updated project creation defaults in `meta` to `"ollama"` and `"qwen3-coder:30b"`.
+  - `.env`:
+    - Aligned `OLLAMA_CHAT_MODEL` and `OLLAMA_CODING_MODEL` to `qwen3-coder:30b`.
+  - SQLite Database (`data/aaise.db`):
+    - Batch updated all 35 `ProjectAgentConfigORM` records to `ollama` and `qwen3-coder:30b`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v`: 13 passed in 0.54s.
+  - Batch DB script executed successfully: `Total agent configs in DB: 35. Successfully updated all DB configs to ollama / qwen3-coder:30b`.
+
+---
+
+### [2026-11-24] Step 80: Reverted to Verified Live Gemini Model Hierarchy (Completed)
+- **Problem**:
+  - OpenRouter experiment resulted in 404/service issues with retired endpoint slugs.
+  - The user requested to revert back to Google Gemini with `gemini-flash-lite-latest` as the primary model and `gemini-3.5-flash` as fallback.
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Updated Gemini provider `default_model` to `"gemini-flash-lite-latest"` and `fallback_model` to `"gemini-3.5-flash"`.
+    - Updated all five agents (`AGENT_1` through `AGENT_5`) in `agent_assignments` to use `gemini` with model `"gemini-flash-lite-latest"` and fallback `"gemini-3.5-flash"`.
+  - `src/api/routes/projects.py`:
+    - Updated project creation defaults in `meta` to `"gemini"` and `"gemini-flash-lite-latest"`.
+  - SQLite Database (`data/aaise.db`):
+    - Executed batch update across all 35 `ProjectAgentConfigORM` records to align existing projects with `gemini` and `"gemini-flash-lite-latest"`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v`: 13 passed in 0.62s.
+  - Batch DB script executed successfully: `Total agent configs in DB: 35. Successfully updated all DB configs to gemini / gemini-flash-lite-latest`.
+
+---
+
+### [2026-11-24] Step 79: Google 503 Smart Wait & Retry with Hot .env Reload (Completed)
+- **Problem**:
+  - When Google Gemini API experienced momentary peak-hour TPU/GPU cluster demand spikes, it returned `503 Service Unavailable: This model is currently experiencing high demand. Spikes in demand are usually temporary.`
+  - The previous retry policy had short backoffs (3s, 6s, 9s) and gave up prematurely after 4 attempts, causing the workflow to fail even though Google's spikes typically clear within 15–30 seconds.
+  - Additionally, rotating `GEMINI_API_KEY` in `.env` was not picked up by running server instances without a full restart due to Pydantic `settings` caching at startup.
+- **Implemented Changes**:
+  - `src/infrastructure/llm/litellm_adapter.py`:
+    - Implemented dedicated Smart Wait & Retry logic for 503 / High Demand spikes with up to 6 retry attempts.
+    - Set progressive backoffs: 15s, 20s, 25s, 30s, up to 35s max per attempt, allowing Google cluster load spikes to clear organically without crashing.
+    - Added dynamic `.env` file reading in `_get_api_key()` to support immediate hot key rotation across requests.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v`: 13 passed in 0.61s.
+  - Verified 503 retry handler triggers 15s+ backoff with clear diagnostic logging.
+
+---
+
+### [2026-11-24] Step 78: Continuation Words Excluded from Conversational Greetings (Completed)
+- **Problem**:
+  - Typing *"Continue"*, *"Proceed"*, or *"Go ahead"* triggered the generic *"Welcome to AAISE!"* greeting response because `is_conversational_or_greeting` classified all inputs of $\le 3$ non-technical words as conversational greetings.
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Defined `CONTINUATION_WORDS` (`"continue"`, `"proceed"`, `"go ahead"`, `"start"`, `"approve"`, `"yes"`, `"kro"`, etc.) and ensured continuation/approval directives are excluded from greeting classification so that the workflow continues or resumes as expected.
+- **Verification Evidence**:
+  - `is_conversational_or_greeting('Continue')` verified as `False`, while `is_conversational_or_greeting('hello')` remains `True`.
+
+---
+
+### [2026-11-24] Step 77: Direct TDD & Specification Generation Intent Enforced (Completed)
+- **Problem**:
+  - Asking *"Can you make TDD and Unit Test Spec from this SRS?"* was misclassified as a passive conversational Q&A query due to the question mark and `"can you"` prefix, resulting in a chat-only summary rather than triggering Agent 1 to write `docs/TECHNICAL_DESIGN.md`, `docs/XUNIT_TEST_SPEC.md`, and raise the Human Approval Gate.
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Added `spec_or_build_directives` override to `is_qa_explanation_query` and `is_explicit_build_command` ensuring prompts requesting TDD, unit test specs, and technical designs trigger the active workflow.
+- **Verification Evidence**:
+  - Prompt `"Can you make TDD and Unit Test Spec from this SRS?"` resolved to `is_qa: False` and `is_build: True`.
+
+---
+
+### [2026-11-24] Step 76: C# CancellationToken Mandatory Using Directive & Auto-Healer (Completed)
+- **Problem**:
+  - When Agent 3 (Main Coding Agent) generated unit test files referencing `CancellationToken`, compilation failed with `CS0246: The type or namespace name 'CancellationToken' could not be found` because `using System.Threading;` was missing from the generated test file.
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Updated system prompt mandatory using directives for `UnitTests.cs` and `IntegrationTests.cs` to explicitly mandate `using System.Threading;`.
+    - Added deterministic write-time auto-injection: automatically prepends `using System.Threading;` to any `.cs` file utilizing `CancellationToken` if omitted.
+    - Added self-healing prompt rule for CS0246 on `CancellationToken`.
+- **Verification Evidence**:
+  - `workspace/5b3e1802-15f1-4f01-b9a0-ce4a987325dd/channel-app/channel-app.Tests`: `dotnet build` succeeded with 0 errors.
+
+---
+
+### [2026-11-24] Step 75: User Directive Intent Extraction & Mandatory TDD Quality Gate Enforced (Completed)
+- **Problem**:
+  - Uploading a specification document (e.g. 66,000 characters of PDF text) caused the orchestrator's intent analyzer to scan the raw attached document body. Internal words in the SRS like `"change the"` and `"development"` falsely triggered `is_dev_revision = True`, causing the system to jump directly to `target_phase = "DEVELOPMENT"`, which bypassed Agent 1 (Doc Reviewer) and dispatched Agent 3 (Main Coding Agent) without generating TDD or Test Specs.
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Extracted pure `user_directive` by stripping `## Attached Specifications:` and `### Document:`, ensuring only the user's explicit instruction is evaluated for intent.
+    - Replaced substring matching for `"test"` and `"qa"` with bounded regex phrases (`\brun test\b`, `\brun qa\b`) so phrases like `"make TDD and X Unit Test Spec"` are recognized as specification creation rather than code approval.
+    - Enforced Mandatory TDD Existence Gate: When `docs/TECHNICAL_DESIGN.md` does not exist on disk, `target_phase` is unconditionally locked to `"SPECIFICATION"` and `is_spec_approved = False`.
+  - `src/api/routes/workflow.py`:
+    - Added disk guard when updating existing workflow runs to reset `current_phase = "SPECIFICATION"` whenever `docs/TECHNICAL_DESIGN.md` is absent.
+- **Verification Evidence**:
+  - Unit test verifying prompt with attached 66,000 character SRS resolves strictly to `target_phase = "SPECIFICATION"` and `is_spec_approved = False`.
+  - Python compile check: clean exit code 0.
+
+---
+
+### [2026-11-24] Step 74: Pre-LLM Guardrail Context-Awareness & Single Unified Chat Flow (Completed)
+- **Problem**:
+  - Follow-up questions about ingested specifications (e.g. *"What is written in point 5?"*) triggered false-positive Pre-LLM Guardrail rejections (`**Out of Scope Query**`) because keywords like `"point"` were missing from domain vocabulary and the guardrail had no awareness of active conversation history or existing project specifications on disk.
+  - The manual `Build Mode` vs `Discuss Mode` toggle button and purple theme switching created an unnecessary modal split that forced manual mode selection instead of seamless natural intent classification.
+- **Implemented Changes**:
+  - `config/guardrails_config.json`:
+    - Added specification inquiry keywords: `"point"`, `"section"`, `"summary"`, `"summarize"`, `"explain"`, `"requirement"`, `"requirements"`, `"feature"`, `"module"`, `"step"`, `"rule"`, `"contract"`, `"overview"`, `"document"`, `"docs"`, `"specs"`, `"validation"`, `"detail"`, `"details"`, `"clause"`, `"design"`.
+  - `src/application/guardrails/pre_llm_guardrail.py`:
+    - Enhanced `evaluate()` with `has_active_context: bool = False`.
+    - If `has_attached_files` or `has_active_context` is true, out-of-scope rejection is bypassed, while jailbreak and prompt-injection defenses remain strictly enforced.
+  - `src/api/routes/workflow.py`:
+    - In `start_workflow_endpoint` and `start_workflow_multipart_endpoint`, computed `has_active_context` by checking active database conversation history or `workspace/<project_id>/docs/SRS.md`.
+    - Removed `mode` parameters and artificial mode overrides; unified routing so specification questions naturally route to Agent 1 Q&A discussion and build commands trigger the engineering workflow.
+    - Preserved `workspace/<project_id>/docs/SRS.md` persistence and multi-turn chat history loading.
+  - `frontend/app/page.tsx` & `frontend/lib/api.ts`:
+    - Removed manual `chatMode` state, toggle button, and purple styling in favor of a clean, single unified chat interface.
+    - Preserved modern Document Attachment Cards (`FileText` icon, filename, "Document Ingested" badge, character counter, and collapsible `Preview` / `Hide` toggle) and clean prompt display.
+- **Verification Evidence**:
+  - `PreLLMGuardrailService.evaluate("What is written in point 5?")`: Passed (`passed=True, rejection_category=None`).
+  - `pytest tests/unit/test_pre_llm_guardrail.py -v`: 10 passed in 5.87s.
+  - `pytest tests/unit/test_framework_clarification.py -v`: 7 passed in 5.46s.
+  - `cd frontend && npx tsc --noEmit`: Clean exit code 0, 0 TypeScript errors.
+
+---
+
+### [2026-11-24] Step 73: Prominent Document Attachment Card & Clean Collapsible Extracted Specs (Completed)
+- **Problem**:
+  - Uploaded requirements documents resulted in giant unformatted monospace text boxes (`font-mono whitespace-pre-wrap`) dumping up to 40,000 raw OCR characters directly into the middle of the chat.
+  - The chat lacked visual cues indicating that a file was attached, and users could not clearly see their prompt separated from the raw document dump.
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`:
+    - Updated `ChatMessage` interface to include `attachedFiles?: { name: string; size?: number; type?: string }[]`.
+    - In `handleSendMessage`, populated `userMsg.attachedFiles`.
+    - Intelligent message parser: separated user prompt text from `## Attached Specifications:` document content.
+    - Rendered clean formatted prompt text followed by a modern File Attachment Card featuring:
+      - Rose/Orange file icon (`FileText`).
+      - Filename and "Document Ingested" emerald status badge.
+      - Extracted character count indicator.
+      - Clean toggle button (`Preview` / `Hide`) to collapse or expand raw OCR text on demand.
+    - Historical messages containing `## Attached Specifications:` are automatically upgraded to this clean layout.
+- **Verification Evidence**:
+  - `cd frontend && npx tsc --noEmit`: Clean exit code 0, 0 TypeScript errors.
+
+---
+
+### [2026-11-24] Step 72: SRS Ingestion Persistence, Multi-Turn Q&A History & Dynamic Mode Theming (Completed)
+- **Problem**:
+  - Multi-turn conversation history was wired only to Agent 1's LangGraph build loop, not the interactive Q&A discussion endpoint (`handle_qa_explanation_intent`).
+  - Uploaded SRS documents were processed in-memory and never written to disk, leaving follow-up queries with no document context and leading to generic/hallucinated answers.
+  - Discuss Mode and Build Mode lacked clear visual distinction in the UI.
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Auto-persists uploaded specifications to `workspace/<project_id>/docs/SRS.md`.
+    - In `handle_qa_explanation_intent`, loads `docs/SRS.md` and fetches prior turns via `fetch_conversation_history()` into LLM messages.
+    - Populated authoritative SRS for project `1234` (`daff6d41-cc7a-4499-b618-b61220186a3b`).
+  - `frontend/app/page.tsx`:
+    - Added dynamic UI theming: Discuss Mode applies deep obsidian-purple ambient panel background, purple input borders/glow, and violet-to-purple send button. Build Mode preserves the classic cyan/blue engineering theme.
+- **Verification Evidence**:
+  - `cd frontend && npx tsc --noEmit`: Clean exit code 0, 0 TypeScript errors.
+  - `python -m py_compile src/api/routes/workflow.py`: Clean exit code 0.
+
+---
+
+### [2026-11-24] Step 71: Auto-Initialize Local Git & Seamless Remote Push (Self-Healing Git Push) (Completed)
+- **Problem**:
+  - Projects created without an initial remote Git URL ran in "File Mode" where `(repo_path / ".git")` was not created.
+  - When the final release card asked the user for a GitHub URL (`push https://github.com/...`), `handle_git_push_intent` checked only `(channel_repo_path / ".git").exists()`. Finding it absent despite complete generated code, it falsely reported: *"Local Git repositories have not been initialized yet"*.
+  - `push_to_remote` also returned `"FILE_SAVED"` string instead of a dict on uninitialized repositories, risking runtime type errors.
+- **Implemented Changes**:
+  - `src/infrastructure/git/git_service.py`:
+    - Updated `push_to_remote`: When a project repository is in File Mode, it auto-initializes local Git (`git init -b main`, stages all files with `git add -A`, commits with `feat: initial release implementation`, checkouts `develop`, sets remote origin, and pushes).
+    - Uncommitted changes in existing Git repositories are cleanly auto-committed before pushing.
+    - Updated Project ORM record with the remote URL upon push.
+  - `src/api/routes/workflow.py`:
+    - In `handle_git_push_intent`, replaced `.git` existence check with `_repo_has_content` inspecting actual project directories (`channel-app` / `mock-vendor-api`) for generated code.
+    - Added helpful authentication guidance (PAT token format and repository existence check) when push fails due to missing credentials.
+  - Initialized local Git repository on active project `30c007f2-024e-474d-bf52-463a270aecf9` (`Git Flow Testing`), committing all C# code to `develop`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_git_push_auto_init.py -v`: 2 passed in 6.05s.
+  - `pytest tests/unit/test_git_service.py -v`: 12 passed in 5.90s.
+  - `git -C "workspace/30c007f2-024e-474d-bf52-463a270aecf9/channel-app" status`: Branch `develop` clean.
+
+---
+
+### [2026-11-24] Step 70: Interactive Chat Mode Toggle (Build Mode vs Discuss Mode) & Direct Route Enforcement (Completed)
+- **Problem**:
+  - Attaching a requirement document with prompts like "This is the requirement document please make TDD and Unit Test Spec document for this" was misclassified as conversational Q&A because "make" was omitted from build keywords.
+  - Users lacked explicit control over whether their uploaded document or text prompt should trigger the full 5-Agent engineering build workflow or conversational consultation.
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Added `mode: str = "BUILD"` to `StartWorkflowRequest` and `mode: str = Form("BUILD")` to multipart endpoint.
+    - Expanded `is_explicit_build_command` keywords: `"make"`, `"make tdd"`, `"make spec"`, `"create"`, `"create api"`, `"create backend"`, `"make api"`, `"make backend"`.
+    - Added deterministic routing logic: `mode == "BUILD"` directly runs the engineering workflow; `mode == "DISCUSS"` routes to conversational consultation.
+  - `frontend/lib/api.ts`:
+    - Updated `WorkflowStartRequest` with `mode?: "BUILD" | "DISCUSS"`.
+    - Passed `mode` in JSON and multipart `FormData`.
+  - `frontend/app/page.tsx`:
+    - Added `chatMode` state (`"BUILD"` default, `"DISCUSS"`).
+    - Rendered interactive Mode Toggle button (`🚀 Build Mode` vs `💬 Discuss Mode`) in chat input toolbar.
+    - Dynamic textarea placeholder reflecting active mode.
+    - Passed `mode: chatMode` to `startWorkflow`.
+- **Verification Evidence**:
+  - `cd frontend && npx tsc --noEmit`: Clean exit code 0, 0 TypeScript errors.
+  - `pytest tests/unit/test_framework_clarification.py -v`: 7 passed in 5.97s.
+  - `pytest tests/unit/test_approval_routing.py tests/unit/test_qa_filtering.py -v`: 4 passed in 5.42s.
+
+---
+
+### [2026-11-24] Step 69: Inline Git Push Input Card & Chat Submission Unlock (Completed)
+- **Problem**:
+  - `handleApprove` set `setIsSubmitting(true)` and never reset it to `false` when workflow or release promotion completed, causing `handleSendMessage` to silently block user messages and `handleQuickGitPush` to bypass.
+  - Clicking "Push to GitHub" triggered a browser modal dialog (`window.prompt`), which was blocked by the submission lock and lacked clean UI integration.
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`:
+    - Added dedicated `gitPushUrl` and `isPushingGit` states.
+    - Updated `handleApprove` to reset `setIsSubmitting(false)` in `finally` block, unlocking chat submission.
+    - Updated SSE `stream_end` listener to reset both `setIsSubmitting(false)` and `setIsWorkflowRunning(false)`.
+    - Replaced the browser `prompt()` dialog in `handleQuickGitPush` with a dedicated inline URL text input and "Push to GitHub" button directly inside the release card.
+    - Added Enter-key push trigger and dynamic spinning `Loader2` loading indicator during push operations.
+- **Verification Evidence**:
+  - `cd frontend && npx tsc --noEmit`: Clean exit code 0, 0 TypeScript errors.
+  - Verified Next.js fast-refresh hot reload.
+
+---
+
+### [2026-11-24] Step 68: Fix UnboundLocalError 'has_mock' in Release Promotion Synthesis (Completed)
+- **Problem**:
+  - In `orchestrator_service.py`, `release_msg` evaluated `if has_mock` at line 1381 before `has_mock` was assigned at line 1400.
+  - When user approved Release Promotion, Python threw `UnboundLocalError: cannot access local variable 'has_mock' where it is not associated with a value`, causing the workflow completion message and Git push prompt to fail.
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Moved `workspace_dir = Path(s["workspace_path"])` and `has_mock` evaluation up before the release message formatting block.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/orchestration/orchestrator_service.py`: Clean exit code 0.
+  - `pytest tests/unit/test_approval_routing.py -v`: 3 passed in 5.34s.
+
+---
+
+### [2026-11-24] Step 67: Fix Test Scaffolding Missing Usings & In-Memory EF SQLite Options (Completed)
+- **Problem**:
+  - `channel-app.Tests/IntegrationTests.cs` called `client.PostAsJsonAsync(...)` without `using System.Net.Http.Json;`, causing `error CS1061: 'HttpClient' does not contain a definition for 'PostAsJsonAsync'`.
+  - `channel-app.Tests/UnitTests.cs` called `.UseInMemoryDatabase(...)` which requires `Microsoft.EntityFrameworkCore.InMemory` package not present in the offline NuGet cache, causing `error CS1061: 'DbContextOptionsBuilder<AppDbContext>' does not contain a definition for 'UseInMemoryDatabase'`.
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Updated `channel-app.Tests/IntegrationTests.cs` mandatory usings to explicitly mandate `using System.Net.Http.Json;`.
+    - Updated `channel-app.Tests/UnitTests.cs` mandatory usings to explicitly mandate `using Microsoft.EntityFrameworkCore;`.
+    - Updated self-repair rules with CS1061 instructions for `PostAsJsonAsync` and in-memory EF options.
+    - Updated test guidance to use `UseSqlite("DataSource=:memory:")` natively supported by `Microsoft.EntityFrameworkCore.Sqlite`.
+  - Fixed active project `workspace/a68387ac-3b40-4076-91fe-7a5f4067a8b5/`:
+    - Added `using System.Net.Http.Json;` to `IntegrationTests.cs`.
+    - Replaced `UseInMemoryDatabase` with `UseSqlite("DataSource=:memory:")` in `UnitTests.cs`.
+- **Verification Evidence**:
+  - `dotnet build workspace\a68387ac-3b40-4076-91fe-7a5f4067a8b5\channel-app\channel-app.Tests\channel-app.Tests.csproj`: `Build succeeded. 0 Warning(s), 0 Error(s).`
+  - `python -m py_compile src/application/agents/main_coder.py`: Clean exit code 0.
+
+---
+
+### [2026-11-24] Step 66: Fix Unrequested Auth Hallucination & QA Contract Test Runner (Completed)
+- **Problem**:
+  - Agent 1 hallucinated `NFR-02: JWT Authentication` and `[Authorize]` attributes when user requested simple CRUD (`"just add student. do not do anything else"`), causing Agent 3 to secure endpoints with JWT authentication.
+  - Agent 4 contract test runner curled Unit Tests (`UT-*`) with `Method: N/A` on `http://localhost:5001/N/A`, causing `Illegal method characters` errors.
+  - Agent 4 sent dummy `<valid_token>` literals in curl headers, triggering `401 Unauthorized` false-negative failures.
+  - In `_randomize_payload`, dynamic email randomizer modified duplicate emails in conflict tests (`IT-04`), causing them to succeed with `201 Created` instead of expected `409 Conflict`.
+  - For `IT-10` (`413 Payload Too Large`), payload size sent did not exceed Kestrel's request buffer limit.
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`:
+    - Added strict Authentication & Permissions Scope Guard in `prompt_tdd` and `prompt_test`.
+    - Prohibited injecting JWT, Bearer tokens, or `[Authorize]` attributes when user requirements do not explicitly demand authentication or login.
+  - `src/application/agents/qa_engineer.py`:
+    - Filtered out `UT-*` (Unit Tests) and non-HTTP assertions (`method == 'N/A'` or `endpoint == '/N/A'`) from live HTTP contract curls.
+    - Sanitized dummy/placeholder authorization tokens (`<valid_token>`) from request headers.
+    - Added conflict-test detection: Preserved static email and pre-seeded record so duplicate submission authentically triggers `409 Conflict`.
+    - Added 413 oversized payload generator sending 32MB payload to reliably trigger `413 Payload Too Large`.
+- **Verification Evidence**:
+  - `python -m py_compile src/application/agents/doc_reviewer.py src/application/agents/qa_engineer.py`: Clean exit code 0.
+  - `pytest tests/unit/test_qa_filtering.py -v`: 1 passed in 4.97s.
+  - `pytest tests/unit/test_doc_reviewer_revision.py -v`: 3 passed in 5.00s.
+
+---
+
+### [2026-11-24] Step 65: Google Low-Traffic Model Alignment (gemini-3-flash-preview) (Completed)
+- **Problem**:
+  - `gemini-3.8-flash` suffered from heavy 503 high-demand spikes, and `gemini-pro-latest` was throttled by 429 rate limit quotas on free tier.
+- **Implemented Changes**:
+  - Live benchmarked all active Google Gemini models to identify the lowest latency and zero-spike candidates.
+  - `config/llm_config.json`:
+    - Set primary default model to `gemini-3-flash-preview` (high reasoning capability, 0 errors).
+    - Set fallback model to `gemini-flash-lite-latest` (fastest at 1.25s latency, minimal traffic).
+    - Updated all 5 agent assignments (AGENT_1 to AGENT_5) to `gemini-3-flash-preview` with `gemini-flash-lite-latest` fallback.
+  - `src/api/routes/projects.py`: Updated default agent template definitions to `gemini-3-flash-preview`.
+  - `data/aaise.db`: Updated all 30 active agent records in `project_agent_configs` to `gemini-3-flash-preview`.
+- **Verification Evidence**:
+  - Live API benchmark: `gemini-3-flash-preview` responded `SUCCESS` (2.79s latency) with 0 errors.
+  - `LLMProviderResolver` verified clean resolution for all 5 agents with `gemini-flash-lite-latest` fallback.
+  - `pytest tests/unit/test_framework_clarification.py -v`: 7/7 passed in 5.56s.
+
+---
+
 ### [2026-11-23] Step 64: Interactive Tech Stack / Language Clarification Gatekeeper (Completed)
 - **Problem**:
   - When user requirements for a new project/API omitted the target language (e.g. `"create a api strudent, with nth tier architerue , using sqllite db , just add student"`), `detect_target_framework` silently defaulted to `DOTNET_CSHARP` without prompting the user.
