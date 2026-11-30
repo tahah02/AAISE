@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
+from src.domain.text_utils import extract_json_object
 from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool, get_file_write_tool
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -116,6 +117,7 @@ Your responsibility:
      * Registers dependency injection for all Repositories and Services defined in the project with Scoped lifetime.
      * Configures controllers: `builder.Services.AddControllers(options => { options.SuppressAsyncSuffixInActionNames = false; });`. MANDATORY: You must set `options.SuppressAsyncSuffixInActionNames = false;` so that `CreatedAtAction(nameof(GetByIdAsync), ...)` can resolve the route without throwing "No route matches the supplied values". Ensure `options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;` is configured. MANDATORY: Do NOT set `options.JsonSerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;` as this causes Swashbuckle to crash with HTTP 500 when generating `/swagger/v1/swagger.json`.
      * MANDATORY: Always register `builder.Services.AddProblemDetails();` before `builder.Build()`. When using `app.UseExceptionHandler()`, `AddProblemDetails()` is required by ASP.NET Core runtime.
+     * MANDATORY USINGS: MUST explicitly include using Microsoft.AspNetCore.Mvc; at the top of Program.cs whenever ProblemDetails or endpoint routing is used, preventing compiler error CS0246 ('ProblemDetails' could not be found).
      * Initializes database schema cleanly via `db.Database.EnsureCreated()`.
      * Configures typed `HttpClient` for external vendor service (if applicable per TDD).
      * Configures comprehensive global exception handling middleware that translates exceptions using authentic ASP.NET Core StatusCodes constants:
@@ -162,6 +164,7 @@ Your responsibility:
 
 4. EXECUTABLE XUNIT TEST SUITE (`channel-app.Tests/`):
    - Scaffold a dedicated xUnit test project covering the REAL test cases from `## Authoritative Test Specifications`:
+   - MANDATORY 100% TEST COVERAGE: You MUST implement EVERY test case specified in the Test Specification (docs/XUNIT_TEST_SPEC.md). Every single UT-xx and IT-xx test ID defined in the specification MUST have an authentic, matching test method in UnitTests.cs or IntegrationTests.cs. Do NOT skip, abbreviate, or omit any test cases for brevity.
    - `channel-app.Tests/channel-app.Tests.csproj`:
      * `<Project Sdk=\"Microsoft.NET.Sdk\">` targeting net8.0
      * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, `Microsoft.EntityFrameworkCore.InMemory` (Do NOT require `Moq`).
@@ -276,43 +279,12 @@ class MainCodingAgent(BaseAgent):
             return ""
 
     def _parse_files_from_response(self, raw_content: str) -> dict[str, str]:
-        text = raw_content.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict) and "files" in data:
-                return data["files"]
-        except Exception:
-            pass
-
-        import re
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_content, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(1))
-                if isinstance(data, dict) and "files" in data:
-                    return data["files"]
-            except Exception:
-                pass
-
-        start = raw_content.find("{")
-        end = raw_content.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            try:
-                data = json.loads(raw_content[start : end + 1])
-                if isinstance(data, dict) and "files" in data:
-                    return data["files"]
-            except Exception:
-                pass
+        data = extract_json_object(raw_content)
+        if isinstance(data, dict) and "files" in data and isinstance(data["files"], dict):
+            return data["files"]
 
         # Resilient fallback: regex extraction for partial or unclosed JSON
+        import re
         extracted = {}
         pattern = r'"([^"\\\n]+\.[a-zA-Z0-9]+)"\s*:\s*"((?:[^"\\]|\\.)*)"'
         for m in re.finditer(pattern, raw_content):
@@ -425,13 +397,6 @@ class MainCodingAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, user_content)
 
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
-        )
-        adapter = resolved_config.adapter
-
         is_incremental = context.additional_metadata.get("is_incremental", False)
         target_subsystem = context.additional_metadata.get("target_subsystem", "channel-app")
         subsystem_framework = context.additional_metadata.get("subsystem_framework")
@@ -462,28 +427,7 @@ class MainCodingAgent(BaseAgent):
         written_files: list[str] = []
 
         for attempt in range(1, max_healing_attempts + 1):
-            request = LLMRequest(
-                provider=resolved_config.provider,
-                model=resolved_config.model,
-                fallback_provider=resolved_config.fallback_provider,
-                fallback_model=resolved_config.fallback_model,
-                messages=messages,
-                response_schema={"type": "json_object"},
-                temperature=0.1,
-                max_tokens=24000,
-            )
-
-            response = await adapter.complete(request)
-
-            if self.tracker:
-                self.tracker.record_invocation(
-                    agent_execution_id=context.agent_execution_id,
-                    provider=resolved_config.provider,
-                    model_name=resolved_config.model,
-                    latency_ms=response.latency_ms,
-                    success=True,
-                    response=response,
-                )
+            response = await self.execute_llm(context, messages, temperature=0.1, max_tokens=24000)
 
             files_dict = self._parse_files_from_response(response.content)
             if not files_dict:

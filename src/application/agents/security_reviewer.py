@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType, Severity
+from src.domain.text_utils import extract_json_object
 from src.domain.tools import execute_file_read, execute_list_files, get_file_read_tool, get_list_files_tool
 from src.infrastructure.db.models import SecurityFindingORM, SecurityScanORM
 from src.infrastructure.git.git_service import GitService
@@ -140,43 +141,7 @@ class SecurityReviewerAgent(BaseAgent):
 
     @staticmethod
     def _parse_sast_response(raw_content: str) -> dict:
-        text = (raw_content or "").strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-
-        import re
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_content, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(1))
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
-
-        start = raw_content.find("{")
-        end = raw_content.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            try:
-                data = json.loads(raw_content[start : end + 1])
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
-
-        return {}
+        return extract_json_object(raw_content) or {}
 
     def _generate_fallback_checks(self, files_data: dict[str, str]) -> list[dict]:
         checks = []
@@ -261,35 +226,7 @@ class SecurityReviewerAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, user_content)
 
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
-        )
-        adapter = resolved_config.adapter
-
-        request = LLMRequest(
-            provider=resolved_config.provider,
-            model=resolved_config.model,
-            fallback_provider=resolved_config.fallback_provider,
-            fallback_model=resolved_config.fallback_model,
-            messages=messages,
-            response_schema={"type": "json_object"},
-            temperature=0.0,
-            max_tokens=4000,
-        )
-
-        response = await adapter.complete(request)
-
-        if self.tracker:
-            self.tracker.record_invocation(
-                agent_execution_id=context.agent_execution_id,
-                provider=resolved_config.provider,
-                model_name=resolved_config.model,
-                latency_ms=response.latency_ms,
-                success=True,
-                response=response,
-            )
+        response = await self.execute_llm(context, messages, temperature=0.0, max_tokens=4000)
 
         content_data = self._parse_sast_response(response.content)
         findings_list = content_data.get("findings", [])

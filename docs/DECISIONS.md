@@ -157,3 +157,37 @@ We adopt **SQLite** as the primary persistence engine for the POC:
 ### Consequences
 - **Positive**: Zero external database dependencies for local runs and CI; fast automated test execution; portable local development.
 - **Negative**: Limited concurrent write throughput compared to SQL Server or PostgreSQL; lacks native `DATETIME2` or clustered index optimizations (acceptable for POC workloads).
+
+---
+
+## ADR-009: Frontend Modularization, Agent Base LLM Consolidation, and Intent Routing Decoupling
+
+### Status
+Accepted
+
+### Context
+Following an extensive industry audit of the platform, several monolithic patterns and DRY violations were identified:
+1. `frontend/app/page.tsx` expanded to over 3,700 lines, bundling navigation, activity controls, sidebars, SSE chat streaming, human-in-the-loop approvals, and five inspection panes into a single component.
+2. All five specialized engineering agents duplicated LLM invocation boilerplate, provider resolution, primary-to-fallback failover, SQLite token tracking, and markdown code fence stripping.
+3. Over 470 lines of non-HTTP intent classification, regexes, tech stack detectors, and clarification helpers were embedded directly inside the FastAPI route file `src/api/routes/workflow.py`.
+
+### Decision
+1. **Frontend Deconstruction**:
+   - Refactor `page.tsx` into domain-oriented sub-components under `frontend/components/`:
+     - `panes/`: `DiffViewer`, `ArtifactViewer`, `TestResultsTable`, `SecurityReportTable`, `TelemetryPanel`.
+     - `sidebar/`: `ProjectSidebar`.
+     - `chat/`: `ChatPanel`, `ApprovalCard`, `FormattedMessageText`, `types.ts`.
+     - `layout/`: `ActivityBar`, `TopHeader`.
+   - Reduced `page.tsx` from 3,772 lines down to 1,317 lines (65% reduction) with 0 TypeScript compiler errors.
+2. **Backend Agent LLM Consolidation**:
+   - Implemented `BaseAgent.execute_llm()` in `src/domain/agent_base.py` to encapsulate dynamic provider resolution, fallback adapter execution, and automated SQLite token usage tracking.
+   - Created `src/domain/text_utils.py` with `clean_markdown_fence()` and `extract_json_object()` for resilient JSON parsing across all agents.
+   - Refactored all 5 agents (`DocReviewerAgent`, `SecurityReviewerAgent`, `QAEngineerAgent`, `MockDeveloperAgent`, and `MainCoderAgent`) to route all LLM requests through `execute_llm()`.
+3. **Intent Routing Decoupling**:
+   - Extracted all greeting, framework detection, Q&A evaluation, and clarification logic from `src/api/routes/workflow.py` into a dedicated pure application service: `src/application/routing/intent_classifier.py`.
+   - Re-exported intent functions in `workflow.py` for 100% backward compatibility with existing integration and unit test suites.
+
+### Consequences
+- **Positive**: Drastically reduced cognitive load and file bloat; centralized LLM invocation and token tracking guarantees zero leaked usage; robust JSON extraction prevents malformed LLM parse exceptions; clean HTTP route controllers.
+- **Negative**: Adds modular files to codebase requiring consistent naming and folder structure discipline.
+

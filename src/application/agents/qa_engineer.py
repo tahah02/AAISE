@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 import httpx
 
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType, TestStatus, Severity
+from src.domain.enums import AgentType, RepositoryType
+from src.domain.text_utils import extract_json_object
 from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool
 from src.infrastructure.db.models import DefectORM, TestCaseORM, TestResultORM, TestRunORM
 from src.infrastructure.execution.process_manager import ProjectProcessManager
@@ -18,7 +19,7 @@ from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
-from src.ports.llm_gateway import LLMMessage, LLMRequest, ToolDefinition
+from src.ports.llm_gateway import ToolDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -408,45 +409,12 @@ class QAEngineerAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, user_content)
 
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
-        )
-        adapter = resolved_config.adapter
+        response = await self.execute_llm(context, messages, temperature=0.0, max_tokens=4000)
 
-        request = LLMRequest(
-            provider=resolved_config.provider,
-            model=resolved_config.model,
-            fallback_provider=resolved_config.fallback_provider,
-            fallback_model=resolved_config.fallback_model,
-            messages=messages,
-            response_schema={"type": "json_object"},
-            temperature=0.0,
-            max_tokens=4000,
-        )
-
-        response = await adapter.complete(request)
-
-        if self.tracker:
-            self.tracker.record_invocation(
-                agent_execution_id=context.agent_execution_id,
-                provider=resolved_config.provider,
-                model_name=resolved_config.model,
-                latency_ms=response.latency_ms,
-                success=True,
-                response=response,
-            )
-
-        try:
-            content_data = json.loads(response.content)
-            results_list = content_data.get("test_results", [])
-            test_files = content_data.get("test_files", {})
-            summary = content_data.get("overall_summary", "Black-box contract testing completed.")
-        except Exception:
-            results_list = []
-            test_files = {}
-            summary = "Contract evaluation raw output parsed."
+        content_data = extract_json_object(response.content) or {}
+        results_list = content_data.get("test_results", [])
+        test_files = content_data.get("test_files", {})
+        summary = content_data.get("overall_summary", "Black-box contract testing completed.")
 
         passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
         failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")

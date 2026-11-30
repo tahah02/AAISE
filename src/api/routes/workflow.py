@@ -41,15 +41,12 @@ from src.domain.enums import AgentType, ProjectStatus, RepositoryType
 
 from src.ports.llm_gateway import LLMRequest, LLMMessage
 
-from src.infrastructure.config import settings
-
 logger = logging.getLogger(__name__)
 
 from src.infrastructure.db.models import (
     HumanApprovalORM,
     ProjectFileORM,
     ProjectORM,
-    WorkflowEventORM,
     WorkflowRunORM,
 )
 
@@ -67,268 +64,27 @@ from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
-GREETING_WORDS = {
-    "hi",
-    "hello",
-    "hey",
-    "heyy",
-    "hiii",
-    "salam",
-    "assalam",
-    "assalam o alaikum",
-    "aoa",
-    "good morning",
-    "good evening",
-    "good afternoon",
-    "hola",
-    "kese ho",
-    "kaise ho",
-    "kya haal hai",
-    "kya hal hai",
-    "what's up",
-    "whats up",
-    "sup",
-    "yo",
-    "test",
-    "testing",
-    "hi there",
-    "hello there",
-    "how are you",
-    "who are you",
-    "help",
-    "ok",
-    "okay",
-    "thanks",
-    "thank you",
-    "bye",
-    "goodbye",
-}
+from src.application.routing.intent_classifier import (
+    GREETING_WORDS,
+    TECHNICAL_KEYWORDS,
+    CONTINUATION_WORDS,
+    GIT_URL_REGEX,
+    RUN_PROJECT_PATTERNS,
+    STOP_PROJECT_PATTERNS,
+    FRAMEWORK_CLARIFICATION_PROMPT,
+    clean_git_url,
+    is_conversational_or_greeting,
+    extract_text_from_file,
+    detect_target_framework,
+    is_client_extension_intent,
+    is_qa_explanation_query,
+    is_explicit_build_command,
+    is_clarification_required,
+    check_is_answering_clarification,
+)
 
-TECHNICAL_KEYWORDS = {
-    "api",
-    "app",
-    "crud",
-    "endpoint",
-    "backend",
-    "frontend",
-    "fastapi",
-    "dotnet",
-    "c#",
-    "csharp",
-    "python",
-    "sqlite",
-    "postgres",
-    "sql",
-    "database",
-    "service",
-    "system",
-    "controller",
-    "repository",
-    "auth",
-    "login",
-    "jwt",
-    "model",
-    "build",
-    "create",
-    "develop",
-    "implement",
-    "spec",
-    "srs",
-    "requirements",
-    "entity",
-    "microservice",
-}
+_clean_git_url = clean_git_url
 
-
-CONTINUATION_WORDS = {
-    "continue", "proceed", "go ahead", "start", "proceed with build",
-    "start coding", "write code", "code", "build", "build it", "approve",
-    "approved", "yes", "ok", "okay", "chalo", "kro", "kardo", "kar do",
-    "shuru karo", "next", "run"
-}
-
-
-def is_conversational_or_greeting(text: str) -> bool:
-    import re
-
-    raw = (text or "").strip()
-    if not raw:
-        return True
-
-    cleaned = raw.lower().rstrip("!.,? \t\n")
-    alpha_only = re.sub(r"[^a-zA-Z\s]", "", cleaned).strip()
-
-    # Continuation and approval commands must NEVER be classified as greetings
-    if cleaned in CONTINUATION_WORDS or alpha_only in CONTINUATION_WORDS:
-        return False
-    if any(w in cleaned for w in ("continue", "proceed", "start coding", "build")):
-        return False
-
-    if cleaned in GREETING_WORDS or alpha_only in GREETING_WORDS:
-        return True
-
-    words = re.findall(r"[a-zA-Z0-9_#+]+", cleaned)
-    if len(words) <= 3:
-        if not any(w in TECHNICAL_KEYWORDS for w in words):
-            return True
-
-    return False
-
-
-def extract_text_from_file(filename: str, content: bytes) -> str:
-
-    ext = Path(filename).suffix.lower()
-
-    if ext == ".pdf":
-        try:
-            with pdfplumber.open(io.BytesIO(content)) as pdf:
-                extracted = []
-
-                for idx, page in enumerate(pdf.pages, start=1):
-                    txt = page.extract_text(layout=True) or page.extract_text() or ""
-
-                    tables = page.extract_tables()
-
-                    if tables:
-                        table_strs = []
-
-                        for t in tables:
-                            clean_rows = [
-                                " | ".join([cell if cell else "" for cell in row])
-                                for row in t
-                                if any(row)
-                            ]
-
-                            if clean_rows:
-                                table_strs.append("\n".join(clean_rows))
-
-                        if table_strs:
-                            txt += "\n\nTables:\n" + "\n\n".join(table_strs)
-
-                    if txt.strip():
-                        extracted.append(f"--- Page {idx} ---\n{txt}")
-
-                return "\n\n".join(extracted)
-
-        except Exception as e:
-            return f"[Error parsing PDF {filename}: {e}]"
-
-    else:
-        try:
-            return content.decode("utf-8")
-
-        except UnicodeDecodeError:
-            return content.decode("latin-1", errors="replace")
-
-
-def detect_target_framework(text: str, default: str | None = None) -> str | None:
-    lower = text.lower().strip()
-
-    # Direct short replies / clarification choices
-    clean = re.sub(r"[\s\(\)\/]+", "", lower).rstrip(".!?,")
-    if clean in ("1", "option1", "choice1", ".net", "dotnet", "c#", "csharp", "asp.net", ".netc#", "c#.net", ".net(c#)"):
-        return "DOTNET_CSHARP"
-    if clean in ("2", "option2", "choice2", "python", "fastapi"):
-        return "PYTHON_FASTAPI"
-    if clean in ("3", "option3", "choice3", "typescript", "node", "nodejs", "next", "nextjs"):
-        return "TYPESCRIPT_NEXTJS"
-
-    # Quick token & substring matches for popular stacks
-    if any(k in lower for k in (".net", "dotnet", "c#", "csharp", "asp.net", "ef core", "entity framework", "xunit", "nunit")):
-        return "DOTNET_CSHARP"
-    if any(k in lower for k in ("fastapi", "pydantic", "sqlalchemy", "python", "pytest", "uvicorn")):
-        return "PYTHON_FASTAPI"
-    if any(k in lower for k in ("next.js", "nextjs", "react", "typescript", "tailwind", "express")):
-        return "TYPESCRIPT_NEXTJS"
-    if any(k in lower for k in ("rails", "ruby", "rspec")):
-        return "RUBY_RAILS"
-
-    # 1. Check for C# / .NET indicators using word boundaries
-    dotnet_patterns = [
-        r"\basp\.net\b",
-        r"\bc#\b",
-        r"\bcsharp\b",
-        r"\b\.net\b",
-        r"\bdotnet\b",
-        r"\bef core\b",
-        r"\bentity framework\b",
-        r"\bxunit\b",
-        r"\bnunit\b",
-    ]
-    dotnet_score = sum(len(re.findall(p, lower)) for p in dotnet_patterns)
-
-    # 2. Check for Python indicators using word boundaries
-    python_patterns = [
-        r"\bfastapi\b",
-        r"\bpydantic\b",
-        r"\bsqlalchemy\b",
-        r"\bpython\b",
-        r"\bflask\b",
-        r"\bdjango\b",
-        r"\bpytest\b",
-        r"\buvicorn\b",
-    ]
-    python_score = sum(len(re.findall(p, lower)) for p in python_patterns)
-
-    # 3. Check for Ruby on Rails using word boundaries
-    ruby_patterns = [r"\brails\b", r"\bruby\b", r"\brspec\b", r"\bgemfile\b"]
-    ruby_score = sum(len(re.findall(p, lower)) for p in ruby_patterns)
-
-    # 4. Check for Next.js / React / TypeScript indicators (explicit tokens, no substring 'ui')
-    next_patterns = [
-        r"\bnext\.js\b",
-        r"\bnextjs\b",
-        r"\breact\b",
-        r"\btypescript\b",
-        r"\btailwind\b",
-        r"\blucide\b",
-        r"\bfrontend portal\b",
-        r"\bclient component\b",
-    ]
-    next_score = sum(len(re.findall(p, lower)) for p in next_patterns)
-
-    # 5. Check for Vue / Nuxt
-    vue_patterns = [r"\bvue\b", r"\bnuxt\b", r"\bvuejs\b"]
-    vue_score = sum(len(re.findall(p, lower)) for p in vue_patterns)
-
-    # 6. Check for Angular
-    angular_patterns = [r"\bangular\b"]
-    angular_score = sum(len(re.findall(p, lower)) for p in angular_patterns)
-
-    # 7. Check for Svelte
-    svelte_patterns = [r"\bsvelte\b", r"\bsveltekit\b"]
-    svelte_score = sum(len(re.findall(p, lower)) for p in svelte_patterns)
-
-    scores = {
-        "DOTNET_CSHARP": dotnet_score,
-        "PYTHON_FASTAPI": python_score,
-        "RUBY_RAILS": ruby_score,
-        "TYPESCRIPT_NEXTJS": next_score,
-        "VUE_NUXT": vue_score,
-        "ANGULAR": angular_score,
-        "SVELTE": svelte_score,
-    }
-    best = max(scores, key=scores.get)
-    if scores[best] > 0:
-        return best
-    return default
-
-
-def is_client_extension_intent(text: str) -> bool:
-    lower = text.lower()
-    client_patterns = [
-        r"\bfrontend\b",
-        r"\bfront-end\b",
-        r"\bfront end\b",
-        r"\bclient app\b",
-        r"\buser interface\b",
-        r"\bweb app\b",
-        r"\bweb portal\b",
-        r"\bdashboard\b",
-        r"\bmobile app\b",
-        r"\bgui\b",
-    ]
-    return any(re.search(p, lower) for p in client_patterns)
 
 
 class StartWorkflowRequest(BaseModel):
@@ -434,18 +190,6 @@ async def _run_orchestrator_job(
         if project_id in ACTIVE_WORKFLOW_TASKS:
             ACTIVE_WORKFLOW_TASKS.pop(project_id, None)
         db.close()
-
-
-GIT_URL_REGEX = re.compile(
-    r"https?://(?:www\.)?(?:github\.com|gitlab\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?"
-)
-
-
-def _clean_git_url(raw_url: str) -> str:
-    url = raw_url.rstrip(".,;!?:")
-    if not url.endswith(".git"):
-        url = url + ".git"
-    return url
 
 
 def handle_git_push_intent(
@@ -659,21 +403,6 @@ def handle_git_push_intent(
     )
 
 
-RUN_PROJECT_PATTERNS = [
-    r"\brun\b.*\b(project|server|app|backend|frontend|service)\b",
-    r"\bstart\b.*\b(project|server|app|backend|frontend|service)\b",
-    r"\blaunch\b.*\b(project|server|app|backend|frontend|service)\b",
-    r"\b(chala\s*do|chalao|chalayein|chalaen)\b",
-    r"\b(run\s*karo|start\s*karo)\b",
-]
-
-STOP_PROJECT_PATTERNS = [
-    r"\bstop\b.*\b(project|server|app|backend|frontend|service)\b",
-    r"\bkill\b.*\b(project|server|app|backend|frontend|service)\b",
-    r"\b(band\s*karo|rok\s*do|stop\s*karo)\b",
-]
-
-
 def handle_project_execution_intent(
     user_requirement: str,
     project_id: str | None,
@@ -780,143 +509,6 @@ def handle_project_execution_intent(
             is_greeting=True,
             assistant_reply=reply,
         )
-
-
-def is_qa_explanation_query(user_text: str) -> bool:
-    t = user_text.strip().lower()
-    if not t or len(t) < 3:
-        return False
-
-    cleaned = t.rstrip("!.,? \t\n")
-    alpha_only = re.sub(r"[^a-zA-Z\s]", "", cleaned).strip()
-    if cleaned in GREETING_WORDS or alpha_only in GREETING_WORDS:
-        return False
-
-    if GIT_URL_REGEX.findall(user_text) or any(re.search(pat, user_text, re.IGNORECASE) for pat in RUN_PROJECT_PATTERNS):
-        return False
-
-    # Explicit build commands should never be treated as Q&A
-    spec_or_build_directives = (
-        "make tdd", "create tdd", "generate tdd", "build tdd", "write tdd",
-        "make unit test", "create unit test", "generate unit test", "write unit test",
-        "make test spec", "create test spec", "generate test spec", "write test spec",
-        "make spec", "create spec", "generate spec", "write spec",
-        "make technical design", "generate technical design", "create technical design",
-    )
-    if any(k in t for k in spec_or_build_directives):
-        return False
-
-    # Action/Correction overrides: If user asks to correct, fix, modify, remove, update or change code,
-    # it must NEVER be treated as a passive Q&A explanation, even if ending with a question mark.
-    action_keywords = (
-        "correct that", "correct this", "fix that", "fix this", "fix it", "correct it",
-        "remove endpoint", "remove the endpoint", "change route", "change the route",
-        "update route", "update the route", "update code", "change code", "fix the issue",
-        "remove get", "delete endpoint", "fix error", "fix the error", "correct the route",
-        "can you correct", "can you fix", "please fix", "please correct", "make it work",
-        "retest", "re-test", "run qa", "run test", "run tests", "test again", "qa again",
-        "retest again", "retest with qa", "test with qa",
-    )
-    if any(k in t for k in action_keywords):
-        return False
-
-    imperative_build_starts = (
-        "build", "implement", "develop", "code ", "create app", "generate tdd", 
-        "start build", "proceed with build", "run workflow", "please implement"
-    )
-    if any(t.startswith(b) for b in imperative_build_starts) and not t.endswith("?"):
-        return False
-
-    qa_prefixes = (
-        "explain", "what is", "what does", "what are", "what's", "why is", "why does",
-        "why did", "why do", "how is", "how does", "how do", "how can", "how to",
-        "where is", "which ", "tell me", "describe", "clarify", "summarize",
-        "can you explain", "could you explain", "detail ", "help me understand",
-        "review", "analyse", "analyze", "check", "verify", "what about",
-        "is there", "are there", "does it", "can you", "could you", "would you",
-        "give me feedback", "feedback on", "walk me through", "overview of"
-    )
-    if any(t.startswith(p) for p in qa_prefixes):
-        return True
-
-    # Section / Point references: "point 9", "point no 5", "point number 5", "point #5", "section 4", etc.
-    if re.search(r"\b(point|section|clause|requirement|req|item|rule)\s*(no\.?|number|#)?\s*\d+\b", t, re.IGNORECASE):
-        return True
-
-    if "srs" in t and ("explain" in t or "tell" in t or "what" in t or "about" in t or "review" in t or "?" in t):
-        return True
-
-    # General questions ending with "?"
-    if t.endswith("?"):
-        return True
-
-    return False
-
-
-def is_explicit_build_command(user_text: str) -> bool:
-    if not user_text or not user_text.strip():
-        # Empty text with attached file defaults to implementing the specification
-        return True
-
-    t = user_text.strip().lower()
-
-    # If it matches Q&A query, it is NOT an explicit build command
-    if is_qa_explanation_query(user_text):
-        return False
-
-    # Default UI template strings count as explicit build
-    if "please implement the attached" in t or "implement the attached" in t:
-        return True
-
-    # Directives to generate TDD / specs count as explicit build/spec workflow
-    spec_or_build_directives = (
-        "make tdd", "create tdd", "generate tdd", "build tdd", "write tdd",
-        "make unit test", "create unit test", "generate unit test", "write unit test",
-        "make test spec", "create test spec", "generate test spec", "write test spec",
-        "make spec", "create spec", "generate spec", "write spec",
-        "make technical design", "generate technical design", "create technical design",
-    )
-    if any(k in t for k in spec_or_build_directives):
-        return True
-
-    # If it ends with question mark and doesn't start with imperative build verbs
-    if t.endswith("?"):
-        return False
-
-    build_keywords = (
-        "build",
-        "implement",
-        "develop",
-        "make",
-        "make tdd",
-        "make spec",
-        "create",
-        "create api",
-        "create app",
-        "create backend",
-        "make api",
-        "make backend",
-        "generate tdd",
-        "generate spec",
-        "start build",
-        "proceed with build",
-        "code this",
-        "run pipeline",
-        "start workflow",
-        "correct that",
-        "correct this",
-        "fix that",
-        "fix this",
-        "fix it",
-        "correct it",
-        "remove endpoint",
-        "change route",
-        "update route",
-        "update code",
-        "can you correct",
-        "can you fix",
-    )
-    return any(k in t for k in build_keywords)
 
 
 async def handle_qa_explanation_intent(
@@ -1120,70 +712,6 @@ async def handle_qa_explanation_intent(
             is_greeting=True,
             assistant_reply=fallback_reply,
         )
-
-
-FRAMEWORK_CLARIFICATION_PROMPT = (
-    "### 🛠️ Tech Stack Selection Required\n\n"
-    "Please choose your desired programming language / framework for this project:\n\n"
-    "1. **.NET (C#)** — ASP.NET Core Web API (Clean / N-Tier Architecture)\n"
-    "2. **Python** — FastAPI (Async REST API with SQLAlchemy & Pydantic)\n"
-    "3. **TypeScript / Node.js** — Next.js / Express API\n\n"
-    "*(Reply with your choice, e.g. **\"Python\"**, **\".NET\"**, or **\"2\"** to proceed)*"
-)
-
-
-def check_is_answering_clarification(
-    db: Session,
-    project: ProjectORM | None,
-    user_text: str,
-) -> tuple[bool, str, str | None]:
-    if not project:
-        return False, user_text, None
-
-    from src.infrastructure.db.models import ConversationORM, MessageORM
-    conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
-    if not conv:
-        return False, user_text, None
-
-    last_assistant_msg = (
-        db.query(MessageORM)
-        .filter_by(conversation_id=conv.id, sender_type="assistant")
-        .order_by(MessageORM.created_at.desc())
-        .first()
-    )
-
-    if not last_assistant_msg or "Tech Stack Selection Required" not in (last_assistant_msg.content or ""):
-        return False, user_text, None
-
-    ans_framework = detect_target_framework(user_text)
-    if not ans_framework:
-        return False, user_text, None
-
-    project.target_framework = ans_framework
-    db.commit()
-
-    prev_user_msg = (
-        db.query(MessageORM)
-        .filter_by(conversation_id=conv.id, sender_type="user")
-        .order_by(MessageORM.created_at.desc())
-        .first()
-    )
-    base_prompt = prev_user_msg.content if prev_user_msg else user_text
-    updated_req = f"{base_prompt}\n\n[Target Framework: {ans_framework}]"
-    return True, updated_req, ans_framework
-
-
-def is_clarification_required(
-    project: ProjectORM | None,
-    detected_framework: str | None,
-) -> bool:
-    if detected_framework is not None:
-        return False
-    if not project:
-        return True
-    proj_channel_app = Path("workspace") / str(project.id) / "channel-app"
-    code_exists = proj_channel_app.exists() and any(proj_channel_app.iterdir())
-    return not code_exists
 
 
 @router.post("/start", response_model=StartWorkflowResponse, status_code=status.HTTP_200_OK)

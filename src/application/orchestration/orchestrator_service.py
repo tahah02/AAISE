@@ -341,6 +341,10 @@ class OrchestratorService:
                 target_phase = "RELEASE"
             elif is_qa_approved:
                 target_phase = "SECURITY_AUDIT"
+            elif is_code_approved:
+                target_phase = "QA_VERIFICATION"
+            elif is_mock_approved:
+                target_phase = "DEVELOPMENT"
             elif is_spec_approved:
                 target_phase = "DEVELOPMENT"
 

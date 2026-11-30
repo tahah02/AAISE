@@ -21,8 +21,6 @@ from sqlalchemy.orm import Session
 
 from src.domain.enums import RepositoryType
 
-from src.infrastructure.config import Settings
-
 from src.infrastructure.db.models import GitRepositoryORM, GitReleaseManifestORM, ProjectORM
 
 from src.ports.git_service import IGitService

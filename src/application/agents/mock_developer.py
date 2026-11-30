@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
+from src.domain.text_utils import extract_json_object
 from src.domain.tools import execute_file_write, get_file_write_tool
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -108,41 +109,12 @@ class MockVendorDeveloperAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, tdd_text)
 
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
-        )
-        adapter = resolved_config.adapter
-
-        request = LLMRequest(
-            provider=resolved_config.provider,
-            model=resolved_config.model,
-            fallback_provider=resolved_config.fallback_provider,
-            fallback_model=resolved_config.fallback_model,
-            messages=messages,
-            response_schema={"type": "json_object"},
-            temperature=0.2,
-            max_tokens=4000,
-        )
-
-        response = await adapter.complete(request)
-
-        if self.tracker:
-            self.tracker.record_invocation(
-                agent_execution_id=context.agent_execution_id,
-                provider=resolved_config.provider,
-                model_name=resolved_config.model,
-                latency_ms=response.latency_ms,
-                success=True,
-                response=response,
-            )
+        response = await self.execute_llm(context, messages, temperature=0.2, max_tokens=4000)
 
         # Parse generated files
-        try:
-            content_data = json.loads(response.content)
-            files_dict = content_data.get("files", {})
-        except Exception:
+        content_data = extract_json_object(response.content) or {}
+        files_dict = content_data.get("files", {})
+        if not files_dict:
             files_dict = {
                 "main.py": f"# Mock API Server\n\n# Generated:\n# {response.content}"
             }

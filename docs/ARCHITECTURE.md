@@ -55,22 +55,29 @@ The Autonomous AI Software Engineer (AAISE) platform is engineered as a **Modula
 1. **API Layer (`src/api/`)**:
    - `projects.py`: Project lifecycle endpoints (create, list, get, delete, update agent configs).
    - `conversations.py`: Chat endpoints, message posting, SSE stream subscription.
-   - `workflows.py`: Triggering dynamic workflows, pause, resume, cancel, and human approvals.
-   - `artifacts.py`: Code browsing, file tree exploration, test logs, security scan results.
-   - `settings.py`: Provider keys, agent model mappings, runtime options.
+   - `workflow.py`: Dynamic workflow initiation, artifact querying, approval resolution, stream events, project execution, and cancellation.
 2. **Application Layer (`src/application/`)**:
-   - `workflow/`: LangGraph dynamic state graph definitions, conditional router edges, checkpoint manager.
-   - `services/`: Project orchestrator, artifact service, Git release coordinator, approval service.
+   - `routing/`: `intent_classifier.py` providing decoupled pure classification for conversational greetings, technical stack detection, Q&A vs. build intent, and clarification state tracking.
+   - `orchestration/`: LangGraph dynamic state graph definitions, conditional router edges, checkpoint manager, and human approval engine.
+   - `agents/`: Five specialized agents (`DocReviewerAgent`, `MockDeveloperAgent`, `MainCoderAgent`, `QAEngineerAgent`, `SecurityReviewerAgent`), inheriting consolidated LLM execution and token tracking from `BaseAgent`.
+   - `guardrails/`: Pre-LLM input sanitization and verification.
 3. **Domain Layer (`src/domain/`)**:
-   - Pure Python dataclasses / Pydantic models: `Project`, `ProjectAgentConfig`, `AgentTask`, `WorkflowState`, `Artifact`, `TestCase`, `Defect`, `SecurityFinding`.
-   - Domain exceptions: `ProjectNotFoundError`, `ApprovalPendingError`, `WorkflowExecutionError`, `InvalidWorkflowConfigurationError`.
+   - Pure domain models: `agent_base.py` (`BaseAgent.execute_llm()` with automated provider fallback & token tracking), `text_utils.py` (`clean_markdown_fence()`, `extract_json_object()`).
+   - Domain enums & entities: `AgentType`, `ProjectStatus`, `RepositoryType`, `LLMProvider`.
 4. **Ports Layer (`src/ports/`)**:
-   - Protocol definitions establishing contracts for persistence, Git, LLM calls, and sandboxing.
+   - Protocol definitions establishing contracts for persistence, Git, LLM calls, and process execution.
 5. **Infrastructure Layer (`src/infrastructure/`)**:
-   - `db/`: SQLAlchemy 2.x models, SQLite session factory (`./data/aaise.db`), Alembic migrations.
-   - `llm/`: Unified LLM Gateway wrapping LiteLLM, local Ollama handler (`qwen2.5-coder:7b` / `qwen2.5:3b`), and cloud providers.
-   - `git/`: Git CLI manager, branch and worktree creator, release manifest generator.
-   - `sandbox/`: Docker SDK manager, dynamic container spin-up based on enabled agents.
+   - `db/`: SQLAlchemy 2.x declarative models, SQLite session factory (`./data/aaise.db`), Alembic migrations.
+   - `llm/`: Unified LLM Gateway wrapping LiteLLM, local Ollama handler (`qwen2.5-coder:7b` / `qwen2.5:3b`), cloud providers, and `TokenTrackerService`.
+   - `git/`: Git CLI manager, branch lifecycle, worktrees, and release manifest generator.
+   - `execution/`: Subsystem process manager (`ProjectProcessManager`) for running live preview servers.
+
+### 2.2 Presentation Layer Components (`frontend/`)
+The frontend is constructed with Next.js App Router (React 19, Tailwind CSS, TypeScript) organized into modular, domain-specific sub-components:
+- `components/layout/`: `ActivityBar.tsx` (navigation views) and `TopHeader.tsx` (project switcher & live runner controls).
+- `components/sidebar/`: `ProjectSidebar.tsx` (project list, dynamic agent toggle modal, new project modal).
+- `components/chat/`: `ChatPanel.tsx` (SSE message feed, stream status, input form), `ApprovalCard.tsx` (human-in-the-loop review cards), `FormattedMessageText.tsx` (markdown renderer).
+- `components/panes/`: Inspection panels for `DiffViewer.tsx`, `ArtifactViewer.tsx`, `TestResultsTable.tsx`, `SecurityReportTable.tsx`, and `TelemetryPanel.tsx`.
 
 ---
 

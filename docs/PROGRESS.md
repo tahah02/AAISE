@@ -17,6 +17,175 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-11-27] Step 93: Agent 3 Full Test Coverage Enforcement & ProblemDetails Namespace Mandate (Completed)
+- **Problem**:
+  - In `src/application/agents/main_coder.py`, Agent 3 lacked an explicit mandate to implement all test cases from the Test Specification, leading to partial test suite synthesis.
+  - Generated `Program.cs` files occasionally omitted `using Microsoft.AspNetCore.Mvc;`, causing C# compilation error CS0246 (`The type or namespace name 'ProblemDetails' could not be found`) during project startup.
+- **Implemented Changes**:
+  - In `src/application/agents/main_coder.py` (`Program.cs` guidelines):
+    - Added explicit rule: `MANDATORY USINGS: MUST explicitly include using Microsoft.AspNetCore.Mvc; at the top of Program.cs whenever ProblemDetails or endpoint routing is used, preventing compiler error CS0246 ('ProblemDetails' could not be found).`
+  - In `src/application/agents/main_coder.py` (`channel-app.Tests/` guidelines):
+    - Added strict 100% test implementation mandate: `MANDATORY 100% TEST COVERAGE: You MUST implement EVERY test case specified in the Test Specification (docs/XUNIT_TEST_SPEC.md). Every single UT-xx and IT-xx test ID defined in the specification MUST have an authentic, matching test method in UnitTests.cs or IntegrationTests.cs. Do NOT skip, abbreviate, or omit any test cases for brevity.`
+  - Restarted backend server daemon (`task-6306`) so updated prompts, routing fixes, and code generation rules take effect immediately.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_agent_base.py -p no:langsmith`: **4 passed in 4.80s**.
+  - Live server verification: Backend `http://127.0.0.1:8081/api/v1/health` returning `200 OK` (HTTP logs verified live with frontend polling).
+
+---
+
+### [2026-11-27] Step 92: Agent 1 Test Specification Realignment & Token Balance (Completed)
+- **Problem**:
+  - Agent 1's system prompt in `src/application/agents/doc_reviewer.py` hardcoded an exhaustive 38-test specification mandate (`UT-01..12`, `IT-01..14`, `EXT-01..12`), forcing even simple single-endpoint microservices (e.g. Add Student API) to create 38 tests with hypothetical fields (`age`, `department`).
+  - Agent 3, attempting to scaffold both the entire application and tests in a single LLM pass, ran against token generation limits and generated only 9 tests, causing a mismatch between the specification and the implemented test project.
+- **Implemented Changes**:
+  - In `src/application/agents/doc_reviewer.py` (lines 208–226):
+    - Replaced the forced 38-test requirement with a realistic, high-value, and focused test specification directive of 10 to 14 essential tests (5–6 Unit Tests UT-01..06 and 5–6 Integration Tests IT-01..06).
+    - Established clear test categories: Core Unit Tests (entity encapsulation, validator rules, boundary checks, command handlers, domain exception, SQLite PRAGMA) and Core Integration Tests (HTTP 201 Created with Location & DTO, persistence integrity, HTTP 409 Conflict with RFC 9457 ProblemDetails, HTTP 400 Bad Request, unauthenticated public access, and SQLite WAL mode check).
+- **Verification Evidence**:
+  - `pytest tests/unit/test_doc_reviewer_agent.py tests/unit/test_doc_reviewer_revision.py -p no:langsmith`: **5 passed in 4.85s**.
+
+---
+
+### [2026-11-27] Step 91: Dead Imports & Residual Declarations Cleanup (Completed)
+- **Problem**:
+  - Code Audit Report (Section 2.3) identified residual unused imports across backend modules:
+    - `src/api/routes/workflow.py`: `WorkflowEventORM`, `settings`.
+    - `src/infrastructure/orchestration/checkpointer.py`: `sqlite3`, `Path`, `WorkflowRunORM`, `Any`.
+    - `src/infrastructure/git/git_service.py`: `Settings`.
+- **Implemented Changes**:
+  - Removed unused `WorkflowEventORM` and `settings` from `src/api/routes/workflow.py`.
+  - Cleaned unreferenced imports (`sqlite3`, `Path`, `WorkflowRunORM`, `Any`) in `src/infrastructure/orchestration/checkpointer.py`.
+  - Removed unused `Settings` import from `src/infrastructure/git/git_service.py`.
+  - Preserved 100% functionality of AAISE's remote Git push capabilities (`handle_git_push_intent`, `push_to_remote`).
+- **Verification Evidence**:
+  - `pytest tests/unit/test_git_push_auto_init.py tests/unit/test_git_push_dual_repo.py tests/unit/test_git_remote.py tests/unit/test_git_service.py -p no:langsmith`: **21 passed in 12.08s** (100% pass across all Git remote push flows).
+  - `pytest tests/unit/test_workflow_state.py -p no:langsmith`: **2 passed in 0.43s**.
+  - `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Exited with **0 errors**.
+
+---
+
+### [2026-11-27] Step 90: Documentation & ADR Synchronization (Completed)
+- **Problem**:
+  - Following the comprehensive codebase audit and implementation of Steps 84–89 (frontend modularization, agent base consolidation, and intent routing extraction), system architecture documentation and architectural decision records required synchronization to reflect current code structure and patterns.
+- **Implemented Changes**:
+  - `docs/DECISIONS.md`:
+    - Added **ADR-009**: *Frontend Modularization, Agent Base LLM Consolidation, and Intent Routing Decoupling*, officially recording decisions, trade-offs, and architecture boundaries for the modularization.
+  - `docs/ARCHITECTURE.md`:
+    - Updated Section 2.1 (Backend Core Components) to document `src/application/routing/intent_classifier.py`, `src/domain/agent_base.py`, and `src/domain/text_utils.py`.
+    - Added Section 2.2 (Presentation Layer Components) documenting the modularized frontend components structure (`components/layout/`, `components/sidebar/`, `components/chat/`, and `components/panes/`).
+  - `docs/PROGRESS.md`:
+    - Updated to reflect completion of Phase 16 audit and refactoring roadmap.
+- **Verification Evidence**:
+  - Markdown structure, file references, and links verified.
+  - `git status` verifies clean directory structure and modified files.
+
+---
+
+### [2026-11-27] Step 89: Workflow Route Intent Modularization (Completed)
+- **Problem**:
+  - `src/api/routes/workflow.py` was heavily congested (~2,000 lines) with non-HTTP business logic, including 470+ lines of intent classification regexes, conversational/greeting detectors, tech stack / target framework pattern matchers, clarification state detectors, and document text extractors, repeated multiple times across the module.
+- **Implemented Changes**:
+  - Created dedicated routing service in `src/application/routing/intent_classifier.py`:
+    - Extracted `GREETING_WORDS`, `TECHNICAL_KEYWORDS`, `CONTINUATION_WORDS`, `GIT_URL_REGEX`, `RUN_PROJECT_PATTERNS`, `STOP_PROJECT_PATTERNS`, and `FRAMEWORK_CLARIFICATION_PROMPT`.
+    - Implemented clean pure functions: `is_conversational_or_greeting()`, `extract_text_from_file()`, `detect_target_framework()`, `is_client_extension_intent()`, `is_qa_explanation_query()`, `is_explicit_build_command()`, `clean_git_url()`, `is_clarification_required()`, and `check_is_answering_clarification()`.
+  - Refactored `src/api/routes/workflow.py`:
+    - Replaced ~470 lines of inline keyword sets, duplicated regexes, and helper functions with clean imports from `src.application.routing.intent_classifier`.
+    - Preserved 100% backward compatibility by re-exporting the intent classification functions for all existing consumers and tests.
+    - Reduced `workflow.py` from 1,996 lines down to 1,527 lines.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py tests/unit/test_universal_framework_intent.py -p no:langsmith`: **10 passed in 5.40s**.
+  - `pytest tests/unit/test_workflow_qa_and_cancel.py -k "classification or graph" -p no:langsmith`: **3 passed in 5.43s**.
+  - `pytest tests/unit/test_agent_base.py -p no:langsmith`: **4 passed in 4.68s**.
+  - `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Exited with **0 errors**.
+
+---
+
+### [2026-11-27] Step 88: Backend LLM Invocations & Text Consolidation (Completed)
+- **Problem**:
+  - Across all 5 specialized agents (`DocReviewerAgent`, `SecurityReviewerAgent`, `QAEngineerAgent`, `MockDeveloperAgent`, and `MainCoderAgent`), the LLM call flow, provider resolution fallback, token tracking invocation, and markdown fence/JSON extraction were duplicated verbatim across dozens of methods.
+- **Implemented Changes**:
+  - Created `src/domain/text_utils.py`:
+    - `clean_markdown_fence(text: str) -> str`: Cleans triple-backtick markdown blocks.
+    - `extract_json_object(raw_text: str) -> dict | list | None`: Resilient JSON extractor supporting direct loads, fenced blocks, and regex boundary bracket hunting.
+  - Enhanced `src/domain/agent_base.py`:
+    - Added `execute_llm(messages, max_tokens, temperature, project_config)` to `BaseAgent`, encapsulating dynamic provider config resolution (`self.resolver.resolve_agent_config`), primary-to-fallback provider handover, LLM adapter completion, and automated SQLite token usage tracking (`self.tracker.record_invocation`).
+  - Refactored all 5 agents:
+    - `DocReviewerAgent`: Streamlined Pass 1 & Pass 2 analysis; replaced duplicated `_clean_markdown` and inline `LLMRequest` / `record_invocation` with `await self.execute_llm()`.
+    - `SecurityReviewerAgent`: Replaced custom regex JSON parsing with `extract_json_object()`; consolidated SAST prompt execution into `await self.execute_llm()`.
+    - `QAEngineerAgent`: Cleaned dead imports (`Severity`, `TestStatus`, `LLMMessage`); routed test plan synthesis and test suite generation through `await self.execute_llm()`.
+    - `MockDeveloperAgent`: Replaced custom code fence extraction with `extract_json_object()` and centralized LLM calls.
+    - `MainCoderAgent`: Replaced parsing logic with `extract_json_object()` and unified iterative code generation loop into `await self.execute_llm()`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_agent_base.py -p no:langsmith`: **4 passed in 4.70s** (100% pass).
+  - TypeScript frontend check: `tsc --noEmit` exited with **0 errors**.
+
+---
+
+### [2026-11-27] Step 87: Top Navigation Header & Activity Bar Modularization (Completed)
+- **Problem**:
+  - `frontend/app/page.tsx` contained inline JSX for the vertical Activity Bar (nav icons, settings, brand logo) and the Top Header Bar (project dropdown, run/stop project controls, telemetry chips, search, and bell notifications), totaling nearly ~500 lines.
+- **Implemented Changes**:
+  - Created modular layout sub-components under `frontend/components/layout/`:
+    - `ActivityBar.tsx`: Encapsulates left vertical navigation strip, view switching (`projects`, `agents`, `runs`, `artifacts`, `git`, `analytics`), and settings modal trigger.
+    - `TopHeader.tsx`: Encapsulates project selector menu, active project live runner controls (`Run Project` / `Stop Project` with ping animation and live preview link), telemetry chips, global search, and user profile badges.
+  - Refactored `frontend/app/page.tsx`:
+    - Replaced ~500 lines of layout JSX with `<ActivityBar ... />` and `<TopHeader ... />`.
+    - Reduced `page.tsx` line count from 1,766 down to 1,317 lines (overall 2,455 lines eliminated, representing a **65% reduction** from original 3,772 lines).
+- **Verification Evidence**:
+  - Executed `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Succeeded with **0 errors** (Return code: 0).
+
+---
+
+### [2026-11-27] Step 86: Center Chat & Human Approval Gate Modularization (Completed)
+- **Problem**:
+  - `frontend/app/page.tsx` contained an enormous inline Center Chat column (~1,080 lines), including message bubbling, markdown parser, checklist badges, compiler build diagnostic panels, live QA contract test tables, telemetry chips, GitHub quick-action card, interactive human approval cards, revision feedback dialogs, and the prompt input form.
+- **Implemented Changes**:
+  - Created modular sub-components under `frontend/components/chat/`:
+    - `types.ts`: Isolated `ChatMessage` and telemetry type definitions.
+    - `FormattedMessageText.tsx`: Reusable markdown text renderer converting headers, bullet points, code spans, and bold text.
+    - `ApprovalCard.tsx`: Dedicated Human Approval Gate card with "Approve & Continue" and "Request Changes" revision modal with context-aware placeholders.
+    - `ChatPanel.tsx`: Complete Column 2 Chat workspace encapsulating the streaming status indicator, active cancel/stop button, message history list, attached documents preview, checklist items, build diagnostics, contract test report table, telemetry chips, and chat input form.
+  - Refactored `frontend/app/page.tsx`:
+    - Replaced ~1,080 lines of inline Column 2 JSX with `<ChatPanel ... />`.
+    - Removed 21 unused Lucide icons from imports.
+    - Reduced `page.tsx` line count from 3,011 down to 1,766 lines (overall 2,006 lines eliminated across steps 84-86).
+- **Verification Evidence**:
+  - Executed `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Succeeded with **0 errors** (Return code: 0).
+
+---
+
+### [2026-11-27] Step 85: Frontend Left-Sidebar & Project Management Modularization (Completed)
+- **Problem**:
+  - `frontend/app/page.tsx` contained inline JSX for the left sidebar, projects list, project creation, deletion handling, and agent status indicator cards.
+- **Implemented Changes**:
+  - Created `frontend/components/sidebar/ProjectSidebar.tsx`:
+    - Clean sub-component encapsulating the projects list, project selection, deletion buttons, and the AI Agents status board.
+    - Fully decoupled with strongly-typed props (`projects`, `selectedProject`, `agentToggles`, `onSelectProject`, `onDeleteProject`, `onCreateProject`, `onOpenConfigModal`).
+  - Refactored `frontend/app/page.tsx`:
+    - Replaced ~280 lines of inline sidebar JSX with `<ProjectSidebar ... />`.
+    - Consolidated duplicated "Create New Project" logic into a single reusable `handleCreateProject` handler.
+    - Reduced `page.tsx` line count further from 3,287 down to 3,011 lines.
+- **Verification Evidence**:
+  - Executed `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Succeeded with **0 errors** (Return code: 0).
+
+---
+
+### [2026-11-27] Step 84: Frontend Right-Pane Modularization & Sub-Components Extraction (Completed)
+- **Problem**:
+  - `frontend/app/page.tsx` was a monolithic 3,772-line component containing all tabs, modals, and diff engines.
+- **Implemented Changes**:
+  - Extracted right-pane tabs into 5 modular components under `frontend/components/panes/`:
+    - `DiffViewer.tsx`: Isolated Git diff viewer with syntax pre-formatting and branch empty state.
+    - `ArtifactViewer.tsx`: Dedicated markdown spec/code viewer with copy and navigation.
+    - `TestResultsTable.tsx`: Full QA contract run viewer with sequential `UNIT` / `INTEG` badges and CLI test log collapse.
+    - `SecurityReportTable.tsx`: SAST audit evidence table displaying CWE assertions, scanned snippets, and findings.
+    - `TelemetryPanel.tsx`: Live SQLite token tracking, latency, and invocation analytics summary card.
+  - Refactored `frontend/app/page.tsx` to import and render these components, collapsing over 510 lines of repetitive inline JSX.
+- **Verification Evidence**:
+  - Executed `node frontend/node_modules/typescript/bin/tsc --project frontend/tsconfig.json --noEmit`: Succeeded with **0 errors** (Return code: 0).
+
+---
+
 ### [2026-11-24] Step 83: SAST Verifiable AST Proof Restoration & Provider Re-alignment to Gemini (Completed)
 - **Problem**:
   - In the chat report, Agent 5's SAST Audit report was stripped down to a bare summary without the Verifiable AST Evidence table, and listed 46 files because compiler output directories (`bin/`, `obj/`) were not filtered out.

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from src.application.orchestration.history_helper import fetch_conversation_history
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType
+from src.domain.text_utils import clean_markdown_fence
 from src.domain.tools import execute_file_write, get_file_write_tool
 from src.infrastructure.db.models import ConversationORM, MessageORM, ProjectFileORM, ProjectORM
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -48,19 +49,6 @@ YOUR HIGHEST PRIORITY DIRECTIVES:
     def get_tools(self) -> list[ToolDefinition]:
         return [get_file_write_tool()]
 
-    @staticmethod
-    def _clean_markdown(text: str) -> str:
-        s = text.strip()
-        if s.startswith("```markdown"):
-            s = s[11:]
-        elif s.startswith("```md"):
-            s = s[5:]
-        elif s.startswith("```"):
-            s = s[3:]
-        if s.endswith("```"):
-            s = s[:-3]
-        return s.strip()
-
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         # Check if existing specifications exist for iterative refinement
         existing_tdd = ""
@@ -99,13 +87,6 @@ YOUR HIGHEST PRIORITY DIRECTIVES:
                         original_req = first_msg.content
             except Exception as e:
                 logger.warning(f"Could not load conversation history or original requirement: {e}")
-
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
-        )
-        adapter = resolved_config.adapter
 
         framework = context.target_framework or "DOTNET_CSHARP"
         is_incremental = context.additional_metadata.get("is_incremental", False)
@@ -180,35 +161,13 @@ YOUR HIGHEST PRIORITY DIRECTIVES:
                 f"Output pure Markdown only. Do not wrap in JSON."
             )
 
-        request_tdd = LLMRequest(
-            provider=resolved_config.provider,
-            model=resolved_config.model,
-            fallback_provider=resolved_config.fallback_provider,
-            fallback_model=resolved_config.fallback_model,
-            messages=[
-                {"role": "system", "content": self.get_system_prompt(context)},
-                *conversation_history,
-                {"role": "user", "content": prompt_tdd},
-            ],
-            temperature=0.2,
-            max_tokens=16000,
-        )
-
-        response_tdd = await adapter.complete(request_tdd)
-        tech_design = self._clean_markdown(response_tdd.content)
-
-        if self.tracker and context.agent_execution_id:
-            try:
-                self.tracker.record_invocation(
-                    agent_execution_id=context.agent_execution_id,
-                    provider=resolved_config.provider,
-                    model_name=resolved_config.model,
-                    latency_ms=response_tdd.latency_ms,
-                    success=True,
-                    response=response_tdd,
-                )
-            except Exception as e:
-                logger.warning(f"Could not track tokens for TDD: {e}")
+        messages_tdd = [
+            {"role": "system", "content": self.get_system_prompt(context)},
+            *conversation_history,
+            {"role": "user", "content": prompt_tdd},
+        ]
+        response_tdd = await self.execute_llm(context, messages_tdd, temperature=0.2, max_tokens=16000)
+        tech_design = clean_markdown_fence(response_tdd.content)
 
         # Pass 2: Generate exhaustive XUNIT_TEST_SPEC.md in pure Markdown
         if is_incremental and existing_test_spec and not is_revision:
@@ -248,53 +207,30 @@ YOUR HIGHEST PRIORITY DIRECTIVES:
                 f"### Authoritative Requirements Specification (SRS) & Test Directives:\n{test_user_content}\n\n"
                 f"CRITICAL TEST SPECIFICATION RULES:\n"
                 f"1. Treat the SRS and Technical Design as the STRICT SINGLE SOURCE OF TRUTH.\n"
-                f"2. Extract and preserve Test Identifiers directly from the SRS. If authentication/login was NOT explicitly required in the user's requirements or SRS, DO NOT specify tests for JWT tokens, Bearer authentication, or 401 Unauthorized assertions (such as IT-06..IT-09). Instead, test endpoints as clean public contracts without credentials.\n"
-                f"3. Output pure Markdown only. Do not wrap in JSON.\n"
-                f"4. MANDATORY CONCISE 4-PART SPECIFICATION STRUCTURE FOR EVERY TEST:\n"
-                f"   Every single test case (UT-01 through UT-12, IT-01 through IT-14, AND EXT-01 through EXT-12) MUST be individually written out using this crisp 4-part structure:\n"
+                f"2. Scope & Balance Directive: Generate a high-value, realistic, and focused test specification of 10 to 14 essential tests (5–6 Unit Tests UT-01 through UT-06, and 5–6 Integration Tests IT-01 through IT-06) that thoroughly verify the target endpoints, core domain rules, boundary validation, and error contracts. Do NOT generate unnecessary filler, non-existent fields, or excessive redundant tests.\n"
+                f"3. If authentication/login was NOT explicitly required in the user's requirements or SRS, DO NOT specify tests for JWT tokens, Bearer authentication, or 401 Unauthorized assertions. Instead, test endpoints as clean public contracts without credentials.\n"
+                f"4. Output pure Markdown only. Do not wrap in JSON.\n"
+                f"5. MANDATORY CONCISE 4-PART SPECIFICATION STRUCTURE FOR EVERY TEST:\n"
+                f"   Every test case (UT-01..UT-06 and IT-01..IT-06) MUST be individually written out using this crisp 4-part structure:\n"
                 f"   - **Test ID & Name:** [ID] — [Descriptive Title] (Traces: FR-xx / NFR-xx / AC-xx)\n"
                 f"   - **Target & Preconditions:** Target component, endpoint, or validator with test preconditions (use real SQLite database state if persistence is involved; do NOT mandate fake Moq repositories for internal persistence when SQLite is available)\n"
                 f"   - **Input & Execution:** Exact payload, boundary values, or steps executed (MUST use authentic, realistic human names such as 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal'; NEVER use placeholder/meta names like 'Header Test', 'Integration Test Student', 'Dummy User', or 'Duplicate User')\n"
                 f"   - **Expected Result & Assertions:** Exact HTTP status code, returned DTO / RFC 9457 error, and assertions\n"
-                f"   Be precise, informative, and avoid repetitive decorative boilerplate so the entire specification fits cleanly. Cover all 38 tests completely without skipping any.\n"
-                f"5. SPECIFIC NORMATIVE EDGE ASSERTIONS:\n"
-                f"   - IT-03 & IT-14: Assert RFC 9457 errors keys use camelCase property names (fullName, email, age, department) and confirm invalid/sensitive values are NOT echoed back.\n"
-                f"   - EXT-01: Test duplicate JSON property names and quoted/fractional age returning 400 Bad Request.\n"
-                f"   - EXT-03 & EXT-04: Assert middleware precedence (413 Payload Too Large enforced before JSON parsing; 415 Unsupported Media Type on authenticated requests).\n"
-                f"   - EXT-07: Test non-BMP Unicode characters (emojis/surrogate pairs) at 1, 2, 100, 101 Unicode scalar boundaries.\n"
-                f"6. Include the complete Requirements Traceability Matrix covering all Functional Requirements (FR), Non-Functional Requirements (NFR), and Acceptance Criteria (AC).\n"
-                f"7. Specify the exact test runner execution command (e.g. `dotnet test --configuration Release` or `pytest`)."
+                f"   Be precise, informative, and avoid repetitive decorative boilerplate so the entire specification fits cleanly.\n"
+                f"6. SPECIFIC NORMATIVE ASSERTIONS:\n"
+                f"   - Core Unit Tests (UT-01..06): Entity encapsulation, validator rules, boundary checks, command handlers, domain exception, and SQLite PRAGMA enforcement.\n"
+                f"   - Core Integration Tests (IT-01..06): Endpoint success creation (HTTP 201 with Location & DTO), persistence verification, duplicate/conflict rejection (HTTP 409 with RFC 9457 ProblemDetails), validation failure (HTTP 400), unauthenticated public access, and SQLite WAL mode check.\n"
+                f"7. Include a concise Requirements Traceability Matrix covering all Functional Requirements (FR), Non-Functional Requirements (NFR), and Acceptance Criteria (AC).\n"
+                f"8. Specify the exact test runner execution command (e.g. `dotnet test --configuration Release` or `pytest`)."
             )
 
-        request_test = LLMRequest(
-            provider=resolved_config.provider,
-            model=resolved_config.model,
-            fallback_provider=resolved_config.fallback_provider,
-            fallback_model=resolved_config.fallback_model,
-            messages=[
-                {"role": "system", "content": "You are a Principal Lead QA Architect specializing in xUnit testing and contract verification."},
-                *conversation_history,
-                {"role": "user", "content": prompt_test},
-            ],
-            temperature=0.2,
-            max_tokens=16000,
-        )
-
-        response_test = await adapter.complete(request_test)
-        test_spec = self._clean_markdown(response_test.content)
-
-        if self.tracker and context.agent_execution_id:
-            try:
-                self.tracker.record_invocation(
-                    agent_execution_id=context.agent_execution_id,
-                    provider=resolved_config.provider,
-                    model_name=resolved_config.model,
-                    latency_ms=response_test.latency_ms,
-                    success=True,
-                    response=response_test,
-                )
-            except Exception as e:
-                logger.warning(f"Could not track tokens for Test Spec: {e}")
+        messages_test = [
+            {"role": "system", "content": "You are a Principal Lead QA Architect specializing in xUnit testing and contract verification."},
+            *conversation_history,
+            {"role": "user", "content": prompt_test},
+        ]
+        response_test = await self.execute_llm(context, messages_test, temperature=0.2, max_tokens=16000)
+        test_spec = clean_markdown_fence(response_test.content)
 
         # Stack detection: Only align project framework if not an incremental extension
         if not is_incremental:
