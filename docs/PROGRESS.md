@@ -17,6 +17,61 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-11-30] Step 97: Prompt Engine Unit Test Suite & Client Compilation Locking Utility (Completed)
+- **Objective**:
+  - Implement comprehensive automated unit testing for the prompt engine and deliver a locking script to package/compile `vault.py` into bytecode/binaries for client distributions.
+- **Implemented Changes**:
+  - Created `tests/unit/test_prompt_engine.py`:
+    - 8 dedicated unit tests validating `PromptEngineWrapper` singleton initialization, retrieval of system prompts for all 5 agents (by enum and string), fallback handling, TDD prompt building, test specification prompt formatting, mock developer prompt rendering, framework code generator prompt selection (C#, Python, Next.js), and hot-reload behavior (`wrapper.reload()`).
+  - Created `scripts/lock_prompts.py`:
+    - Automated locking utility supporting `--compile` (compiles `vault.py` to `vault.pyc` with `optimize=2`), `--lock` (removes plaintext `vault.py`, maintains `.bak`, and executes from compiled bytecode), `--restore` (restores plaintext source), and `--verify` (validates end-to-end prompt engine loading).
+  - Fixed ephemeral test socket read handling in `tests/unit/test_qa_engineer_agent.py` to cleanly read request payload on Windows during POST contract tests.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: Compiled `vault.py` -> `vault.pyc` (Optimization level 2) and verified prompt retrieval.
+  - `pytest tests/unit/test_prompt_engine.py tests/unit/test_agent_base.py tests/unit/test_doc_reviewer_agent.py tests/unit/test_doc_reviewer_revision.py tests/unit/test_mock_developer_agent.py tests/unit/test_main_coder_agent.py tests/unit/test_qa_engineer_agent.py tests/unit/test_security_reviewer_agent.py -p no:langsmith`: **31 passed in 7.82s** (100% pass across all agent and prompt engine tests).
+
+---
+
+### [2026-11-30] Step 96: Agent Prompt Migration & Architecture Decoupling (Completed)
+- **Objective**:
+  - Refactor all 5 agent classes to delegate system and user prompts to the central `prompt_wrapper`, removing hundreds of lines of embedded prompt text from agent classes while maintaining strict behavioral fidelity.
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`: Delegated system prompt, TDD generation prompt, and test specification prompt to `prompt_wrapper`.
+  - `src/application/agents/mock_developer.py`: Delegated system prompt and workspace TDD directive to `prompt_wrapper`.
+  - `src/application/agents/main_coder.py`: Removed 220+ lines of framework prompts from agent class; delegated all framework template resolution to `prompt_wrapper.get_coder_prompt_for_framework()`.
+  - `src/application/agents/qa_engineer.py`: Delegated black-box QA system prompt to `prompt_wrapper`; resolved `os` import and added clean shutdown flag.
+  - `src/application/agents/security_reviewer.py`: Delegated static security review system prompt to `prompt_wrapper`.
+- **Verification Evidence**:
+  - Unit test suite for all 5 agents: **23 passed in 7.73s**.
+
+---
+
+### [2026-11-30] Step 95: Prompt Engine In-Process Wrapper & Unified Interface (Completed)
+- **Objective**:
+  - Create the `PromptEngineWrapper` service to serve as the unified internal gateway for prompt resolution, parameter interpolation, and hot-reload.
+- **Implemented Changes**:
+  - Created `src/application/prompt_engine/wrapper.py`:
+    - Implemented `PromptEngineWrapper` class and exported global singleton `prompt_wrapper`.
+    - Implemented `get_system_prompt()` resolving enums (`AgentType`) or string aliases to vault prompts with context awareness.
+    - Implemented `build_doc_reviewer_tdd_prompt()`, `build_doc_reviewer_test_prompt()`, `get_doc_reviewer_test_system_prompt()`, `build_mock_developer_user_prompt()`, and `get_coder_prompt_for_framework()`.
+    - Implemented `reload()` method using `importlib.reload(vault)` to support live dynamic prompt changes during local development without process restarts.
+
+---
+
+### [2026-11-30] Step 94: In-Process Prompt Vault & IP Consolidation (Completed)
+- **Objective**:
+  - Protect platform prompt intellectual property (IP) by isolating all prompt definitions from scattered agent files into an internal vault module ready for bytecode compilation or binary distribution.
+- **Implemented Changes**:
+  - Created package `src/application/prompt_engine/__init__.py`.
+  - Created `src/application/prompt_engine/vault.py` with 1:1 verbatim extraction of:
+    - Agent 1: System prompt, TDD generation prompt, and 10–14 high-value test specification directive.
+    - Agent 2: Mock vendor FastAPI scaffold rules and schema-compliant endpoint directive.
+    - Agent 3: Next.js 15, C# ASP.NET Core Web API (.NET 8/9), and Python FastAPI framework instructions including SQLite PRAGMA interceptors, UTC converters, ProblemDetails namespaces, and 100% test coverage mandates.
+    - Agent 4: Black-box QA JSON contract testing schema.
+    - Agent 5: SAST security audit directives and CWE verification rules.
+
+---
+
 ### [2026-11-27] Step 93: Agent 3 Full Test Coverage Enforcement & ProblemDetails Namespace Mandate (Completed)
 - **Problem**:
   - In `src/application/agents/main_coder.py`, Agent 3 lacked an explicit mandate to implement all test cases from the Test Specification, leading to partial test suite synthesis.

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from sqlalchemy.orm import Session
 
+from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
 from src.domain.text_utils import extract_json_object
@@ -11,24 +12,6 @@ from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
 from src.ports.llm_gateway import LLMMessage, LLMRequest, ToolDefinition
-
-
-MOCK_DEVELOPER_SYSTEM_PROMPT = """You are Agent 2: Mock Vendor API Developer.
-Your responsibility:
-1. Strictly analyze the Technical Design Document (TDD) provided in the prompt to identify all external vendor, mock, and third-party dependencies, contract endpoints, routes, HTTP methods, request parameters, and response schemas.
-2. Implement a complete, standalone, production-quality runnable mock API server in Python (FastAPI).
-3. Implement exactly the endpoints, routes, status codes, and JSON response models specified in the TDD for vendor simulation. Never hallucinate or substitute unrelated banking/payment endpoints unless explicitly specified in the TDD.
-4. Always include a GET /health endpoint returning {"status": "healthy"}.
-5. Generate realistic mock responses, error states, and schema-compliant payloads.
-
-Respond strictly with a JSON object containing the relative file paths and their contents:
-{
-  "files": {
-    "main.py": "# Complete FastAPI mock server code...",
-    "requirements.txt": "fastapi>=0.100.0\\nuvicorn>=0.23.0\\npydantic>=2.0.0\\n"
-  }
-}
-"""
 
 
 class MockVendorDeveloperAgent(BaseAgent):
@@ -48,7 +31,7 @@ class MockVendorDeveloperAgent(BaseAgent):
         self.git_service = git_service
 
     def get_system_prompt(self, context: AgentContext) -> str:
-        return MOCK_DEVELOPER_SYSTEM_PROMPT
+        return prompt_wrapper.get_system_prompt(self.agent_type, context)
 
     def get_tools(self) -> list[ToolDefinition]:
         return [get_file_write_tool()]
@@ -92,12 +75,7 @@ class MockVendorDeveloperAgent(BaseAgent):
         if not tdd_text or "Technical Design" not in tdd_text:
             workspace_tdd = self._read_technical_design(context.workspace_path)
             if workspace_tdd:
-                tdd_text = (
-                    f"## Technical Design Document:\n\n{workspace_tdd}\n\n"
-                    f"## Directive:\n"
-                    f"Analyze the Technical Design Document above. Implement a standalone, runnable FastAPI mock vendor server "
-                    f"with all schema-compliant mock endpoints required by the project specifications."
-                )
+                tdd_text = prompt_wrapper.build_mock_developer_user_prompt(workspace_tdd)
 
         if self.is_vendor_mock_skipped(tdd_text):
             return AgentResult(

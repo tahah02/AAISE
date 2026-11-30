@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from sqlalchemy.orm import Session
 
+from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType, Severity
 from src.domain.text_utils import extract_json_object
@@ -14,78 +15,7 @@ from src.ports.agent import AgentContext, AgentResult
 from src.ports.llm_gateway import LLMRequest, ToolDefinition
 
 
-SECURITY_SYSTEM_PROMPT = """You are Agent 5: Security Reviewer.
-Your responsibility:
-1. Perform static application security testing (SAST) and code audits on source code repositories.
-2. You are STRICTLY READ-ONLY: You must never edit, overwrite, or delete code.
-3. Perform rigorous verification on core security categories:
-   - SQL Injection (CWE-89) & Command Injection (CWE-78)
-   - Hardcoded Secrets, API keys, JWT secrets, passwords (CWE-798)
-   - Cross-Origin Resource Sharing (CORS) & Auth Misconfigurations (CWE-942)
-   - Path Traversal & Unrestricted File Operations (CWE-22)
-   - Information Disclosure & Unhandled Stack Traces (CWE-209)
-4. For every evaluated category, provide VERIFIABLE EVIDENCE:
-   - Which exact file and line was inspected?
-   - What exact code snippet / AST structure was analyzed?
-   - What is the verdict (CLEAN or VULNERABLE) and technical proof assertion?
-5. For every finding / vulnerability, categorize severity as CRITICAL, HIGH, MEDIUM, or LOW, provide exact file path, line number, description, code snippet, and remediation advice.
-
-Respond strictly with a JSON object in this format:
-{
-  "evaluated_checks": [
-    {
-      "category": "SQL_INJECTION",
-      "cwe": "CWE-89",
-      "file_path": "Repositories/StudentRepository.cs",
-      "line_number": 24,
-      "scanned_snippet": "await _context.Students.FirstOrDefaultAsync(s => s.Email == email)",
-      "status": "PASSED",
-      "assertion": "LINQ Expression Tree parameterized queries verified. No raw SQL string concatenation found."
-    },
-    {
-      "category": "HARDCODED_SECRETS",
-      "cwe": "CWE-798",
-      "file_path": "appsettings.json",
-      "line_number": 5,
-      "scanned_snippet": "\\"DefaultConnection\\": \\"Data Source=students.db\\"",
-      "status": "PASSED",
-      "assertion": "No raw credentials or plaintext tokens exposed. Local connection string uses relative SQLite storage."
-    },
-    {
-      "category": "PATH_TRAVERSAL",
-      "cwe": "CWE-22",
-      "file_path": "Controllers/StudentController.cs",
-      "line_number": 15,
-      "scanned_snippet": "[ApiController]\\n[Route(\\"api/[controller]\\")]",
-      "status": "PASSED",
-      "assertion": "Controller only executes structured in-memory model binding; no unvalidated file system operations."
-    },
-    {
-      "category": "INFORMATION_DISCLOSURE",
-      "cwe": "CWE-209",
-      "file_path": "Program.cs",
-      "line_number": 20,
-      "scanned_snippet": "app.UseExceptionHandler()",
-      "status": "PASSED",
-      "assertion": "Global exception handling configured to mask server stack traces from API callers."
-    }
-  ],
-  "scanned_files": ["Program.cs", "Controllers/StudentController.cs", "Repositories/StudentRepository.cs", "appsettings.json"],
-  "findings": [
-    {
-      "severity": "CRITICAL",
-      "vulnerability_type": "HARDCODED_SECRET",
-      "target_repo": "CHANNEL_APP",
-      "file_path": "src/config.py",
-      "line_number": 12,
-      "description": "Plaintext secret detected in codebase",
-      "scanned_snippet": "SECRET_KEY = 'supersecret'",
-      "remediation_advice": "Inject secret via environment variables"
-    }
-  ],
-  "overall_summary": "Security audit completed with 0 vulnerabilities detected. Scanned 4 source files across OWASP Top 5 checkpoints."
-}
-"""
+SECURITY_SYSTEM_PROMPT = prompt_wrapper.get_system_prompt(AgentType.SECURITY_REVIEWER, None)
 
 
 class SecurityReviewerAgent(BaseAgent):
@@ -105,7 +35,7 @@ class SecurityReviewerAgent(BaseAgent):
         self.git_service = git_service
 
     def get_system_prompt(self, context: AgentContext) -> str:
-        return SECURITY_SYSTEM_PROMPT
+        return prompt_wrapper.get_system_prompt(self.agent_type, context)
 
     def get_tools(self) -> list[ToolDefinition]:
         # Read-only tools strictly enforced

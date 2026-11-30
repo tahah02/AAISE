@@ -291,6 +291,9 @@ async def test_qa_agent_executes_live_http_contract_testing_and_clean_shutdown(q
                 self.end_headers()
 
         def do_POST(self):
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > 0:
+                self.rfile.read(content_length)
             if self.path == "/api/users":
                 self.send_response(201)
                 self.send_header("Content-Type", "application/json")

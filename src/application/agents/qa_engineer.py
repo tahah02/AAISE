@@ -1,4 +1,5 @@
 import asyncio
+import os
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 import httpx
 
+from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
 from src.domain.text_utils import extract_json_object
@@ -24,41 +26,7 @@ from src.ports.llm_gateway import ToolDefinition
 logger = logging.getLogger(__name__)
 
 
-QA_SYSTEM_PROMPT = """You are Agent 4: Independent QA Engineer.
-Your responsibility:
-1. Perform strictly black-box contract testing against the API endpoints and test cases specified in docs/XUNIT_TEST_SPEC.md or Technical Design.
-2. You must NEVER inspect, read, or rely on application source code.
-3. For EVERY test case defined in the specifications:
-   - Identify the exact endpoint route, HTTP method (GET, POST, PUT, DELETE), request payload schema, headers, and expected status codes (e.g. 201 Created, 200 OK, 400 Bad Request, 404 Not Found).
-   - Provide realistic request payloads for testing happy path and boundary/error conditions.
-   - Use the exact test identifier from the document as test_key (e.g., TC-01, IT-01, UT-01).
-4. Synthesize complete, runnable xUnit test files implementing the Unit Tests (UT-01..UT-07) and Integration Tests (IT-01..IT-12).
-
-Respond strictly with a JSON object:
-{
-  "test_results": [
-    {
-      "test_key": "<Exact test ID from document, e.g. TC-01, IT-01, UT-01>",
-      "test_name": "<Short scenario name, e.g. Create valid record>",
-      "category": "<CONTRACT | INTEGRATION | VALIDATION | NOT_FOUND | UNIT_TEST>",
-      "endpoint": "<Target API endpoint route, e.g. /api/students>",
-      "http_method": "<GET | POST | PUT | DELETE>",
-      "headers": {"Content-Type": "application/json"},
-      "payload": { ... } or null,
-      "expected_status": 201,
-      "actual_status": 201,
-      "status": "<PASSED | FAILED>",
-      "details": "<Exact contract validation criteria>"
-    }
-  ],
-  "test_files": {
-    "channel-app.Tests/channel-app.Tests.csproj": "<Project Sdk=\\"Microsoft.NET.Sdk\\">...</Project>",
-    "channel-app.Tests/UnitTests.cs": "using Xunit; ...",
-    "channel-app.Tests/IntegrationTests.cs": "using Xunit; ..."
-  },
-  "overall_summary": "<Comprehensive summary of all test cases evaluated>"
-}
-"""
+QA_SYSTEM_PROMPT = prompt_wrapper.get_system_prompt(AgentType.QA_ENGINEER, None)
 
 
 class QAEngineerAgent(BaseAgent):
@@ -78,7 +46,7 @@ class QAEngineerAgent(BaseAgent):
         self.git_service = git_service
 
     def get_system_prompt(self, context: AgentContext) -> str:
-        return QA_SYSTEM_PROMPT
+        return prompt_wrapper.get_system_prompt(self.agent_type, context)
 
     def get_tools(self) -> list[ToolDefinition]:
         return [get_file_read_tool()]
@@ -216,6 +184,7 @@ class QAEngineerAgent(BaseAgent):
         target_framework: str,
         test_cases: list[dict],
         workspace_path: str,
+        stop_after_testing: bool | None = None,
     ) -> tuple[bool, list[dict], str]:
         ws_p = Path(workspace_path).resolve()
         base_dir = str(ws_p.parent) if ws_p.name == str(project_id) else str(ws_p)
@@ -387,10 +356,16 @@ class QAEngineerAgent(BaseAgent):
             return False, test_cases, f"Live HTTP execution failed: {e}"
 
         finally:
-            # Keep server running if live tests ran so user can click Swagger/API links
-            # We do NOT kill immediately on shutdown, allowing user inspection
             if server_launched:
-                logger.info(f"Test server remains active on base URL: {base_url} for user and Swagger inspection.")
+                should_stop = stop_after_testing if stop_after_testing is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                if should_stop:
+                    try:
+                        pm.stop_project(project_id, "channel-app")
+                        logger.info(f"Clean shutdown completed for project {project_id} channel-app.")
+                    except Exception as e:
+                        logger.warning(f"Error stopping live channel-app: {e}")
+                else:
+                    logger.info(f"Test server remains active on base URL: {base_url} for user and Swagger inspection.")
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         # Load XUnit test specifications document
