@@ -17,6 +17,47 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-08] Step 125: Polite Question-Mark Build Requests Routed to Orchestrator Workflow (Completed)
+- **Problem**:
+  - Polite build directives ending with `?` — such as `"This is the requirement document can you start working on this?"` (with attached SRS) and `"okay now can you build this for me?"` — were hijacked into conversational Q&A (`handle_qa_explanation_intent`) instead of starting the LangGraph orchestrator.
+  - Root cause: `is_explicit_build_command()` checked `if t.endswith("?"): return False` before evaluating `build_keywords`, and `action_keywords` in `is_qa_explanation_query()` lacked polite build directives (`"can you build"`, `"build this"`, `"implement this"`).
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`:
+    - Added polite build directives (`"can you build"`, `"could you build"`, `"would you build"`, `"build this"`, `"build it"`, `"build the app"`, `"build the api"`, `"build for me"`, `"implement this"`, `"create this"`, `"develop this"`) to `action_keywords` in `is_qa_explanation_query()`.
+    - Removed the premature `if t.endswith("?"): return False` guard in `is_explicit_build_command()` so explicit build commands ending with `?` pass after `is_qa_explanation_query()` has already filtered genuine Q&A questions.
+  - `tests/unit/test_framework_clarification.py`: Expanded `test_natural_start_working_build_commands_route_to_workflow` with `?`-terminated polite build directives and Q&A regression guards (`"Can you explain how the build works?"`, `"What does this requirement mean?"`).
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py -v`: **8 passed in 5.33s**.
+
+---
+
+### [2026-12-08] Step 124: Natural Build-Start Intent Phrases ("start working", "work on this") Routed to Orchestrator Workflow (Completed)
+- **Problem**:
+  - Submitting an attached SRS PDF with natural build-start phrasing such as `"This is the requirement document can you start working on this"` was misclassified as a conversational Q&A inquiry instead of an explicit build command, skipping TDD/Test Spec generation and the Specification approval gate.
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Added natural build-start phrases (`"start working"`, `"work on this"`, `"work on it"`, `"start this"`, `"start project"`, `"begin working"`, `"get started"`, `"proceed with this"`, `"shuru karo"`, `"kaam shuru"`) to both `action_keywords` (preventing `"can you ..."` Q&A hijack) and `build_keywords` in `is_explicit_build_command()`, while preserving pure Q&A queries (`"Can you explain point 5 of the SRS?"`).
+  - `tests/unit/test_framework_clarification.py`: Added `test_natural_start_working_build_commands_route_to_workflow`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py -v`: **8 passed in 5.60s**.
+
+---
+
+### [2026-12-08] Step 123: Enterprise Chat Card Formatting, Markdown Tables, Calm Approved Gates & Clean QA Summary Layout (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/FormattedMessageText.tsx`:
+    - Upgraded Markdown renderer to natively render styled HTML tables (`| col |`), `####` sub-headings, clickable `[label](url)` links, italic captions (`*...*`), `>` callout bars, `---` dividers, numbered step badges, fenced code blocks, and semantic status pills (`PASSED`/`FAILED`/`VERIFIED`).
+  - `frontend/components/chat/ChatPanel.tsx`:
+    - Stripped redundant raw Markdown test tables from QA cards whenever the interactive `Live HTTP Contract Test Report` table (`m.qaReport.testResults`) is displayed below (keeping the interactive table always open and moving raw logs into a clean `Raw Test Runner Logs` toggle).
+  - `frontend/components/chat/ApprovalCard.tsx`:
+    - Transitioned approved gates from loud warning-amber to a calm, compact emerald completed banner (`Gate Approved • <Phase>`), styled pending gates with crisp phase badges, and added `MOCK_DEVELOPMENT` gate mapping (`Agent 2: Mock Vendor API Developer`).
+  - `src/application/routing/intent_classifier.py` & `src/application/orchestration/orchestrator_service.py`:
+    - Polished `FRAMEWORK_CLARIFICATION_PROMPT` (clean typography, removed raw emoji/broken asterisk wrappers) and fixed Agent 3's `was_repaired` label to `(Attempt {attempts_taken}/5)`.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_framework_clarification.py tests/unit/test_graph_builder.py -v`: **23 passed in 5.64s**.
+
+---
+
 ### [2026-12-08] Step 122: Exclude Human Approval Cards from Right-Panel Test Results & Security Report Tabs (Completed)
 - **Problem**:
   - `TestResultsTable.tsx` and `SecurityReportTable.tsx` selected the latest message matching `sender === "agent4"` / `sender === "agent5"`. Because the Human Approval Card emitted right after the QA/Security report shares the same `agent4`/`agent5` sender, both right-panel tabs displayed `"Human approval required to proceed..."` instead of the actual test results and SAST audit matrix.

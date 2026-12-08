@@ -105,12 +105,12 @@ STOP_PROJECT_PATTERNS = [
 ]
 
 FRAMEWORK_CLARIFICATION_PROMPT = (
-    "### 🛠️ Tech Stack Selection Required\n\n"
-    "Please choose your desired programming language / framework for this project:\n\n"
-    "1. **.NET (C#)** — ASP.NET Core Web API (Clean / N-Tier Architecture)\n"
-    "2. **Python** — FastAPI (Async REST API with SQLAlchemy & Pydantic)\n"
-    "3. **TypeScript / Node.js** — Next.js / Express API\n\n"
-    "*(Reply with your choice, e.g. **\"Python\"**, **\".NET\"**, or **\"2\"** to proceed)*"
+    "### Tech Stack Selection Required\n\n"
+    "Select your preferred runtime and framework before architecture synthesis begins:\n\n"
+    "1. **.NET 8 (C#)** — ASP.NET Core Web API (Clean / N-Tier Architecture, EF Core & xUnit)\n"
+    "2. **Python** — FastAPI (Async REST API, SQLAlchemy 2.x & Pydantic v2)\n"
+    "3. **TypeScript / Node.js** — Next.js / Express REST API\n\n"
+    "*Reply with your selection (e.g. \"Python\", \".NET\", or \"2\") to continue.*"
 )
 
 
@@ -315,6 +315,11 @@ def is_qa_explanation_query(user_text: str) -> bool:
         "can you correct", "can you fix", "please fix", "please correct", "make it work",
         "retest", "re-test", "run qa", "run test", "run tests", "test again", "qa again",
         "retest again", "retest with qa", "test with qa",
+        "start working", "work on this", "work on it", "start this", "start project",
+        "begin working", "get started", "proceed with this", "shuru karo", "kaam shuru",
+        "can you build", "could you build", "would you build", "build this", "build it",
+        "build the app", "build the api", "build for me", "implement this", "create this",
+        "develop this",
     )
     if any(k in t for k in action_keywords):
         return False
@@ -372,9 +377,6 @@ def is_explicit_build_command(user_text: str) -> bool:
     if any(k in t for k in spec_or_build_directives):
         return True
 
-    if t.endswith("?"):
-        return False
-
     build_keywords = (
         "build",
         "implement",
@@ -393,6 +395,16 @@ def is_explicit_build_command(user_text: str) -> bool:
         "start build",
         "proceed with build",
         "code this",
+        "start working",
+        "work on this",
+        "work on it",
+        "start this",
+        "start project",
+        "begin working",
+        "get started",
+        "proceed with this",
+        "shuru karo",
+        "kaam shuru",
         "run pipeline",
         "start workflow",
         "correct that",

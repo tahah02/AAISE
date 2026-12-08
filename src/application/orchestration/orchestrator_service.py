@@ -957,7 +957,7 @@ class OrchestratorService:
             if s["build_success"]:
                 if was_repaired:
                     agent3_msg = (
-                        f"**Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/3)\n\n"
+                        f"**Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/5)\n\n"
                         f"Initial compilation encountered errors. Agent 3 analyzed the diagnostics and autonomously corrected the source code.\n\n"
                         f"- **Status**: `PASSED (0 Errors)`\n"
                         f"- **Artifacts**: {len(res.artifacts_created or [])} files compiled & verified\n"

@@ -225,11 +225,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     {m.text && (() => {
                       const markerIdx = m.text.indexOf("## Attached Specifications:");
                       const hasAttachedDoc = markerIdx !== -1;
-                      const promptPart = hasAttachedDoc ? m.text.slice(0, markerIdx).trim() : m.text;
+                      let promptPart = hasAttachedDoc ? m.text.slice(0, markerIdx).trim() : m.text;
                       const docPart = hasAttachedDoc ? m.text.slice(markerIdx).trim() : "";
                       const docNameMatch = docPart ? docPart.match(/### Document:\s*([^\n\r]+)/) : null;
                       const docName = docNameMatch ? docNameMatch[1].trim() : (m.attachedFiles?.[0]?.name || "Attached Requirements Specification");
                       const isExpanded = Boolean(expandedDocMessages[m.id]);
+
+                      // When interactive QA testResults table is shown below, strip duplicate raw markdown tables from top summary
+                      const hasInteractiveQaTable = Boolean(m.qaReport?.testResults && m.qaReport.testResults.length > 0);
+                      if (hasInteractiveQaTable && promptPart) {
+                        const cutIdx = promptPart.search(/\n####\s+(Isolated Unit Tests|Integration Tests)|\nTest Runner Execution:/i);
+                        if (cutIdx > 0) {
+                          promptPart = promptPart.slice(0, cutIdx).trim();
+                        }
+                      }
 
                       return (
                         <div className="space-y-3">
@@ -297,23 +306,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             </div>
                           )}
 
-                          {!hasAttachedDoc && !m.attachedFiles?.length && m.text.length > 1200 && (
+                          {!hasAttachedDoc && !m.attachedFiles?.length && (hasInteractiveQaTable ? m.text.length > promptPart.length + 100 : m.text.length > 2200) && (
                             <div className="space-y-2">
-                              <div className="flex items-center justify-between text-[11px] text-cyan-300 font-medium bg-cyan-950/60 px-3 py-1.5 rounded-lg border border-cyan-500/30">
+                              <div className="flex items-center justify-between text-[11px] text-slate-300 font-medium bg-slate-900/70 px-3 py-1.5 rounded-lg border border-slate-800">
                                 <span className="flex items-center gap-1.5">
-                                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
-                                  <span>Full Message Text ({m.text.length.toLocaleString()} characters)</span>
+                                  <Terminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                                  <span>{hasInteractiveQaTable ? "Raw Test Runner Logs" : `Full Report Text (${m.text.length.toLocaleString()} characters)`}</span>
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => toggleDocExpanded(m.id)}
-                                  className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                                  className="text-[10.5px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
                                 >
-                                  {isExpanded ? "Collapse" : "Expand"}
+                                  {isExpanded ? "Hide" : "View Logs"}
                                 </button>
                               </div>
                               {isExpanded && (
-                                <div className="max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700 bg-black/40 p-3 rounded-lg border border-slate-800 text-slate-200 text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-words select-text">
+                                <div className="max-h-96 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-slate-700 bg-black/50 p-3 rounded-lg border border-slate-800 text-slate-300 text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap break-words select-text">
                                   {m.text}
                                 </div>
                               )}

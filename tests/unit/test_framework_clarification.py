@@ -91,3 +91,30 @@ def test_qa_retest_not_treated_as_doc_inquiry():
     assert not is_qa_explanation_query("Can you retest again with QA?")
     assert not is_qa_explanation_query("run qa")
     assert not is_qa_explanation_query("please retest")
+
+
+def test_natural_start_working_build_commands_route_to_workflow():
+    from src.application.routing.intent_classifier import is_explicit_build_command
+
+    for phrase in (
+        "This is the requirement document can you start working on this",
+        "This is the requirement document can you start working on this?",
+        "can you start working on this",
+        "okay now can you build this for me?",
+        "could you implement this?",
+        "please work on this SRS",
+        "let's get started with this project",
+        "shuru karo",
+    ):
+        assert not is_qa_explanation_query(phrase), f"Should not be Q&A: {phrase}"
+        assert is_explicit_build_command(phrase), f"Should be build command: {phrase}"
+
+    # Pure explanation queries remain Q&A
+    for q in (
+        "Can you explain point 5 of the SRS?",
+        "Can you explain how the build works?",
+        "What does this requirement mean?",
+    ):
+        assert is_qa_explanation_query(q), f"Should be Q&A: {q}"
+        assert not is_explicit_build_command(q), f"Should not be build command: {q}"
+
