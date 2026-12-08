@@ -367,15 +367,15 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 
 @router.get("/{project_id}/file")
 def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Depends(get_db)):
+    from src.application.guardrails.high_risk_guard import HighRiskGuard
 
     workspace_dir = Path("./workspace") / str(project_id)
-
     clean_path = path.lstrip("/\\")
 
-    full_path = (workspace_dir / clean_path).resolve()
-
-    if not str(full_path).startswith(str(workspace_dir.resolve())):
-        raise HTTPException(status_code=403, detail="Access denied: outside workspace bounds.")
+    try:
+        full_path = HighRiskGuard.validate_sensitive_file_access(workspace_dir, clean_path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
     if not full_path.exists() or not full_path.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {clean_path}")

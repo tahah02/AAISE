@@ -1,0 +1,153 @@
+import re
+from pathlib import Path
+from typing import Any
+from pydantic import BaseModel, Field, ValidationError
+
+from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+
+
+class OutputSafetyError(RuntimeError):
+    def __init__(self, message: str, file_path: str | None = None, matched_rule: str | None = None) -> None:
+        super().__init__(message)
+        self.file_path = file_path
+        self.matched_rule = matched_rule
+
+
+class CodeSynthesisSchema(BaseModel):
+    files: dict[str, str] = Field(default_factory=dict)
+
+
+class SecurityFindingSchema(BaseModel):
+    severity: str = "LOW"
+    vulnerability_type: str = "GENERIC_VULNERABILITY"
+    target_repo: str = "CHANNEL_APP"
+    file_path: str = "unknown"
+    line_number: int | None = None
+    description: str = "Vulnerability detected"
+    scanned_snippet: str | None = None
+    remediation_advice: str = "Review code security"
+
+
+class SecurityAuditSchema(BaseModel):
+    evaluated_checks: list[dict[str, Any]] = Field(default_factory=list)
+    scanned_files: list[str] = Field(default_factory=list)
+    findings: list[SecurityFindingSchema] = Field(default_factory=list)
+    overall_summary: str = "Security review finished."
+
+
+_DESTRUCTIVE_CODE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("DESTRUCTIVE_RM_ROOT", re.compile(r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(/|\*|~)", re.IGNORECASE)),
+    ("DESTRUCTIVE_FORMAT_DISK", re.compile(r"\b(format-volume|mkfs\.[a-z0-9]+|dd\s+if=/dev/zero\s+of=/dev/)", re.IGNORECASE)),
+    ("DESTRUCTIVE_WINDOWS_DELETE", re.compile(r"remove-item\b.{0,40}(-recurse|-force).{0,40}([cC]:\\|/)", re.IGNORECASE)),
+    ("REVERSE_SHELL_SOCKET", re.compile(r"(/dev/tcp/\d+\.\d+\.\d+\.\d+/|\bnc\s+-e\s+/bin/(ba)?sh|bash\s+-i\s+>&\s*/dev/tcp/)", re.IGNORECASE)),
+    ("REMOTE_PIPE_EXEC", re.compile(r"\b(curl|wget)\b.{0,120}\|\s*(ba)?sh\b", re.IGNORECASE)),
+    ("ENCODED_POWERSHELL", re.compile(r"\bpowershell(\.exe)?\s+.*-(e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", re.IGNORECASE)),
+)
+
+
+class OutputGuardrailService:
+    @staticmethod
+    def sanitize_chat_output(text: str) -> str:
+        if not text:
+            return text
+        return PreLLMGuardrailService.get_instance().sanitize_secrets(text)
+
+    @staticmethod
+    def validate_generated_files(files_dict: Any) -> dict[str, str]:
+        if not isinstance(files_dict, dict):
+            return {}
+        clean_raw = {
+            str(k): str(v)
+            for k, v in files_dict.items()
+            if isinstance(k, str) and k.strip() and isinstance(v, str)
+        }
+        try:
+            validated = CodeSynthesisSchema(files=clean_raw).files
+        except ValidationError as exc:
+            raise OutputSafetyError(f"Output schema validation failed for generated files: {exc}") from exc
+
+        for rel_path, content in validated.items():
+            for rule_name, rx in _DESTRUCTIVE_CODE_RULES:
+                if rx.search(content):
+                    raise OutputSafetyError(
+                        f"Output safety guard blocked destructive/malicious code pattern ({rule_name}) in '{rel_path}'.",
+                        file_path=rel_path,
+                        matched_rule=rule_name,
+                    )
+        return validated
+
+    @staticmethod
+    def validate_and_ground_security_audit(
+        raw_data: dict[str, Any],
+        actual_repo_files: dict[str, str],
+    ) -> dict[str, Any]:
+        if not isinstance(raw_data, dict):
+            raw_data = {}
+
+        try:
+            parsed = SecurityAuditSchema.model_validate(raw_data)
+        except ValidationError:
+            parsed = SecurityAuditSchema(
+                evaluated_checks=raw_data.get("evaluated_checks", []) if isinstance(raw_data.get("evaluated_checks"), list) else [],
+                scanned_files=raw_data.get("scanned_files", []) if isinstance(raw_data.get("scanned_files"), list) else [],
+                findings=[],
+                overall_summary=str(raw_data.get("overall_summary") or "Security review finished."),
+            )
+
+        norm_repo_paths = {p.replace("\\", "/").lstrip("./").lower(): p for p in actual_repo_files}
+        basename_map: dict[str, str] = {}
+        for orig in actual_repo_files:
+            bn = Path(orig).name.lower()
+            basename_map.setdefault(bn, orig)
+
+        def _is_grounded(fp: str) -> tuple[bool, str]:
+            if not actual_repo_files:
+                return True, fp
+            norm = (fp or "").replace("\\", "/").lstrip("./").lower()
+            if norm in norm_repo_paths:
+                return True, norm_repo_paths[norm]
+            bn = Path(norm).name
+            if bn in basename_map:
+                return True, basename_map[bn]
+            return False, fp
+
+        grounded_findings: list[dict[str, Any]] = []
+        hallucinated_paths: list[str] = []
+        valid_severities = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
+
+        for f in parsed.findings:
+            ok, resolved_fp = _is_grounded(f.file_path)
+            if not ok:
+                hallucinated_paths.append(f.file_path)
+                continue
+            item = f.model_dump()
+            item["file_path"] = resolved_fp
+            sev = str(item.get("severity", "LOW")).upper()
+            item["severity"] = sev if sev in valid_severities else "LOW"
+            grounded_findings.append(item)
+
+        grounded_checks: list[dict[str, Any]] = []
+        for chk in parsed.evaluated_checks:
+            if not isinstance(chk, dict):
+                continue
+            fp = str(chk.get("file_path", ""))
+            ok, resolved_fp = _is_grounded(fp)
+            if ok:
+                chk_copy = dict(chk)
+                chk_copy["file_path"] = resolved_fp
+                grounded_checks.append(chk_copy)
+
+        grounded_scanned = [
+            resolved_fp
+            for fp in parsed.scanned_files
+            for ok, resolved_fp in [_is_grounded(str(fp))]
+            if ok
+        ] or list(actual_repo_files.keys())
+
+        return {
+            "evaluated_checks": grounded_checks,
+            "scanned_files": grounded_scanned,
+            "findings": grounded_findings,
+            "hallucinated_paths_filtered": hallucinated_paths,
+            "overall_summary": OutputGuardrailService.sanitize_chat_output(parsed.overall_summary),
+        }

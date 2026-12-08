@@ -158,7 +158,12 @@ class SecurityReviewerAgent(BaseAgent):
 
         response = await self.execute_llm(context, messages, temperature=0.0, max_tokens=4000)
 
-        content_data = self._parse_sast_response(response.content)
+        from src.application.guardrails.output_guardrail import OutputGuardrailService
+
+        raw_content_data = self._parse_sast_response(response.content)
+        content_data = OutputGuardrailService.validate_and_ground_security_audit(
+            raw_content_data, files_data
+        )
         findings_list = content_data.get("findings", [])
         evaluated_checks = content_data.get("evaluated_checks", [])
         scanned_files = content_data.get("scanned_files", list(files_data.keys()))

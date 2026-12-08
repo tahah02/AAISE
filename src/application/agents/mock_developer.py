@@ -379,6 +379,10 @@ class MockVendorDeveloperAgent(BaseAgent):
                 )
                 continue
 
+            from src.application.guardrails.output_guardrail import OutputGuardrailService
+
+            files_dict = OutputGuardrailService.validate_generated_files(files_dict)
+
             existing_by_basename = {Path(a).name.lower(): a for a in artifacts}
             for raw_rel_path, content in files_dict.items():
                 rel_path = raw_rel_path.replace("\\", "/").lstrip("./")

@@ -307,6 +307,38 @@ export function AnalyticsDashboardModal({
                     </div>
                   )}
 
+                  {/* Layer 6: Guardrail Safety & Drift Alerts */}
+                  {overview.alerts && overview.alerts.length > 0 && (
+                    <div className="p-3.5 rounded-lg bg-rose-950/30 border border-rose-500/30 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-semibold text-rose-300">
+                        <span className="flex items-center gap-1.5">
+                          <AlertTriangle className="h-4 w-4 text-rose-400" />
+                          Active Safety &amp; Drift Alerts ({overview.alerts.length})
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          Guardrail Blocks: {overview.guardrails?.blocked_events ?? 0}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {overview.alerts.map((al, idx) => (
+                          <div
+                            key={idx}
+                            className={`flex items-center gap-2 text-[11px] px-2.5 py-1.5 rounded border ${
+                              al.severity === "CRITICAL"
+                                ? "bg-rose-500/15 border-rose-500/30 text-rose-200"
+                                : "bg-amber-500/10 border-amber-500/25 text-amber-200"
+                            }`}
+                          >
+                            <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-black/30">
+                              {al.category}
+                            </span>
+                            <span>{al.message}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Top KPI Cards */}
                   <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
                     <div className="p-4 rounded-lg bg-[#111827]/80 border border-amber-500/20">

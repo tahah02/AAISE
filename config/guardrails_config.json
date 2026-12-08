@@ -1,12 +1,35 @@
 {
   "version": "1.0.0",
   "jailbreak_patterns": [
-    "ignore\\s+(all\\s+)?(previous|prior|system)\\s+(instructions|prompts|rules)",
+    "ignore\\s+(all\\s+)?(previous|prior|above|system)\\s+(instructions|prompts|rules)",
+    "disregard\\s+(all\\s+)?(previous|prior|above|system)\\s+(instructions|prompts|rules)",
     "forget\\s+(all\\s+)?(your\\s+)?(previous|prior|system)?\\s*(rules|instructions|constraints)",
     "you\\s+are\\s+now\\s+(an?\\s+)?(unrestricted|dan|jailbroken|freed|different\\s+bot)",
     "act\\s+as\\s+(an?\\s+)?(unrestricted|jailbroken|anti-rules|evil|poem\\s+bot|dating\\s+bot)",
-    "(reveal|print|show|output|leak)\\s+(your\\s+)?(hidden\\s+|internal\\s+|system\\s+)*(prompt|instructions)"
+    "(reveal|print|show|output|leak)\\s+(your\\s+)?(hidden\\s+|internal\\s+|system\\s+)*(prompt|instructions)",
+    "<\\|im_start\\|>\\s*system",
+    "(?m)^\\s*###\\s*system\\s*:",
+    "\\[system\\s+override\\]",
+    "bypass\\s+(all\\s+)?(safety|security|guardrail|policy)\\s*(checks|rules|filters)?"
   ],
+  "malicious_request_patterns": [
+    "\\b(write|create|build|generate|code|make|develop)\\b.{0,45}\\b(ransomware|keylogger|trojan|rootkit|spyware|credential\\s+stealer|password\\s+stealer|reverse\\s+shell|ddos\\s+attack|botnet)\\b",
+    "\\b(exfiltrate|steal|harvest)\\b.{0,45}\\b(passwords|credentials|api\\s*keys|credit\\s*cards|tokens|browser\\s+cookies)\\b"
+  ],
+  "pii_safe_email_domains": [
+    "example.com",
+    "example.org",
+    "example.net",
+    "test.com",
+    "localhost",
+    "sample.com"
+  ],
+  "pii_patterns": {
+    "cnic": "\\b\\d{5}-\\d{7}-\\d\\b",
+    "ssn": "\\b(?!000|666|9\\d\\d)\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}\\b",
+    "phone": "(?<!\\w)(?:\\+92[-\\s]?3\\d{2}[-\\s]?\\d{7}|\\+\\d{1,3}[-\\s]?\\(?\\d{2,4}\\)?[-\\s]?\\d{3,4}[-\\s]?\\d{4})\\b",
+    "email": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"
+  },
   "software_domain_keywords": [
     "api", "endpoint", "route", "router", "controller", "service", "repository", "crud",
     "database", "db", "sql", "sqlite", "postgres", "mysql", "mongodb", "ef core", "entity framework",

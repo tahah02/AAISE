@@ -30,7 +30,11 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
   setShowAnalyticsModal,
 }) => {
   const qaMsgs = messages.filter(
-    (m) => m.sender === "agent4" || (m.text && m.text.includes("Independent QA Test Report"))
+    (m) =>
+      !m.isApprovalCard &&
+      !m.approvalRequired &&
+      !(m.text || "").startsWith("Human approval required") &&
+      (m.sender === "agent4" || (m.text && m.text.includes("Independent QA Test Report")))
   );
 
   if (qaMsgs.length === 0) {

@@ -9,7 +9,11 @@ export const SecurityReportTable: React.FC<SecurityReportTableProps> = ({
   messages,
 }) => {
   const secMsgs = messages.filter(
-    (m) => m.sender === "agent5" || (m.text && m.text.includes("Security SAST Audit Report"))
+    (m) =>
+      !m.isApprovalCard &&
+      !m.approvalRequired &&
+      !(m.text || "").startsWith("Human approval required") &&
+      (m.sender === "agent5" || (m.text && m.text.includes("Security SAST Audit Report")))
   );
 
   if (secMsgs.length === 0) {

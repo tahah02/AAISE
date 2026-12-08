@@ -223,6 +223,10 @@ class MainCodingAgent(BaseAgent):
                 logger.warning(f"Attempt {attempt}: No files parsed from LLM response.")
                 continue
 
+            from src.application.guardrails.output_guardrail import OutputGuardrailService
+
+            files_dict = OutputGuardrailService.validate_generated_files(files_dict)
+
             # On full-project synthesis (attempt 1 with Program.cs + .csproj), remove stale orphan .cs files from prior revisions
             if attempt == 1 and not is_frontend:
                 norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
@@ -255,6 +259,12 @@ class MainCodingAgent(BaseAgent):
                     rel_path = existing_by_basename[rel_path.lower()]
                 if rel_path.endswith(".cs") and "CancellationToken" in content and "using System.Threading;" not in content:
                     content = "using System.Threading;\n" + content
+                if (
+                    rel_path.endswith(".cs")
+                    and any(sym in content for sym in ("JsonUnmappedMemberHandling", "JsonNumberHandling", "JsonPropertyName"))
+                    and "using System.Text.Json.Serialization;" not in content
+                ):
+                    content = "using System.Text.Json.Serialization;\n" + content
                 execute_file_write(target_repo_path, rel_path, content)
                 if rel_path not in written_files:
                     written_files.append(rel_path)

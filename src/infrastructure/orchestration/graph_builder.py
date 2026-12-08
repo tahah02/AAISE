@@ -128,6 +128,9 @@ def route_after_code_approval(state: WorkflowState) -> str:
             return "main_coder" if _is_agent_enabled(state, 3) else END
         return END
 
+    if not state.get("build_success", True):
+        return END
+
     if _is_agent_enabled(state, 4):
         return "qa_engineer"
     return "check_security"

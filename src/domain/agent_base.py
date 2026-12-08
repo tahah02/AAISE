@@ -56,6 +56,11 @@ class BaseAgent(ABC, IAgent):
             project_id=context.project_id,
             agent=self.agent_type,
         )
+        from src.application.guardrails.limits import ExecutionLimitsGuard
+        from src.application.guardrails.tool_gate import ToolGatePolicy
+
+        ExecutionLimitsGuard.check_token_budget(self.db, context.project_id)
+        allowed_tools = ToolGatePolicy.filter_allowed_tools(self.agent_type, tools or [])
         adapter = resolved_config.adapter
         request = LLMRequest(
             provider=resolved_config.provider,
@@ -65,7 +70,7 @@ class BaseAgent(ABC, IAgent):
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
-            tools=tools or [],
+            tools=allowed_tools,
         )
         response = await adapter.complete(request)
         if self.tracker and context.agent_execution_id:

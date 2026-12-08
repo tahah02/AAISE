@@ -19,7 +19,10 @@ from src.infrastructure.db.models import (
     TestResultORM,
     SecurityScanORM,
     SecurityFindingORM,
+    ConversationORM,
+    MessageORM,
 )
+from src.application.guardrails.limits import ExecutionLimitsGuard
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -152,6 +155,43 @@ def get_analytics_overview(
             "invocations": int(inv_q or 0),
         })
 
+    # Layer 6 Monitoring: Guardrail event traces & proactive drift alerts
+    guardrail_q = db.query(MessageORM).filter(MessageORM.metadata_json.like('%"guardrail_blocked": true%'))
+    if project_id:
+        guardrail_q = guardrail_q.join(ConversationORM, MessageORM.conversation_id == ConversationORM.id).filter(
+            ConversationORM.project_id == project_id
+        )
+    guardrail_blocks = int(guardrail_q.count())
+
+    alerts: list[dict[str, str]] = []
+    if guardrail_blocks > 0:
+        alerts.append({
+            "severity": "WARNING" if guardrail_blocks < 3 else "CRITICAL",
+            "category": "GUARDRAIL_BLOCKED",
+            "message": f"{guardrail_blocks} hostile or policy-violating request(s) blocked by safety guardrails.",
+        })
+    if project_id:
+        snap = ExecutionLimitsGuard.get_project_budget_snapshot(db, project_id)
+        if snap.token_ratio >= 0.8 or snap.cost_ratio >= 0.8:
+            pct = int(max(snap.token_ratio, snap.cost_ratio) * 100)
+            alerts.append({
+                "severity": "CRITICAL" if pct >= 100 else "WARNING",
+                "category": "BUDGET_DRIFT",
+                "message": f"Project resource budget at {pct}% ({snap.used_tokens:,}/{snap.max_tokens:,} tokens, ${snap.used_cost_usd:.4f}/${snap.max_cost_usd:.2f}).",
+            })
+    if qa_total_runs >= 2 and qa_pass_rate < 70.0:
+        alerts.append({
+            "severity": "WARNING",
+            "category": "QA_FAILURE_DRIFT",
+            "message": f"QA pass rate drifted to {qa_pass_rate}% across {qa_total_runs} runs ({qa_failed_tests} failed tests).",
+        })
+    if sec_critical > 0 or sec_high > 0:
+        alerts.append({
+            "severity": "CRITICAL",
+            "category": "SECURITY_FINDINGS",
+            "message": f"{sec_critical} CRITICAL and {sec_high} HIGH security vulnerability finding(s) detected.",
+        })
+
     return {
         "total_projects": total_projects,
         "total_runs": total_runs,
@@ -189,6 +229,10 @@ def get_analytics_overview(
             "approved": app_approved,
             "rejected": app_rejected,
         },
+        "guardrails": {
+            "blocked_events": guardrail_blocks,
+        },
+        "alerts": alerts,
     }
 
 

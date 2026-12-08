@@ -969,7 +969,7 @@ class OrchestratorService:
                     ]
                 else:
                     agent3_msg = (
-                        f"**Build Verified Successfully** (Attempt 1/3)\n\n"
+                        f"**Build Verified Successfully** (Attempt 1/5)\n\n"
                         f"{subsystem_label} synthesized and cleanly compiled with zero compiler errors.\n\n"
                         f"- **Status**: `PASSED (0 Errors)`\n"
                         f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
@@ -992,7 +992,7 @@ class OrchestratorService:
                     else ("\n".join(non_empty_tail) if non_empty_tail else "Compiler / syntax errors detected during build verification.")
                 )
                 agent3_msg = (
-                    f"**Build Verification Failed** (Attempt {attempts_taken}/3)\n\n"
+                    f"**Build Verification Failed** (Attempt {attempts_taken}/5)\n\n"
                     f"{subsystem_label} synthesized, but compilation failed. Root cause diagnostics:\n\n"
                     f"```text\n{err_summary}\n```\n\n"
                     f"Agent 3 attempted self-healing, but compiler errors persisted. Human review required."
@@ -1022,6 +1022,9 @@ class OrchestratorService:
                     "telemetry": telemetry,
                 },
             )
+
+            if not s["build_success"]:
+                s["code_approved"] = False
 
             if not s.get("code_approved"):
                 existing_app = (
@@ -1500,6 +1503,27 @@ class OrchestratorService:
                 release_msg = f"Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
             else:
                 run.status = "COMPLETED"
+                qa_skipped = str(s.get("qa_status", "")).upper().startswith("SKIPPED")
+                sec_skipped = str(s.get("security_status", "")).upper().startswith("SKIPPED")
+                bypassed_gates = []
+                if qa_skipped:
+                    bypassed_gates.append("Automated Contract QA (Agent 4 — SKIPPED)")
+                if sec_skipped:
+                    bypassed_gates.append("Automated Security SAST Audit (Agent 5 — SKIPPED)")
+
+                if bypassed_gates:
+                    quality_line = (
+                        f"Specifications & Implementation Verified [PASSED] | "
+                        f"**Bypassed**: {', '.join(bypassed_gates)}"
+                    )
+                    bypass_warning = (
+                        f"\n\n> **High-Risk Release Warning**: The following automated verification gate(s) were disabled/bypassed for this project: "
+                        f"{', '.join(bypassed_gates)}. Perform manual verification before production deployment."
+                    )
+                else:
+                    quality_line = "Specifications, Implementation, Contract QA & Security Audit Verified [PASSED]"
+                    bypass_warning = ""
+
                 if has_mock:
                     push_instructions = (
                         "Use the independent **Channel Application** and **Mock Vendor API** inputs below to push either repository individually (in any order), or reply in chat:\n\n"
@@ -1516,7 +1540,7 @@ class OrchestratorService:
                     f"- **Release Tag**: `{manifest.release_tag}`\n"
                     f"- **Target Framework**: `{project.target_framework or 'Generic'}`\n"
                     f"- **Integration Branch**: `develop`\n"
-                    f"- **Quality Gates**: Specifications, Implementation, Contract QA & Security Audit Verified [PASSED]\n\n"
+                    f"- **Quality Gates**: {quality_line}{bypass_warning}\n\n"
                     f"---\n\n"
                     f"### Would you like to push this release to GitHub / GitLab?\n\n"
                     f"{push_instructions}"
@@ -1640,7 +1664,40 @@ class OrchestratorService:
 
         graph = builder.build_graph()
 
-        final_state = await graph.ainvoke(initial_state)
+        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
+        import asyncio
+
+        recursion_limit = ExecutionLimitsGuard.get_graph_recursion_limit()
+        timeout_sec = ExecutionLimitsGuard.get_workflow_timeout_seconds()
+        try:
+            final_state = await asyncio.wait_for(
+                graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
+                timeout=timeout_sec,
+            )
+        except TokenBudgetExceededError as exc:
+            run.status = "FAILED"
+            save_chat_message(
+                self.db,
+                project_id,
+                "assistant",
+                f"**Execution Limit Reached (Budget Guard)**: {exc}",
+                metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+            )
+            self.db.commit()
+            initial_state["is_cancelled"] = True
+            return initial_state
+        except asyncio.TimeoutError:
+            run.status = "FAILED"
+            save_chat_message(
+                self.db,
+                project_id,
+                "assistant",
+                f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
+                metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
+            )
+            self.db.commit()
+            initial_state["is_cancelled"] = True
+            return initial_state
 
         self.db.commit()
 

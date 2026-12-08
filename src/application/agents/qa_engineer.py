@@ -321,6 +321,7 @@ class QAEngineerAgent(BaseAgent):
 
             # Execute real HTTP contract calls
             consumed_post_identities: set[tuple[str, str]] = set()
+            created_ids_by_base: dict[str, str] = {}
             non_identity_fields = {"nickname", "description", "notes", "label", "remarks", "comment"}
 
             def _payload_identity(ep_path: str, body: object) -> tuple[str, str] | None:
@@ -373,6 +374,11 @@ class QAEngineerAgent(BaseAgent):
                         or "/vendor/" in ep.lower()
                     )
                     target_base_url = mock_base_url if is_mock_target else base_url
+                    # Chain real created ID from earlier 201 POST into subsequent GET /<resource>/<placeholder-id> (expecting 200)
+                    if method == "GET" and exp_status == 200 and "?" not in ep and created_ids_by_base:
+                        ep_parts = ep.rstrip("/").rsplit("/", 1)
+                        if len(ep_parts) == 2 and ep_parts[0].lower() in created_ids_by_base:
+                            ep = f"{ep_parts[0]}/{created_ids_by_base[ep_parts[0].lower()]}"
                     full_url = f"{target_base_url}{ep}"
                     is_conflict_test = (exp_status == 409) or any(k in (t_name + t_key).lower() for k in ("conflict", "duplicate"))
                     is_large_payload_test = (exp_status == 413) or "413" in t_name or ("payload" in t_name.lower() and exp_status == 413)
@@ -484,6 +490,16 @@ class QAEngineerAgent(BaseAgent):
                             )
                         if method == "POST" and payload_ident and actual_status in (200, 201):
                             consumed_post_identities.add(payload_ident)
+                        if method == "POST" and actual_status in (200, 201) and resp.text:
+                            try:
+                                resp_json = resp.json()
+                                if isinstance(resp_json, dict):
+                                    created_id = resp_json.get("id") or resp_json.get("Id")
+                                    if created_id is not None and str(created_id).strip():
+                                        base_ep = ep.split("?", 1)[0].rstrip("/").lower()
+                                        created_ids_by_base[base_ep] = str(created_id).strip()
+                            except Exception:
+                                pass
                     except Exception as exc:
                         latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                         actual_status = 0
@@ -693,9 +709,23 @@ class QAEngineerAgent(BaseAgent):
                 xunit_supplement: list[dict] = []
                 unit_log = ""
                 if has_physical_project and is_csharp and (channel_dir / "Program.cs").exists():
-                    _, unit_log, trx_results = self._execute_cli_tests(
+                    unit_success, unit_log, trx_results = self._execute_cli_tests(
                         target_root, context.target_framework or "csharp"
                     )
+                    if not unit_success and not trx_results:
+                        err_tail = (unit_log or "Unit test project failed to compile or execute.").strip()[-300:]
+                        xunit_supplement.append({
+                            "test_key": "UT-BUILD",
+                            "test_name": "Unit Test Project Compilation & Execution",
+                            "category": "UNIT_TEST",
+                            "http_method": "UNIT",
+                            "endpoint": "/",
+                            "expected_status": 200,
+                            "actual_status": 500,
+                            "status": "FAILED",
+                            "duration": "0ms",
+                            "details": f"Unit test suite build/execution failed: {err_tail}",
+                        })
                     live_keys = {_canonical_id(str(r.get("test_key", ""))) for r in live_results}
                     for tr in trx_results:
                         ckey = _canonical_id(str(tr.get("test_key", "")))

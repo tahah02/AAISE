@@ -627,4 +627,20 @@ def test_code_approval_revision_for_mock_vendor_handoffs_to_agent2():
     assert route_after_code_approval(state_channel) == "main_coder"
 
 
+def test_failed_build_never_advances_to_qa_even_if_code_approved_true():
+    from langgraph.graph import END
+    from src.infrastructure.orchestration.graph_builder import route_after_code_approval
+
+    state_failed_build: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": "Beneficiary app",
+        "code_approved": True,
+        "build_success": False,
+        "enabled_agents": {"AGENT_1": True, "AGENT_2": True, "AGENT_3": True, "AGENT_4": True},
+    }
+    assert route_after_code_approval(state_failed_build) == END
+
+
+
 

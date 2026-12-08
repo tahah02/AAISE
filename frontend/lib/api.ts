@@ -447,6 +447,14 @@ export interface AnalyticsOverview {
     approved: number;
     rejected: number;
   };
+  guardrails?: {
+    blocked_events: number;
+  };
+  alerts?: Array<{
+    severity: string;
+    category: string;
+    message: string;
+  }>;
 }
 
 export interface AnalyticsInvocationItem {

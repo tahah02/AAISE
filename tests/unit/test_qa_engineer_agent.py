@@ -791,3 +791,105 @@ async def test_qa_merges_non_http_it06_from_trx_and_backfills_mt03_health(qa_set
     assert final_keys == ["UT-01", "IT-01", "MT-01", "MT-03", "IT-06"]
     assert "GET http://127.0.0.1:5177/health" in called_targets
     assert "unexecuted" not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_qa_fails_honestly_on_unit_test_compile_failure_and_chains_created_id(qa_setup, monkeypatch):
+    import httpx
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    session, project, task, execution, tmp = qa_setup
+    execute_file_write(tmp, "docs/XUNIT_TEST_SPEC.md", "### IT-01 — Create\n### IT-02 — Get by ID\n")
+    execute_file_write(tmp, "channel-app/Program.cs", "// app")
+    execute_file_write(tmp, "channel-app/channel-app.Tests/channel-app.Tests.csproj", "<Project />")
+
+    class TwoStepQAAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            data = {
+                "test_results": [
+                    {
+                        "test_key": "IT-01",
+                        "test_name": "Create beneficiary",
+                        "category": "INTEGRATION",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/beneficiaries",
+                        "payload": {"accountNumber": "PK33MEZN0000000012345678"},
+                        "expected_status": 201,
+                    },
+                    {
+                        "test_key": "IT-02",
+                        "test_name": "Get beneficiary by ID",
+                        "category": "INTEGRATION",
+                        "http_method": "GET",
+                        "endpoint": "/api/v1/beneficiaries/a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+                        "payload": None,
+                        "expected_status": 200,
+                    },
+                ],
+                "overall_summary": "Planned.",
+            }
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-qa",
+                finish_reason="stop",
+                content=json.dumps(data),
+                usage=TokenUsage(prompt_tokens=50, completion_tokens=50, total_tokens=100),
+                latency_ms=20,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-qa"]
+
+    class StubPM:
+        def start_project(self, project_id, target_framework, subsystem="channel-app", extra_env=None):
+            return {"status": "RUNNING", "info": {"port": 5088, "pid": 66666}}
+
+        def stop_project(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+    class FakeResp:
+        def __init__(self, code: int, text: str = "{}"):
+            self.status_code = code
+            self.text = text
+
+        def json(self):
+            return json.loads(self.text)
+
+    seen_get_urls: list[str] = []
+
+    async def fake_get(self, url, *a, **kw):
+        return FakeResp(200, '{"status":"healthy"}')
+
+    async def fake_req(self, method, url, *a, **kw):
+        if method == "POST":
+            return FakeResp(201, '{"id":"real-uuid-9999","accountNumber":"PK33MEZN0000000012345678"}')
+        seen_get_urls.append(url)
+        return FakeResp(200 if "real-uuid-9999" in url else 404, '{"id":"real-uuid-9999"}')
+
+    monkeypatch.setattr(ProjectProcessManager, "get_instance", lambda *a, **kw: StubPM())
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_req)
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=TwoStepQAAdapter()), db=session)
+    # Simulate UnitTests.cs failing to compile (cli_success=False, trx_results=[])
+    monkeypatch.setattr(
+        agent,
+        "_execute_cli_tests",
+        lambda *a, **kw: (False, "UnitTests.cs(102,38): error CS0103: JsonUnmappedMemberHandling", []),
+    )
+
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(ctx, "Verify QA")
+
+    # 1. Created ID from IT-01 was chained into IT-02 GET URL (avoiding 404 on fake GUID)
+    assert any("real-uuid-9999" in u for u in seen_get_urls)
+    # 2. Because UnitTests.cs failed to compile, QA MUST report FAILED with UT-BUILD entry
+    assert res.success is False
+    assert res.metadata["overall_status"] == "FAILED"
+    assert any(r["test_key"] == "UT-BUILD" and r["status"] == "FAILED" for r in res.metadata["test_results"])

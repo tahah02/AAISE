@@ -325,6 +325,57 @@ def handle_git_push_intent(
         elif has_mock and not has_channel:
             targets_to_push.append((RepositoryType.MOCK_VENDOR_API, clean_url))
 
+    # Layer 5 High-Risk Guard: validate remote URL (SSRF protection) & scan for pre-push secret/.env leaks
+    from src.application.guardrails.high_risk_guard import HighRiskGuard
+
+    for repo_type, remote_url in targets_to_push:
+        url_ok, url_err = HighRiskGuard.validate_git_remote_url(remote_url)
+        if not url_ok:
+            reply = f"**High-Risk External Push Blocked**: {url_err}"
+            save_chat_message(db, project.id, "user", user_text)
+            save_chat_message(
+                db,
+                project.id,
+                "assistant",
+                reply,
+                metadata={"guardrail_blocked": True, "category": "UNSAFE_REMOTE_URL"},
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message="Unsafe remote Git URL blocked.",
+                is_greeting=True,
+                assistant_reply=reply,
+            )
+
+        target_repo_dir = (
+            channel_repo_path if repo_type == RepositoryType.CHANNEL_APP else mock_repo_path
+        )
+        leaks = HighRiskGuard.scan_repo_for_secret_leaks(target_repo_dir)
+        if leaks:
+            leak_bullets = "\n".join(f"- {item}" for item in leaks[:10])
+            reply = (
+                f"**Pre-Push Secret Leak Guard Blocked Push**\n\n"
+                f"Detected sensitive files or plaintext secrets in `{repo_type.value}`:\n"
+                f"{leak_bullets}\n\n"
+                f"Remove or externalize these secrets before pushing to remote."
+            )
+            save_chat_message(db, project.id, "user", user_text)
+            save_chat_message(
+                db,
+                project.id,
+                "assistant",
+                reply,
+                metadata={"guardrail_blocked": True, "category": "PRE_PUSH_SECRET_LEAK"},
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message="Pre-push secret leak detected.",
+                is_greeting=True,
+                assistant_reply=reply,
+            )
+
     # Execute pushes
     results: list[dict[str, Any]] = []
     overall_success = True
@@ -777,7 +828,7 @@ async def start_workflow_endpoint(
     )
     if not guardrail_result.passed:
         if project:
-            save_chat_message(db, project.id, "user", req.user_requirement)
+            save_chat_message(db, project.id, "user", guardrail_result.sanitized_text)
             save_chat_message(
                 db,
                 project.id,
@@ -1031,7 +1082,29 @@ async def start_workflow_multipart_endpoint(
     from src.api.routes.projects import ensure_project_agent_configs
     ensure_project_agent_configs(project.id, db)
 
-    # Persist uploaded requirements / specifications document to disk for long-term project context
+    # 0. Pre-LLM Guardrail Gatekeeper (Document Indirect-Injection/Secret Scan + Prompt PII/Injection Scan)
+    guardrail = PreLLMGuardrailService.get_instance()
+    if docs_block:
+        doc_guard = guardrail.evaluate_document(docs_block)
+        if not doc_guard.passed:
+            save_chat_message(db, project.id, "user", user_prompt or "Uploaded specification document")
+            save_chat_message(
+                db,
+                project.id,
+                "assistant",
+                doc_guard.refusal_message or "Document blocked by safety guardrails.",
+                metadata={"guardrail_blocked": True, "category": doc_guard.rejection_category, "tokens_used": 0},
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message=doc_guard.rejection_category or "Document blocked by safety guardrails.",
+                is_greeting=True,
+                assistant_reply=doc_guard.refusal_message,
+            )
+        docs_block = doc_guard.sanitized_text
+
+    # Persist sanitized requirements / specifications document to disk for long-term project context
     if docs_block and project:
         try:
             srs_dir = Path("workspace") / str(project.id) / "docs"
@@ -1048,7 +1121,6 @@ async def start_workflow_multipart_endpoint(
         user_prompt = restored_req
         detected_framework = ans_fw
 
-    # 0. Pre-LLM Guardrail Gatekeeper
     has_active_context = False
     if project:
         from src.infrastructure.db.models import ConversationORM, MessageORM
@@ -1058,31 +1130,40 @@ async def start_workflow_multipart_endpoint(
         elif (Path("workspace") / str(project.id) / "docs" / "SRS.md").exists():
             has_active_context = True
 
-    guardrail = PreLLMGuardrailService.get_instance()
-    guardrail_result = guardrail.evaluate(
-        user_text=user_prompt or full_requirement,
-        project_name=project.name,
-        has_attached_files=bool(files),
-        has_active_context=has_active_context,
-    )
-    if not guardrail_result.passed:
-        save_chat_message(db, project.id, "user", user_prompt or full_requirement)
-        save_chat_message(
-            db,
-            project.id,
-            "assistant",
-            guardrail_result.refusal_message or "Query blocked by safety guardrails.",
-            metadata={"guardrail_blocked": True, "category": guardrail_result.rejection_category, "tokens_used": 0},
+    if user_prompt:
+        guardrail_result = guardrail.evaluate(
+            user_text=user_prompt,
+            project_name=project.name,
+            has_attached_files=bool(files),
+            has_active_context=has_active_context,
+            redact_pii=True,
         )
-        return StartWorkflowResponse(
-            project_id=project.id,
-            status="GUARDRAIL_BLOCKED",
-            message=guardrail_result.rejection_category or "Input blocked by safety guardrails.",
-            is_greeting=True,
-            assistant_reply=guardrail_result.refusal_message,
-        )
+        if not guardrail_result.passed:
+            save_chat_message(db, project.id, "user", guardrail_result.sanitized_text)
+            save_chat_message(
+                db,
+                project.id,
+                "assistant",
+                guardrail_result.refusal_message or "Query blocked by safety guardrails.",
+                metadata={"guardrail_blocked": True, "category": guardrail_result.rejection_category, "tokens_used": 0},
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message=guardrail_result.rejection_category or "Input blocked by safety guardrails.",
+                is_greeting=True,
+                assistant_reply=guardrail_result.refusal_message,
+            )
+        user_prompt = guardrail_result.sanitized_text
 
-    user_prompt = guardrail_result.sanitized_text
+    if docs_block:
+        full_requirement = (
+            f"{user_prompt}\n\n## Attached Specifications:\n\n{docs_block}"
+            if user_prompt
+            else docs_block
+        )
+    else:
+        full_requirement = user_prompt
 
     # Check for Git Push Intent
     git_push_resp = handle_git_push_intent(user_prompt or full_requirement, str(project.id), db)
@@ -1306,11 +1387,26 @@ def resolve_approval_endpoint(
 
     engine = ApprovalEngine(db=db)
 
+    sanitized_comments = req.comments
+    if req.comments and req.comments.strip():
+        guardrail = PreLLMGuardrailService.get_instance()
+        comment_guard = guardrail.evaluate(
+            user_text=req.comments,
+            has_active_context=True,
+            redact_pii=True,
+        )
+        if not comment_guard.passed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=comment_guard.refusal_message or "Revision comments blocked by input safety guardrails.",
+            )
+        sanitized_comments = comment_guard.sanitized_text
+
     try:
         resolved = engine.resolve_approval(
             approval_id=req.approval_id,
             approved=req.approved,
-            reviewer_comments=req.comments,
+            reviewer_comments=sanitized_comments,
         )
 
         db.commit()
@@ -1365,7 +1461,7 @@ def resolve_approval_endpoint(
                 db.commit()
 
                 feedback = (
-                    req.comments or ""
+                    sanitized_comments or ""
                 ).strip() or "Please revise according to requested changes."
 
                 save_chat_message(

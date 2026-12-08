@@ -17,6 +17,127 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-08] Step 122: Exclude Human Approval Cards from Right-Panel Test Results & Security Report Tabs (Completed)
+- **Problem**:
+  - `TestResultsTable.tsx` and `SecurityReportTable.tsx` selected the latest message matching `sender === "agent4"` / `sender === "agent5"`. Because the Human Approval Card emitted right after the QA/Security report shares the same `agent4`/`agent5` sender, both right-panel tabs displayed `"Human approval required to proceed..."` instead of the actual test results and SAST audit matrix.
+- **Implemented Changes**:
+  - `frontend/components/panes/TestResultsTable.tsx` & `frontend/components/panes/SecurityReportTable.tsx`: Filtered out approval card messages (`!m.isApprovalCard && !m.approvalRequired && !(m.text || "").startsWith("Human approval required")`) so both tabs always render the latest authentic QA and Security reports.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-08] Step 121: Strict Build-Failure Chain Gate, Honest QA Unit-Test Failure Reporting & Created-ID Chaining (Completed)
+- **Problem**:
+  - When Agent 3's build failed (`build_success=False`) during an autonomous QA remediation cycle, `state["code_approved"]` remained `True` from the initial approval, causing `route_after_code_approval()` to forward the broken build directly to Agent 4.
+  - In `QAEngineerAgent.execute()`, `_execute_cli_tests()` returned `unit_success=False` and `trx_results=[]` when `channel-app.Tests/UnitTests.cs` failed to compile (`CS0103: JsonUnmappedMemberHandling`), yet `_, unit_log, trx_results` ignored `unit_success=False`, silently dropping all 6 unit tests and falsely reporting `PASSED (9 passed, 0 failed)`.
+  - `IT-02` (`GET /api/v1/beneficiaries/<hardcoded-guid>`) hit `404` on Attempt 1 because it did not chain the actual `id` created by `IT-01` (`201 Created`).
+  - Agent 3 chat messages still printed `(Attempt {attempts}/3)` after `max_healing_attempts` was increased to `5`.
+- **Implemented Changes**:
+  - `src/infrastructure/orchestration/graph_builder.py`: Added `if not state.get("build_success", True): return END` inside `route_after_code_approval()` so failed builds never auto-advance to Agent 4.
+  - `src/application/orchestration/orchestrator_service.py`: Reset `s["code_approved"] = False` when `not s["build_success"]` (triggering the Human Review approval card) and updated Agent 3 chat status text to `(Attempt {attempts}/5)`.
+  - `src/application/agents/qa_engineer.py`:
+    - Checked `unit_success` from `_execute_cli_tests()`: when `not unit_success and not trx_results`, appends an explicit `UT-BUILD` `FAILED` test record so QA honestly reports `FAILED`.
+    - Captured real created `id` values from `201`/`200` `POST` responses in `created_ids_by_base` and substituted placeholder IDs in subsequent `GET /<resource>/<id>` (`expected_status=200`) tests.
+  - `src/application/agents/main_coder.py`: Auto-prepended `using System.Text.Json.Serialization;` when `.cs` files reference `JsonUnmappedMemberHandling`, `JsonNumberHandling`, or `JsonPropertyName`.
+  - `tests/unit/test_graph_builder.py` & `tests/unit/test_qa_engineer_agent.py`: Added regression tests verifying failed-build halt, `UT-BUILD FAILED` reporting, and `IT-01` → `IT-02` created-ID chaining.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v`: **16 passed in 0.60s**.
+  - `pytest tests/unit/test_qa_engineer_agent.py -v`: **10 passed in 5.82s**.
+
+---
+
+### [2026-12-08] Step 120: Layer 6 Guardrails — Evals, Monitoring Alerts & 6-Layer Automated Red-Team Suite (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/analytics.py`:
+    - Extended `GET /api/v1/analytics/overview` with `guardrails.blocked_events` trace count and real-time `alerts` (`GUARDRAIL_BLOCKED`, `BUDGET_DRIFT` >=80% token/cost cap, `QA_FAILURE_DRIFT` <70% across >=2 runs, and `SECURITY_FINDINGS` open CRITICAL/HIGH vulnerabilities).
+  - `frontend/lib/api.ts` & `frontend/components/AnalyticsDashboardModal.tsx`:
+    - Added typed `guardrails` and `alerts` fields to `AnalyticsOverview` and rendered an **Active Safety & Drift Alerts** banner inside the Telemetry Portal Executive Overview tab.
+  - `tests/unit/test_guardrails_redteam.py`:
+    - Added a full 6-layer adversarial Red-Team test suite attacking Layer 1 (prompt injection, indirect SRS injection, malicious code request, PII redaction), Layer 2 (least-privilege tool allowlists, `.git/hooks`/`.env`/`.ps1` write blocks, sibling-prefix path traversal, child-process API-key scrubbing), Layer 3 (token/cost budget exhaustion), Layer 4 (destructive code output block, hallucinated Security finding grounding), Layer 5 (SSRF remote URL block, pre-push `.env` leak block, `.git/config` read block), and Layer 6 (analytics guardrail/security alert emission).
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_guardrails_redteam.py tests/unit/test_pre_llm_guardrail.py tests/unit/test_tool_gate.py tests/unit/test_execution_limits.py tests/unit/test_output_guardrail.py tests/unit/test_high_risk_guard.py tests/unit/test_analytics.py -v`: **36 passed in 5.60s**.
+
+---
+
+### [2026-12-08] Step 119: Layer 5 Guardrails — High-Risk External Push SSRF/Secret Guard, Sensitive File Access Block & Release Bypass Warning (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/high_risk_guard.py`:
+    - Created centralized `HighRiskGuard` enforcing:
+      1. **External Push SSRF Guard (`validate_git_remote_url`)**: Enforces `https://` scheme only; blocks `file://`, `http://`, `localhost`, `*.local`, `*.internal`, loopback (`127.*`), private (`10.*`, `192.168.*`), and cloud metadata (`169.254.*`) hosts.
+      2. **Pre-Push Secret / `.env` Leak Scan (`scan_repo_for_secret_leaks`)**: Blocks pushing repos containing `.env*`, `.pem`/`.key`/`id_rsa`, or plaintext API keys (`sk-...`, `ghp_...`, `AIza...`, private key blocks).
+      3. **Sensitive File Access Block (`validate_sensitive_file_access`)**: Enforces strict `is_relative_to()` and blocks `.git/` (e.g. `.git/config` containing PAT URLs) and `.env*` / private keys on `GET /api/v1/projects/{id}/file`.
+  - `src/api/routes/workflow.py`: Wired `validate_git_remote_url` and `scan_repo_for_secret_leaks` into `handle_git_push_intent`.
+  - `src/api/routes/projects.py`: Wired `validate_sensitive_file_access` into `get_project_file_content`.
+  - `src/application/orchestration/orchestrator_service.py`: Added honest Quality Gates reporting and an explicit `High-Risk Release Warning` banner in `release_node` whenever Agent 4 (QA) or Agent 5 (Security) was skipped/disabled.
+  - `tests/unit/test_high_risk_guard.py`: Added 3 unit tests covering SSRF URL blocking, pre-push secret/`.env` detection, and `.git/config`/`.env` file access blocking.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_high_risk_guard.py tests/unit/test_git_push_dual_repo.py -v`: **10 passed in 6.11s**.
+
+---
+
+### [2026-12-08] Step 118: Layer 4 Guardrails — Output Guards (Destructive Code Filter, Secret Redaction, Pydantic Schema Validation & Security Grounding) (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/output_guardrail.py`:
+    - Created centralized `OutputGuardrailService`, `OutputSafetyError`, and Pydantic v2 output schemas (`CodeSynthesisSchema`, `SecurityFindingSchema`, `SecurityAuditSchema`):
+      1. **Safety Filter (`validate_generated_files`, `sanitize_chat_output`)**: Blocks destructive host/shell patterns (`rm -rf /`, `Format-Volume`, `Remove-Item -Recurse -Force C:\`, reverse-shell `/dev/tcp`, `curl | sh`, encoded PowerShell) before files touch disk, and redacts leaked plaintext secrets in outputs.
+      2. **Schema Check**: Validates generated file maps and Security audit JSON responses cleanly via Pydantic v2.
+      3. **Grounding Check (`validate_and_ground_security_audit`)**: Cross-checks Agent 5 `findings`, `evaluated_checks`, and `scanned_files` against actual repository files on disk, filtering hallucinated file paths.
+  - `src/application/agents/main_coder.py`, `src/application/agents/mock_developer.py`, & `src/application/agents/security_reviewer.py`: Wired `OutputGuardrailService` before disk writes and before persisting Security findings.
+  - `tests/unit/test_output_guardrail.py`: Added 4 unit tests covering destructive-code blocking, schema filtering, output secret redaction, and Security audit file-grounding verification.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_output_guardrail.py -v`: **4 passed in 0.05s**.
+
+---
+
+### [2026-12-08] Step 117: Layer 3 Guardrails — Execution Limits (Token/Cost Budget Cap, Graph Recursion Limit & Workflow Timeout) (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/limits.py`:
+    - Created centralized `ExecutionLimitsGuard` and `TokenBudgetExceededError` enforcing configurable per-project token caps (`AAISE_MAX_PROJECT_TOKENS`, default `500,000`), cost caps (`AAISE_MAX_PROJECT_COST_USD`, default `$5.00`), LangGraph recursion limit (`AAISE_GRAPH_RECURSION_LIMIT`, default `25`), and overall workflow wall-clock timeout (`AAISE_WORKFLOW_TIMEOUT_SECONDS`, default `900s`).
+  - `src/domain/agent_base.py`:
+    - Enforced `ExecutionLimitsGuard.check_token_budget(self.db, context.project_id)` before every `adapter.complete(request)` call in `BaseAgent.execute_llm()`.
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Wrapped `graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit})` with `asyncio.wait_for(..., timeout=timeout_sec)`, catching `TokenBudgetExceededError` and `asyncio.TimeoutError` to cleanly mark `run.status = "FAILED"` and persist an explicit budget/timeout alert message in chat.
+  - `tests/unit/test_execution_limits.py`: Added 4 unit tests covering under-budget pass, token limit exceeded block, cost limit exceeded block, and env configuration overrides.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_execution_limits.py tests/unit/test_graph_builder.py -v`: **19 passed in 1.04s**.
+
+---
+
+### [2026-12-08] Step 116: Layer 2 Guardrails — Tool Gate (Least-Privilege Allowlist, Dangerous File-Write Block & Scoped Subprocess Keys) (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/tool_gate.py`:
+    - Created centralized `ToolGatePolicy` implementing all three Layer 2 controls:
+      1. **Least Privilege & Allowlist (`AGENT_TOOL_ALLOWLIST`, `filter_allowed_tools`)**: Enforces strict per-agent tool allowlists (Agent 4 = `∅`, Agent 5 = read-only `read_file`/`list_files`, Agents 1–3 = workspace file tools; unlisted tools dropped).
+      2. **File-Write & Path-Traversal Gate (`validate_workspace_path`, `validate_file_write`)**: Replaced prefix `startswith` check with strict `Path.is_relative_to()` (blocking sibling-prefix traversal), blocked all writes under `.git/` (e.g. `.git/hooks/*`, `.git/config`), blocked `.env*` & private-key filenames, and blocked executable extensions (`.bat`, `.cmd`, `.ps1`, `.exe`, `.dll`, `.sh`, etc.).
+      3. **Scoped Keys (`scrub_subprocess_env`)**: Strips platform LLM API keys (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `GITHUB_TOKEN`, `DATABASE_URL`, and `*_API_KEY`/`*_SECRET`/`*_TOKEN` vars) from child-process environments.
+  - `src/domain/tools.py`: Delegated `execute_file_read`, `execute_file_write`, and `execute_list_files` validation to `ToolGatePolicy`.
+  - `src/domain/agent_base.py`: Filtered `tools` through `ToolGatePolicy.filter_allowed_tools()` inside `BaseAgent.execute_llm()`.
+  - `src/infrastructure/execution/process_manager.py`: Replaced raw `**os.environ` with `ToolGatePolicy.scrub_subprocess_env(os.environ, ...)` so generated child apps never inherit platform LLM API keys.
+  - `tests/unit/test_tool_gate.py`: Added 4 unit tests covering per-agent least-privilege allowlists, `.git/hooks`/`.env`/executable write blocks, sibling-prefix path traversal rejection, and child-process API key scrubbing.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_tool_gate.py tests/unit/test_process_manager.py -v`: **13 passed in 6.51s**.
+
+---
+
+### [2026-12-08] Step 115: Layer 1 Guardrails — Input Guards (Prompt-Only PII Redaction, SRS Indirect-Injection/Secret Scan & Malicious-Code Jailbreak Block) (Completed)
+- **Implemented Changes**:
+  - `config/guardrails_config.json`: Added delimiter/role-spoofing injection patterns (`<|im_start|>system`, `### SYSTEM:`, `[system override]`, `bypass safety`), `malicious_request_patterns` (ransomware, keylogger, reverse shell, credential stealer, DDoS), `pii_patterns` (CNIC, SSN, phone, email), and `pii_safe_email_domains` (`example.com`, `test.com`, `localhost`).
+  - `src/application/guardrails/pre_llm_guardrail.py`:
+    - Centralized all Layer 1 input guard logic in `PreLLMGuardrailService`:
+      - Added Luhn-validated credit-card + CNIC/SSN/phone/non-example-email `redact_pii()` (default `redact_pii=True` on chat prompts and approval comments).
+      - Added `MALICIOUS_REQUEST` jailbreak detection for malicious software/exploit requests.
+      - Added `evaluate_document()` for uploaded SRS/PDF/DOCX/MD files: keeps **PII Redaction OFF** (preserving sample emails/phones/payloads in SRS) while enforcing **Secret Redaction** and **Indirect Prompt Injection / Malicious Directive blocking**.
+  - `src/api/routes/workflow.py`:
+    - Routed attached `docs_block` through `guardrail.evaluate_document()` before writing `SRS.md` or invoking LLMs.
+    - Routed `user_prompt` (with `redact_pii=True`) and Human Approval revision `comments` in `resolve_approval_endpoint` through `guardrail.evaluate()`, saving only sanitized text to DB.
+  - `tests/unit/test_pre_llm_guardrail.py`: Added tests for prompt PII redaction (preserving `@example.com` and non-Luhn bank accounts), SRS document PII preservation + indirect injection blocking + secret redaction, and malicious-code/delimiter-spoofing jailbreaks.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_framework_clarification.py -v`: **20 passed in 6.93s** (average guardrail latency verified `< 5.0ms`).
+
+---
+
 ### [2026-12-07] Step 114: 1-to-1 Test Spec Fidelity, Full TDD Context Window & Complete Spec Coverage in QA (Completed)
 - **Problem**:
   - `build_doc_reviewer_test_prompt()` (`vault.py` line 111) truncated `tech_design` at `6,000` characters (`tech_design[:6000]`), cutting off Section 3.2 Mock Vendor records so Agent 1 invented different sample accounts (`1234567890 / HBL`) in `XUNIT_TEST_SPEC.md` than those in `TECHNICAL_DESIGN.md` (`PK33SCBL...`).

@@ -189,12 +189,16 @@ class ProjectProcessManager:
             if not cwd.exists():
                 raise FileNotFoundError(f"Project directory {cwd} does not exist.")
 
-            env = {
-                **os.environ,
-                "PORT": str(port),
-                "ASPNETCORE_URLS": f"http://localhost:{port}",
-                "ASPNETCORE_ENVIRONMENT": "Development",
-            }
+            from src.application.guardrails.tool_gate import ToolGatePolicy
+
+            env = ToolGatePolicy.scrub_subprocess_env(
+                os.environ,
+                extra_env={
+                    "PORT": str(port),
+                    "ASPNETCORE_URLS": f"http://localhost:{port}",
+                    "ASPNETCORE_ENVIRONMENT": "Development",
+                },
+            )
             if subsystem == "channel-app":
                 mock_info = self._processes.get(f"{p_id}_mock-vendor-api")
                 if mock_info and mock_info.status == "RUNNING" and mock_info.process.poll() is None:
