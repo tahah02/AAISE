@@ -43,6 +43,12 @@ def route_entry(state: WorkflowState) -> str:
         return "check_security"
     if phase == "QA_VERIFICATION":
         return "qa_engineer" if _is_agent_enabled(state, 4) else "check_security"
+    if phase == "MOCK_DEVELOPMENT":
+        if _is_agent_enabled(state, 2):
+            return "mock_developer"
+        if _is_agent_enabled(state, 3):
+            return "main_coder"
+        return "qa_engineer" if _is_agent_enabled(state, 4) else "check_security"
     if phase == "DEVELOPMENT":
         if _is_agent_enabled(state, 2) and state.get("requires_mock_vendor", True) and not state.get("mock_approved"):
             return "mock_developer"
@@ -111,7 +117,14 @@ def route_after_code_approval(state: WorkflowState) -> str:
     if not state.get("code_approved", False):
         comments = state.get("code_approval_comments")
         if comments:
+            lower_comments = str(comments).lower()
             state["code_approval_comments"] = None
+            wants_mock = any(
+                k in lower_comments for k in ("mock-vendor-api", "mock vendor", "mock api")
+            )
+            if wants_mock and _is_agent_enabled(state, 2):
+                state["mock_approved"] = False
+                return "mock_developer"
             return "main_coder" if _is_agent_enabled(state, 3) else END
         return END
 
@@ -267,6 +280,7 @@ class WorkflowGraphBuilder:
             "code_approval_gate",
             route_after_code_approval,
             {
+                "mock_developer": "mock_developer",
                 "main_coder": "main_coder",
                 "qa_engineer": "qa_engineer",
                 "check_security": "check_security",

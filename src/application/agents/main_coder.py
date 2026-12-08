@@ -201,8 +201,16 @@ class MainCodingAgent(BaseAgent):
                 base_branch="develop",
             )
 
-        # Iterative synthesis & build verification loop
-        max_healing_attempts = 3
+        # Stop any running project processes before modifying/building to prevent Windows MSB3026 exe lock
+        try:
+            from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+            ProjectProcessManager.get_instance().stop_project(context.project_id)
+        except Exception:
+            pass
+
+        # Iterative synthesis & build verification loop (1 initial generation + up to 4 self-healing passes across app + test projects)
+        max_healing_attempts = 5
         build_success = False
         build_output = ""
         written_files: list[str] = []
@@ -215,12 +223,42 @@ class MainCodingAgent(BaseAgent):
                 logger.warning(f"Attempt {attempt}: No files parsed from LLM response.")
                 continue
 
-            for rel_path, content in files_dict.items():
+            # On full-project synthesis (attempt 1 with Program.cs + .csproj), remove stale orphan .cs files from prior revisions
+            if attempt == 1 and not is_frontend:
+                norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
+                is_full_csharp_rewrite = "Program.cs" in norm_keys and any(
+                    k.endswith(".csproj") for k in norm_keys
+                )
+                if is_full_csharp_rewrite:
+                    has_test_files = any("Tests/" in k or "Tests\\" in k for k in norm_keys)
+                    repo_root = Path(target_repo_path)
+                    for existing_cs in list(repo_root.rglob("*.cs")):
+                        rel_parts = existing_cs.relative_to(repo_root).parts
+                        if any(p in (".git", ".vs", "bin", "obj") for p in rel_parts):
+                            continue
+                        rel_posix = "/".join(rel_parts)
+                        if not has_test_files and any("Tests" in p for p in rel_parts):
+                            continue
+                        if rel_posix not in norm_keys:
+                            try:
+                                existing_cs.unlink()
+                                logger.info(f"Removed stale orphan C# file from previous revision: {rel_posix}")
+                            except Exception as exc:
+                                logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
+
+            existing_by_basename = {Path(w).name.lower(): w for w in written_files}
+            for raw_rel_path, content in files_dict.items():
+                rel_path = raw_rel_path.replace("\\", "/").lstrip("./")
+                if not is_frontend and rel_path.lower().startswith("channel-app/"):
+                    rel_path = rel_path[len("channel-app/"):]
+                if "/" not in rel_path and rel_path.lower() in existing_by_basename:
+                    rel_path = existing_by_basename[rel_path.lower()]
                 if rel_path.endswith(".cs") and "CancellationToken" in content and "using System.Threading;" not in content:
                     content = "using System.Threading;\n" + content
                 execute_file_write(target_repo_path, rel_path, content)
                 if rel_path not in written_files:
                     written_files.append(rel_path)
+                    existing_by_basename[Path(rel_path).name.lower()] = rel_path
 
             # Ensure solution file exists for Visual Studio support (Backend only)
             if not is_frontend:
@@ -269,21 +307,79 @@ class MainCodingAgent(BaseAgent):
 
             logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
             if attempt < max_healing_attempts:
+                # Extract deduplicated compiler error checklist (MSBuild prints each error twice)
+                raw_err_lines = [
+                    ln.strip()
+                    for ln in build_output.splitlines()
+                    if ": error " in ln.lower() or ln.strip().startswith("- Missing:")
+                ]
+                unique_errors = list(dict.fromkeys(raw_err_lines))
+                error_checklist = (
+                    "### MANDATORY ERROR CHECKLIST (FIX EVERY SINGLE ITEM BELOW IN THIS ONE RESPONSE):\n"
+                    + "\n".join(f"{idx}. {err}" for idx, err in enumerate(unique_errors[:15], 1))
+                    + "\n\n"
+                    if unique_errors
+                    else ""
+                )
+
+                # Extract line-numbered contents of failing file(s) + referenced symbol files so LLM patches all affected files at once
+                primary_snips: list[str] = []
+                related_snips: list[str] = []
+                repo_root = Path(target_repo_path)
+                build_lower = build_output.lower()
+                for wf in written_files:
+                    wf_norm = wf.replace("\\", "/")
+                    fname_lower = Path(wf_norm).name.lower()
+                    stem_lower = Path(wf_norm).stem.lower()
+                    is_primary = fname_lower in build_lower
+                    is_related = (
+                        not is_primary
+                        and wf_norm.endswith(".cs")
+                        and len(stem_lower) >= 4
+                        and stem_lower in build_lower
+                    )
+                    if is_primary or is_related:
+                        fp = repo_root / wf_norm
+                        if fp.exists() and fp.is_file():
+                            try:
+                                numbered = "\n".join(
+                                    f"{idx}: {line}"
+                                    for idx, line in enumerate(
+                                        fp.read_text(encoding="utf-8").splitlines(), 1
+                                    )
+                                )
+                                snip = f"### Current `{wf_norm}`:\n```\n{numbered}\n```"
+                                if is_primary:
+                                    primary_snips.append(snip)
+                                else:
+                                    related_snips.append(snip)
+                            except Exception:
+                                pass
+                file_context = "\n\n".join((primary_snips + related_snips)[:5])
+
                 # Add failure evidence to conversation for self-healing
                 messages.append(LLMMessage(role="assistant", content=response.content))
                 messages.append(LLMMessage(
                     role="user",
                     content=(
-                        f"The generated code failed compilation / verification. Errors:\n\n"
-                        f"```\n{build_output}\n```\n\n"
+                        f"The generated code failed compilation / verification.\n\n"
+                        f"{error_checklist}"
+                        f"Full Build Output:\n```\n{build_output[-2500:]}\n```\n\n"
+                        f"{file_context}\n\n"
+                        f"Existing repository files: {', '.join(written_files)}\n\n"
                         f"CRITICAL COMPILATION FIX RULES:\n"
-                        f"1. If CS0246 occurs on `CancellationToken`, add `using System.Threading;` at the top of the file.\n"
-                        f"2. If CS1061 occurs on `HttpClient` for `PostAsJsonAsync`, add `using System.Net.Http.Json;` at the top of the test file. If CS1061 occurs on `DbContextOptionsBuilder` for `UseInMemoryDatabase`, ensure `using Microsoft.EntityFrameworkCore;` is included and `Microsoft.EntityFrameworkCore.InMemory` is referenced.\n"
-                        f"3. If CS1061 or CS0246 occurs in `channel-app.Tests` (e.g. `UnitTests.cs` or `IntegrationTests.cs`), check the actual return type of the controller action or service. Do NOT invoke properties like `.Kind` on untyped `object` or `IActionResult`. Use concrete DTO casting (e.g. `var res = (OkObjectResult)actionResult; var val = (MyDto)res.Value!;`) or assert directly using FluentAssertions `res.Should().BeOfType<OkObjectResult>()`.\n"
-                        f"4. If CS9202 occurs (ref/unsafe in async methods), do not pass ref structs or spans across await boundaries. Use standard primitive types or records.\n"
-                        f"3. Return ONLY the corrected or modified files in the exact JSON format:\n"
-                        f'{{"files": {{"path/to/ModifiedFile.cs": "complete corrected file contents..."}}}}\n'
-                        f"CRITICAL: Return ONLY the files that you modified to resolve the errors. Do NOT re-emit files that require no changes."
+                        f"1. FIX ALL LISTED ERRORS IN ONE PASS: Inspect EVERY error in the checklist above. If errors span multiple files (e.g. a DTO/Model AND `channel-app.Tests/UnitTests.cs`), include ALL modified files together in your single JSON `files` dictionary — NEVER fix only one error and leave another error unfixed!\n"
+                        f"2. If CS1061 `'bool'` or `'void' does not contain a definition for 'GetAwaiter'` occurs (e.g. `await ctx.Database.EnsureCreated();`), you put `await` on a synchronous method! Either remove `await` (`ctx.Database.EnsureCreated();`) or call the async counterpart (`await ctx.Database.EnsureCreatedAsync();`).\n"
+                        f"3. If CS0246 occurs on `CancellationToken`, add `using System.Threading;` at the top of the file.\n"
+                        f"4. If CS1061 occurs on `IServiceCollection` for `AddForwardedHeaders` (or any non-existent `Add*` extension method when `using` is already present), that method DOES NOT EXIST in ASP.NET Core (.NET 8)! Replace `builder.Services.AddForwardedHeaders(options => ...)` with `builder.Services.Configure<ForwardedHeadersOptions>(options => ...)`.\n"
+                        f"5. If CS1061 occurs on `MvcOptions` for `JsonSerializerOptions`, move JSON settings into `.AddControllers(...).AddJsonOptions(options => ...)`.\n"
+                        f"6. If CS1061 occurs on `HttpClient` for `PostAsJsonAsync`, add `using System.Net.Http.Json;`. If CS1061 occurs on `DbContextOptionsBuilder` for `UseInMemoryDatabase`, ensure `using Microsoft.EntityFrameworkCore;` is included and `Microsoft.EntityFrameworkCore.InMemory` is referenced.\n"
+                        f"7. If CS1061 or CS0246 occurs in `channel-app.Tests` (`UnitTests.cs` or `IntegrationTests.cs`), check the actual return type/properties of the DTO, entity, controller action, or service. Do NOT invoke `.Kind` on untyped `object` or `IActionResult`.\n"
+                        f"8. If CS7036, CS0712, or CS0234 occurs on `ConnectionEndEventData`, `EventDefinition`, `DbContextEventData`, `CoreEventId`, or `EventId` in `UnitTests.cs`: DELETE manual `ConnectionEndEventData` construction! Test `SqlitePragmaInterceptor` by building a real `AppDbContext` with `new DbContextOptionsBuilder<AppDbContext>().UseSqlite($\"Data Source={{Path.Combine(Path.GetTempPath(), Guid.NewGuid() + \".db\")}};Pooling=False\").AddInterceptors(new SqlitePragmaInterceptor()).Options`, calling `await ctx.Database.OpenConnectionAsync()`, and executing `PRAGMA foreign_keys;` / `PRAGMA journal_mode;` on `ctx.Database.GetDbConnection()`.\n"
+                        f"9. Overwrite the EXACT existing relative file path(s) shown above. NEVER create duplicate or renamed files.\n"
+                        f"10. Return ALL modified file(s) needed to resolve EVERY error in the exact JSON format:\n"
+                        f'{{"files": {{"path/to/FirstModifiedFile.cs": "complete corrected file contents...", "channel-app.Tests/UnitTests.cs": "complete corrected file contents..."}}}}\n'
+                        f"CRITICAL: Include every file you modified to fix ALL errors above; omit untouched files."
                     )
                 ))
 
@@ -338,7 +434,7 @@ class MainCodingAgent(BaseAgent):
                 "effective_framework": effective_framework,
                 "files_count": len(written_files),
                 "build_success": build_success,
-                "build_log": build_output[:2000],
+                "build_log": build_output[-3000:],
                 "attempts": attempt,
                 "was_repaired": (attempt > 1 and build_success),
             },

@@ -871,7 +871,7 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
                 }
             )
 
-    has_dev = any("DEVELOPMENT" in cp.checkpoint_key for cp in checkpoints) or has_code_on_disk
+    has_dev = any(cp.checkpoint_key == "DEVELOPMENT" for cp in checkpoints) or has_code_on_disk
 
     if has_dev and not any(m.get("sender") == "agent3" and "checklist" in m for m in messages):
         messages.append(
@@ -897,11 +897,23 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 class RunProjectRequest(BaseModel):
-    subsystem: str = "channel-app"
+    subsystem: str = "all"
 
 
 class StopProjectRequest(BaseModel):
     subsystem: str | None = None
+
+
+def _dir_has_runnable_code(d: Path) -> bool:
+    if not d.exists():
+        return False
+    return (
+        any(d.glob("*.csproj"))
+        or (d / "main.py").exists()
+        or (d / "src" / "main.py").exists()
+        or (d / "server.js").exists()
+        or (d / "package.json").exists()
+    )
 
 
 @router.post("/{project_id}/run")
@@ -914,11 +926,43 @@ def run_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    subsystem = req.subsystem if req else "channel-app"
+    subsystem = req.subsystem if req else "all"
     mgr = ProjectProcessManager.get_instance()
     try:
-        res = mgr.start_project(project.id, project.target_framework, subsystem=subsystem)
-        return res
+        if subsystem not in ("all", "channel-app"):
+            return mgr.start_project(project.id, project.target_framework, subsystem=subsystem)
+
+        proj_dir = mgr.base_workspace_dir / str(project.id)
+        mock_dir = proj_dir / "mock-vendor-api"
+        channel_dir = proj_dir / "channel-app"
+        has_mock = _dir_has_runnable_code(mock_dir)
+        has_channel = _dir_has_runnable_code(channel_dir)
+
+        if not has_mock and not channel_dir.exists():
+            raise FileNotFoundError(f"Project directory {channel_dir} does not exist.")
+
+        mock_res = None
+        if has_mock:
+            mock_res = mgr.start_project(
+                project.id, project.target_framework, subsystem="mock-vendor-api"
+            )
+
+        if has_channel or not has_mock:
+            channel_res = mgr.start_project(
+                project.id, project.target_framework, subsystem="channel-app"
+            )
+            return {
+                **channel_res,
+                "channel_app": channel_res,
+                "mock_vendor_api": mock_res,
+            }
+
+        # Only mock-vendor-api exists so far (e.g. during MOCK_DEVELOPMENT approval before Agent 3 runs)
+        return {
+            **mock_res,
+            "channel_app": None,
+            "mock_vendor_api": mock_res,
+        }
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -952,15 +996,20 @@ def get_project_status(
         raise HTTPException(status_code=404, detail="Project not found")
 
     mgr = ProjectProcessManager.get_instance()
-    channel_status = mgr.get_status(project.id, "channel-app")
-    frontend_status = mgr.get_status(project.id, "frontend")
-
-    # If specific subsystem requested
     if subsystem and subsystem != "all":
         return mgr.get_status(project.id, subsystem)
 
+    channel_status = mgr.get_status(project.id, "channel-app")
+    mock_status = mgr.get_status(project.id, "mock-vendor-api")
+    frontend_status = mgr.get_status(project.id, "frontend")
+    any_running = any(
+        s.get("status") in ("RUNNING", "ALREADY_RUNNING")
+        for s in (channel_status, mock_status, frontend_status)
+    )
     return {
+        "status": "RUNNING" if any_running else "STOPPED",
         "channel_app": channel_status,
+        "mock_vendor_api": mock_status,
         "frontend": frontend_status,
     }
 

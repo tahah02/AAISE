@@ -244,3 +244,113 @@ async def test_main_coder_synthesizes_frontend_in_dedicated_directory_when_incre
     assert backend_file.exists()
     assert backend_file.read_text(encoding="utf-8") == "// backend ASP.NET Core source code"
     assert not (channel_repo_path / "package.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_main_coder_cleans_stale_orphan_cs_files_on_full_rewrite(coder_agent_setup):
+    session, project, task, execution, tmp_workspace, git_service = coder_agent_setup
+
+    channel_repo_path = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+    stale_dir = channel_repo_path / "Services"
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    stale_file = stale_dir / "VendorBankingService.cs"
+    stale_file.write_text("namespace ChannelApp.Services { public class VendorBankingService {} }", encoding="utf-8")
+
+    resolver = LLMProviderResolver(litellm_adapter=FakeCoderLLMAdapter())
+    agent = MainCodingAgent(resolver=resolver, git_service=git_service, db=session)
+
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp_workspace,
+        target_framework="csharp",
+    )
+
+    await agent.execute(context, "Full revision rewrite")
+
+    assert not stale_file.exists()
+    assert (channel_repo_path / "Program.cs").exists()
+
+
+@pytest.mark.asyncio
+async def test_main_coder_multi_stage_self_healing_resolves_app_then_test_project_errors(coder_agent_setup, monkeypatch):
+    session, project, task, execution, tmp_workspace, git_service = coder_agent_setup
+    healing_prompts: list[str] = []
+    call_idx = 0
+
+    class MultiStageHealingAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            nonlocal call_idx
+            call_idx += 1
+            if call_idx > 1:
+                healing_prompts.append(request.messages[-1].content)
+            if call_idx == 1:
+                payload = {
+                    "files": {
+                        "channel-app.csproj": "<Project />",
+                        "Program.cs": "// main",
+                        "Models/Beneficiary.cs": "public class Beneficiary { public DateTime CreatedAtUtc { get; set; } }",
+                        "DTOs/AddBeneficiaryRequest.cs": "public class AddBeneficiaryRequest { public string AccountNumber { get; set; } }",
+                        "channel-app.Tests/UnitTests.cs": "await ctx.Database.EnsureCreated();",
+                    }
+                }
+            elif call_idx == 2:
+                payload = {"files": {"Models/Beneficiary.cs": "public class Beneficiary { public DateTime CreatedAt { get; set; } }"}}
+            elif call_idx == 3:
+                payload = {"files": {"DTOs/AddBeneficiaryRequest.cs": "public class AddBeneficiaryRequest { public string AccountNumber { get; set; } public string? Email { get; set; } }"}}
+            else:
+                payload = {"files": {"channel-app.Tests/UnitTests.cs": "await ctx.Database.EnsureCreatedAsync();"}}
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-coder",
+                finish_reason="stop",
+                content=json.dumps(payload),
+                usage=TokenUsage(prompt_tokens=50, completion_tokens=50, total_tokens=100),
+                latency_ms=20,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-coder"]
+
+    agent = MainCodingAgent(resolver=LLMProviderResolver(litellm_adapter=MultiStageHealingAdapter()), git_service=git_service, db=session)
+    build_step = 0
+
+    def fake_build(repo_path: str, target_framework: str) -> tuple[bool, str]:
+        nonlocal build_step
+        build_step += 1
+        if build_step == 1:
+            return False, "Models/Beneficiary.cs(5,10): error CS0117: 'Beneficiary' mismatch\nModels/Beneficiary.cs(5,10): error CS0117: 'Beneficiary' mismatch"
+        if build_step == 2:
+            return (
+                False,
+                "channel-app.Tests/UnitTests.cs(43,17): error CS0117: 'AddBeneficiaryRequest' does not contain a definition for 'Email'\n"
+                "channel-app.Tests/UnitTests.cs(77,13): error CS1061: 'bool' does not contain a definition for 'GetAwaiter'",
+            )
+        if build_step == 3:
+            return False, "channel-app.Tests/UnitTests.cs(77,13): error CS1061: 'bool' does not contain a definition for 'GetAwaiter'"
+        return True, "Build succeeded. 0 Error(s)"
+
+    monkeypatch.setattr(agent, "_execute_build_verification", fake_build)
+
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp_workspace,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(ctx, "Synthesize channel app and unit tests")
+
+    assert res.success is True
+    assert res.metadata["attempts"] == 4
+    assert res.metadata["was_repaired"] is True
+    # Deduplicated error checklist + both UnitTests.cs AND referenced AddBeneficiaryRequest.cs snippets included
+    checklist_part = healing_prompts[0].split("Full Build Output:")[0]
+    assert checklist_part.count("error CS0117: 'Beneficiary' mismatch") == 1
+    assert "MANDATORY ERROR CHECKLIST" in healing_prompts[1]
+    assert "### Current `channel-app.Tests/UnitTests.cs`:" in healing_prompts[1]
+    assert "### Current `DTOs/AddBeneficiaryRequest.cs`:" in healing_prompts[1]
+    repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+    assert "EnsureCreatedAsync" in (repo_dir / "channel-app.Tests" / "UnitTests.cs").read_text(encoding="utf-8")
+

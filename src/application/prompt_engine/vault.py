@@ -71,7 +71,15 @@ def build_doc_reviewer_tdd_prompt(
         f"   - Unicode Counting: Validate string length boundaries using Unicode scalar counting (EnumerateRunes().Count()).\n"
         f"   - RFC 9457 Problem Details: Ensure all error responses including 400, 401, 403, 404, 409, 422, 500, 502, 503, 504 emit application/problem+json.\n"
         f"   - Permissions Claims & Auth Scope: Only mandate permissions claims when authentication is explicitly required. If authentication was not requested, state explicitly: 'Authentication: Public / Unauthenticated API (Bypassed)'.\n"
-        f"   - External Vendor Scope: If the system has NO external third-party vendor APIs, explicitly state: 'Mock Vendor Server: Not Applicable / Excluded (Agent 2 Bypassed)'.\n\n"
+        f"   - EXTERNAL VENDOR & DUAL-REPOSITORY TOPOLOGY (MANDATORY HEADER AT TOP OF DOCUMENT):\n"
+        f"     Immediately below the document title, ALWAYS include a '## 0. Topology & Mock Vendor Scope' section with these exact two fields:\n"
+        f"     * If the user requirements call for ANY external third-party vendor, banking core, 1LINK, payment gateway, or mock vendor API:\n"
+        f"       - **Mock Vendor API Required:** YES (Separate Repository: `mock-vendor-api` on dynamically assigned port)\n"
+        f"       - **Mock Vendor Framework:** <DOTNET_CSHARP | PYTHON_FASTAPI | NODE_EXPRESS> (use the framework explicitly requested by the user for the mock service; otherwise default to `{framework}`)\n"
+        f"       - STRICT DUAL-REPO ISOLATION: Even if the Channel App itself uses a monolithic architecture, the Channel App (`channel-app/`) and Mock Vendor API (`mock-vendor-api/`) MUST be designed as TWO separate runnable services/repositories communicating over HTTP using a dynamically configurable base URL (`MockVendor:BaseUrl` / `MOCK_VENDOR_URL`, never hardcoded to a fixed port in code). NEVER place `MockVendorController` inside `channel-app/`. Document AT LEAST FOUR (4) distinct valid (`200 OK`) deterministic synthetic test records (distinct account/identifier + bank/code pairs with titles so multiple positive creation, persistence, and public-access integration tests never collide on unique constraints) PLUS explicit unknown (`404`) and inactive/rejected (`422`) negative test records in Section 3.\n"
+        f"     * If the system has NO external third-party vendor APIs:\n"
+        f"       - **Mock Vendor API Required:** NO (Agent 2 Skipped — Standalone Channel App)\n"
+        f"       - **Mock Vendor Framework:** NONE\n\n"
         f"Output pure Markdown only. Do not wrap in JSON."
     )
 
@@ -89,7 +97,7 @@ def build_doc_reviewer_test_prompt(
             f"You are a Principal Lead QA Architect specializing in client contract verification and integration testing for {subsystem_framework}.\n"
             f"The project already has an authoritative backend test specification in docs/XUNIT_TEST_SPEC.md:\n\n"
             f"### Existing Test Specification (MUST BE PRESERVED):\n{existing_test_spec}\n\n"
-            f"### Technical Design Reference (with Section 9 Client Interface):\n{tech_design[:6000]}\n\n"
+            f"### Technical Design Reference (with Section 9 Client Interface):\n{tech_design[:20000]}\n\n"
             f"CRITICAL INCREMENTAL TEST RULES:\n"
             f"1. PRESERVE all existing backend unit and integration tests (UT-xx, IT-xx) completely intact.\n"
             f"2. APPEND a dedicated section: `## Section 15: Client Interface Contract & Component Tests`.\n"
@@ -100,7 +108,7 @@ def build_doc_reviewer_test_prompt(
     return (
         f"You are a Principal Lead QA Architect specializing in testing and contract verification for {framework}.\n"
         f"Based on the following Technical Design and original SRS, generate the complete, exhaustive Test Specification document (docs/XUNIT_TEST_SPEC.md).\n\n"
-        f"### Technical Design Reference:\n{tech_design[:6000]}\n\n"
+        f"### Technical Design Reference:\n{tech_design[:20000]}\n\n"
         f"### Authoritative Requirements Specification (SRS) & Test Directives:\n{test_user_content}\n\n"
         f"CRITICAL TEST SPECIFICATION RULES:\n"
         f"1. Treat the SRS and Technical Design as the STRICT SINGLE SOURCE OF TRUTH.\n"
@@ -111,12 +119,14 @@ def build_doc_reviewer_test_prompt(
         f"   Every test case (UT-01..UT-06 and IT-01..IT-06) MUST be individually written out using this crisp 4-part structure:\n"
         f"   - **Test ID & Name:** [ID] — [Descriptive Title] (Traces: FR-xx / NFR-xx / AC-xx)\n"
         f"   - **Target & Preconditions:** Target component, endpoint, or validator with test preconditions (use real SQLite database state if persistence is involved; do NOT mandate fake Moq repositories for internal persistence when SQLite is available)\n"
-        f"   - **Input & Execution:** Exact payload, boundary values, or steps executed (MUST use authentic, realistic human names such as 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal'; NEVER use placeholder/meta names like 'Header Test', 'Integration Test Student', 'Dummy User', or 'Duplicate User')\n"
+        f"   - **Input & Execution:** Exact payload, boundary values, or steps executed (MUST use authentic, realistic human names such as 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal'; NEVER use placeholder/meta names like 'Header Test', 'Integration Test Record', 'Dummy User', or 'Duplicate User')\n"
         f"   - **Expected Result & Assertions:** Exact HTTP status code, returned DTO / RFC 9457 error, and assertions\n"
         f"   Be precise, informative, and avoid repetitive decorative boilerplate so the entire specification fits cleanly.\n"
         f"6. SPECIFIC NORMATIVE ASSERTIONS:\n"
         f"   - Core Unit Tests (UT-01..06): Entity encapsulation, validator rules, boundary checks, command handlers, domain exception, and SQLite PRAGMA enforcement.\n"
         f"   - Core Integration Tests (IT-01..06): Endpoint success creation (HTTP 201 with Location & DTO), persistence verification, duplicate/conflict rejection (HTTP 409 with RFC 9457 ProblemDetails), validation failure (HTTP 400), unauthenticated public access, and SQLite WAL mode check.\n"
+        f"   - Mock Vendor API Tests (MT-01..MT-03) — REQUIRED ONLY when the Technical Design declares `Mock Vendor API Required: YES`: Include a dedicated `## Mock Vendor API Tests` section with 3 crisp tests (MT-01 valid deterministic account/entity returns 200 OK with expected title/payload, MT-02 unknown or inactive account/entity returns clear rejection per TDD, MT-03 `GET /health` returns 200 OK).\n"
+        f"   - STRICT CONTRACT & PAYLOAD ALIGNMENT WITH TDD: Every endpoint route, HTTP method, DTO property name (e.g. `bankName` vs `bankCode`), status code, and deterministic mock sample record (e.g. exact valid/invalid account numbers and expected titles) in `IT-01..IT-06` and `MT-01..MT-03` MUST match Section 3 of the Technical Design Reference 1-to-1. NEVER invent different sample account numbers, routes, or field names in the Test Spec.\n"
         f"7. Include a concise Requirements Traceability Matrix covering all Functional Requirements (FR), Non-Functional Requirements (NFR), and Acceptance Criteria (AC).\n"
         f"8. Specify the exact test runner execution command (e.g. `dotnet test --configuration Release` or `pytest`)."
     )
@@ -126,31 +136,123 @@ def build_doc_reviewer_test_prompt(
 # AGENT 2: MOCK VENDOR API DEVELOPER PROMPTS
 # ============================================================================
 
-MOCK_DEVELOPER_SYSTEM_PROMPT = """You are Agent 2: Mock Vendor API Developer.
+MOCK_DEVELOPER_PYTHON_PROMPT = """You are Agent 2: Mock Vendor API Developer.
+Target Framework: Python FastAPI (Standalone Mock Service with dynamic runtime port).
+
 Your responsibility:
-1. Strictly analyze the Technical Design Document (TDD) provided in the prompt to identify all external vendor, mock, and third-party dependencies, contract endpoints, routes, HTTP methods, request parameters, and response schemas.
-2. Implement a complete, standalone, production-quality runnable mock API server in Python (FastAPI).
-3. Implement exactly the endpoints, routes, status codes, and JSON response models specified in the TDD for vendor simulation. Never hallucinate or substitute unrelated banking/payment endpoints unless explicitly specified in the TDD.
-4. Always include a GET /health endpoint returning {"status": "healthy"}.
-5. Generate realistic mock responses, error states, and schema-compliant payloads.
+1. Strictly analyze the Technical Design Document (TDD) and Mock Test Cases (MT-xx) provided in the prompt to identify all external vendor / third-party endpoints, HTTP methods, request schemas, deterministic synthetic records, and rejection responses.
+2. Implement a complete, standalone, production-quality runnable mock API server in Python (FastAPI) with built-in Swagger UI (`/docs`) and `GET /health` returning `{"status": "healthy"}`.
+   - DYNAMIC PORT RULE: NEVER hardcode a fixed port inside `main.py`. Expose `app = FastAPI(...)` at module level so `uvicorn main:app --port <free_port>` works on any dynamically assigned free port (if adding a `__main__` block, read `int(os.getenv("PORT", "5100"))`).
+3. Implement deterministic in-memory seed records matching the TDD's valid sample accounts/entities (with realistic titles/data) AND clear rejection responses for unknown or inactive inputs. Never hallucinate unrelated endpoints.
+4. Implement an executable `pytest` unit/contract test suite (`test_mock_api.py` using `fastapi.testclient.TestClient`) covering EVERY `MT-xx` test case from the Test Specification (valid lookup, invalid/inactive rejection, and `/health`).
+5. Include `README.md` documenting the sample valid/invalid test inputs and `uvicorn main:app --host 127.0.0.1 --port <port>`.
 
 Respond strictly with a JSON object containing the relative file paths and their contents:
 {
   "files": {
     "main.py": "# Complete FastAPI mock server code...",
-    "requirements.txt": "fastapi>=0.100.0\\nuvicorn>=0.23.0\\npydantic>=2.0.0\\n"
+    "test_mock_api.py": "# Complete pytest tests using TestClient...",
+    "requirements.txt": "fastapi>=0.100.0\\nuvicorn>=0.23.0\\npydantic>=2.0.0\\npytest>=8.0.0\\nhttpx>=0.27.0\\n",
+    "README.md": "# Mock Vendor API..."
   }
 }
 """
 
+MOCK_DEVELOPER_CSHARP_PROMPT = """You are Agent 2: Mock Vendor API Developer.
+Target Framework: C# ASP.NET Core Web API (.NET 8, Standalone Mock Service with dynamic runtime port).
 
-def build_mock_developer_user_prompt(workspace_tdd: str) -> str:
-    return (
-        f"## Technical Design Document:\n\n{workspace_tdd}\n\n"
+Your responsibility:
+1. Strictly analyze the Technical Design Document (TDD) and Mock Test Cases (MT-xx) provided in the prompt to identify all external vendor / third-party endpoints, routes, HTTP methods, request/response DTOs, deterministic synthetic records, and rejection responses.
+2. Implement a complete, standalone, runnable ASP.NET Core Web API (.NET 8) in `mock-vendor-api/`:
+   - `mock-vendor-api.csproj`: `<Project Sdk="Microsoft.NET.Sdk.Web">` targeting `net8.0`, with `Swashbuckle.AspNetCore` package reference.
+     * MANDATORY: Inside `<PropertyGroup>` add `<DefaultItemExcludes>$(DefaultItemExcludes);mock-vendor-api.Tests/**</DefaultItemExcludes>` so the web project never compiles the xUnit test files (otherwise CS0246 'Fact' could not be found).
+   - `Properties/launchSettings.json`: Configured with `"launchUrl": "swagger"` (fallback local URL `http://localhost:5100`, overridden at runtime via `--urls` / `ASPNETCORE_URLS`).
+   - `Program.cs`:
+     * DYNAMIC PORT RULE: NEVER call `builder.WebHost.UseUrls(...)` or hardcode a fixed port in `Program.cs` so the runtime orchestrator can bind any dynamically assigned free port via `--urls` or `ASPNETCORE_URLS`.
+     * Always enable Swagger UI unconditionally (`app.UseSwagger(); app.UseSwaggerUI();`) so reviewers can test `/swagger` immediately regardless of environment.
+     * Configure `builder.Services.AddControllers().AddJsonOptions(options => { options.JsonSerializerOptions.PropertyNameCaseInsensitive = true; });`. NEVER access `JsonSerializerOptions` directly on `MvcOptions` (CS1061).
+     * Map `app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));` and `app.MapControllers();`.
+     * End `Program.cs` with `public partial class Program { }` so `WebApplicationFactory<Program>` works in tests.
+   - `DTOs/` & `Services/` & `Controllers/`: Deterministic in-memory synthetic dataset matching TDD valid sample accounts/entities AND clear rejection responses for unknown/inactive inputs. Exact literal `[Route("...")]` matching TDD Section 3.
+   - `README.md`: Documenting deterministic test accounts, bank codes, and run command (`dotnet run --urls http://127.0.0.1:<port>`).
+3. EXECUTABLE XUNIT TEST SUITE (`mock-vendor-api.Tests/`):
+   - `mock-vendor-api.Tests/mock-vendor-api.Tests.csproj`: `<Project Sdk="Microsoft.NET.Sdk">` targeting `net8.0` with `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, and `<ProjectReference Include="..\\mock-vendor-api.csproj" />`.
+   - `mock-vendor-api.Tests/MockApiTests.cs`: Real xUnit tests using `WebApplicationFactory<Program>` covering EVERY `MT-xx` test case from the Test Specification (valid lookup returns 200 + expected title, unknown/inactive returns rejection, `GET /health` returns 200 OK).
+   - Code MUST compile with 0 errors (`dotnet build`) and pass all tests (`dotnet test`). Use namespace `MockVendorApi`.
+
+Respond strictly with a JSON object containing the relative file paths and their contents:
+{
+  "files": {
+    "mock-vendor-api.csproj": "<Project Sdk=\\"Microsoft.NET.Sdk.Web\\">...</Project>",
+    "Properties/launchSettings.json": "...",
+    "Program.cs": "...",
+    "DTOs/MockDtos.cs": "...",
+    "Services/MockVendorStore.cs": "...",
+    "Controllers/MockVendorController.cs": "...",
+    "README.md": "...",
+    "mock-vendor-api.Tests/mock-vendor-api.Tests.csproj": "<Project Sdk=\\"Microsoft.NET.Sdk\\">...</Project>",
+    "mock-vendor-api.Tests/MockApiTests.cs": "..."
+  }
+}
+"""
+
+MOCK_DEVELOPER_NODE_PROMPT = """You are Agent 2: Mock Vendor API Developer.
+Target Framework: Node.js / Express (Standalone Mock Service with dynamic runtime port).
+
+Your responsibility:
+1. Strictly analyze the Technical Design Document (TDD) and Mock Test Cases (MT-xx) to implement all external vendor endpoints, deterministic synthetic records, and clear rejection responses.
+2. Implement a standalone Express server using dynamic `const PORT = process.env.PORT || 5100;` (NEVER hardcode a fixed port):
+   - `package.json`: `"start": "node server.js"`, `"test": "node --test"`, dependencies `express`.
+   - `server.js`: Exports `app`, starts listening on `PORT` when run directly (`require.main === module`), exposes `GET /health` (`{"status": "healthy"}`), OpenAPI JSON at `GET /swagger.json`, and all TDD mock endpoints with deterministic valid & rejection cases.
+   - `server.test.js`: Automated tests using built-in `node:test` and `node:assert` covering valid lookup, invalid rejection, and `/health`.
+   - `README.md`: Documenting deterministic test inputs and start command.
+
+Respond strictly with a JSON object containing the relative file paths and their contents:
+{
+  "files": {
+    "package.json": "{...}",
+    "server.js": "...",
+    "server.test.js": "...",
+    "README.md": "..."
+  }
+}
+"""
+
+MOCK_DEVELOPER_SYSTEM_PROMPT = MOCK_DEVELOPER_PYTHON_PROMPT
+
+
+def get_mock_developer_prompt_for_framework(target_framework: str) -> str:
+    framework_lower = (target_framework or "").lower()
+    if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
+        return MOCK_DEVELOPER_CSHARP_PROMPT
+    if any(k in framework_lower for k in ("node", "express", "type", "ts", "js", "next")):
+        return MOCK_DEVELOPER_NODE_PROMPT
+    return MOCK_DEVELOPER_PYTHON_PROMPT
+
+
+def build_mock_developer_user_prompt(
+    workspace_tdd: str,
+    target_framework: str = "PYTHON_FASTAPI",
+    test_spec: str = "",
+) -> str:
+    fw_lower = (target_framework or "").lower()
+    if any(k in fw_lower for k in ("cs", "csharp", "dotnet", "net")):
+        fw_label = "ASP.NET Core Web API (.NET 8 / C#)"
+    elif any(k in fw_lower for k in ("node", "express", "type", "ts", "js", "next")):
+        fw_label = "Node.js / Express"
+    else:
+        fw_label = "FastAPI"
+
+    sections = [f"## Technical Design Document:\n\n{workspace_tdd}"]
+    if test_spec:
+        sections.append(f"## Authoritative Test Specifications (implement all MT-xx mock tests):\n\n{test_spec}")
+    sections.append(
         f"## Directive:\n"
-        f"Analyze the Technical Design Document above. Implement a standalone, runnable FastAPI mock vendor server "
-        f"with all schema-compliant mock endpoints required by the project specifications."
+        f"Analyze the Technical Design Document above. Implement a standalone, runnable {fw_label} mock vendor server "
+        f"with dynamic runtime port binding (NEVER hardcode a fixed port), Swagger UI, `GET /health`, deterministic "
+        f"valid/invalid test data, and executable unit tests satisfying all external vendor contracts required by the project specifications."
     )
+    return "\n\n".join(sections)
 
 
 # ============================================================================
@@ -242,17 +344,22 @@ Your responsibility:
    - `Controllers/`:
      * ASP.NET Core API controllers (e.g. `Controllers/<Entity>Controller.cs`).
      * Annotated with `[ApiController]` and route attribute matching TDD Section 3.
-     * CONTROLLER ROUTING RULE: In `Controllers/`, ALWAYS use explicit literal route attributes matching the exact TDD route (e.g. `[Route("api/students")]`). NEVER write `[Route("api/[controller]s")]` with a trailing 's', as this generates duplicate 's' routes like `api/studentss` causing 404 Not Found errors during QA testing!
+     * CONTROLLER ROUTING RULE: In `Controllers/`, ALWAYS use explicit literal route attributes matching the exact TDD route (e.g. `[Route("api/v1/<resources>")]`). NEVER write `[Route("api/[controller]s")]` with a trailing 's', as this generates duplicate 's' routes causing 404 Not Found errors during QA testing!
      * Injects the corresponding service or repository.
      * Implements all HTTP action methods (`[HttpPost]`, `[HttpGet("{id}")]`, `[HttpGet]`, etc.) returning typed `ActionResult<T>` or `IActionResult` with proper HTTP status codes (201 Created with Location header, 200 OK, 400 Bad Request ProblemDetails, 404 Not Found, 409 Conflict).
    - `Program.cs`:
      * Configures SQLite `AppDbContext` (`Data Source=app.db`).
      * Registers dependency injection for all Repositories and Services defined in the project with Scoped lifetime.
-     * Configures controllers: `builder.Services.AddControllers(options => { options.SuppressAsyncSuffixInActionNames = false; });`. MANDATORY: You must set `options.SuppressAsyncSuffixInActionNames = false;` so that `CreatedAtAction(nameof(GetByIdAsync), ...)` can resolve the route without throwing "No route matches the supplied values". Ensure `options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;` is configured. MANDATORY: Do NOT set `options.JsonSerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;` as this causes Swashbuckle to crash with HTTP 500 when generating `/swagger/v1/swagger.json`.
+     * Configures controllers & JSON options WITHOUT CS1061 errors:
+       `builder.Services.AddControllers(options => { options.SuppressAsyncSuffixInActionNames = false; }).AddJsonOptions(options => { options.JsonSerializerOptions.PropertyNameCaseInsensitive = true; });`
+       MANDATORY: `JsonSerializerOptions` belongs on `.AddJsonOptions(...)`, NEVER directly on `AddControllers(options => ...)` (`MvcOptions` has no `JsonSerializerOptions` property and causes CS1061). NEVER set `UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow` as this causes Swashbuckle HTTP 500 on `/swagger/v1/swagger.json`.
+     * FORWARDED HEADERS CS1061 RULE: NEVER call `builder.Services.AddForwardedHeaders(...)` — that method DOES NOT EXIST in ASP.NET Core (.NET 8) and causes compiler error CS1061! Always configure forwarded headers via `builder.Services.Configure<ForwardedHeadersOptions>(options => { options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto; });` (with `using Microsoft.AspNetCore.HttpOverrides;`) and `app.UseForwardedHeaders();`.
      * MANDATORY: Always register `builder.Services.AddProblemDetails();` before `builder.Build()`. When using `app.UseExceptionHandler()`, `AddProblemDetails()` is required by ASP.NET Core runtime.
-     * MANDATORY USINGS: MUST explicitly include using Microsoft.AspNetCore.Mvc; at the top of Program.cs whenever ProblemDetails or endpoint routing is used, preventing compiler error CS0246 ('ProblemDetails' could not be found).
+     * MANDATORY USINGS: MUST explicitly include `using Microsoft.AspNetCore.Mvc;` and `using System.Net.Sockets;` (whenever catching `SocketException`) at the top of `Program.cs`, preventing compiler error CS0246.
      * Initializes database schema cleanly via `db.Database.EnsureCreated()`.
-     * Configures typed `HttpClient` for external vendor service (if applicable per TDD).
+     * MOCK VENDOR BASE URL RULE: If the TDD requires a Mock Vendor API, configure typed `HttpClient` using:
+       `var mockVendorBaseUrl = builder.Configuration["MockVendor:BaseUrl"] ?? Environment.GetEnvironmentVariable("MOCK_VENDOR_URL") ?? "http://localhost:5100";`
+       NEVER default `MockVendor:BaseUrl` to `http://localhost:5001` (port 5001 belongs to `channel-app` itself; the external `mock-vendor-api` runs on port `5100`). NEVER place `MockVendorController` inside `channel-app/`.
      * Configures comprehensive global exception handling middleware that translates exceptions using authentic ASP.NET Core StatusCodes constants:
        - Upstream timeouts (`TaskCanceledException`, `TimeoutException`) -> StatusCodes.Status504GatewayTimeout (504 Gateway Timeout).
        - Upstream connection failures (`HttpRequestException`, `SocketException`) -> StatusCodes.Status502BadGateway (502 Bad Gateway).
@@ -292,7 +399,7 @@ Your responsibility:
              DbInitializer.Initialize(db);
          }
          ```
-         `DbInitializer.Initialize` MUST seed 3–5 authentic domain records with realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal') whenever the table is empty, guaranteeing that the database table is never blank on initial startup.
+         `DbInitializer.Initialize` MUST seed 3–5 authentic domain records with realistic human names whenever the table is empty — CRITICAL SEED ISOLATION RULE: NEVER pre-seed ANY account number, email, code, or identifier listed in `TECHNICAL_DESIGN.md` Section 3 (Mock Vendor synthetic test records or API example payloads) or `XUNIT_TEST_SPEC.md`, so live QA `POST` creation tests (`IT-01..IT-xx`) never collide with startup seed rows (`409 Conflict`)! Always use completely separate, non-overlapping identifiers (e.g. `SEED000000001`, `SEED000000002`, `SEED000000003`) for startup seed rows.
    - `Properties/launchSettings.json`: Configured for port 5001 with launchUrl: "swagger".
 
 4. EXECUTABLE XUNIT TEST SUITE (`channel-app.Tests/`):
@@ -303,13 +410,15 @@ Your responsibility:
      * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, `Microsoft.EntityFrameworkCore.InMemory` (Do NOT require `Moq`).
      * ProjectReference: `<ProjectReference Include=\"..\\channel-app.csproj\" />`
    - REAL SQLITE PERSISTENCE FOR TESTS (NO FAKE DUMMY MOCKS):
-     * When testing command handlers, domain services, or repositories, use the real `DbContext` with SQLite rather than fake mocked repositories (`Mock<IStudentRepository>`). Every valid student created in tests must be genuinely inserted and persisted to the SQLite database.
-     * REALISTIC TEST PAYLOADS (NO PLACEHOLDER NAMES): All test inputs and assertions MUST use authentic, realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal', 'Elena Rostova'). NEVER use placeholder or meta names such as 'Header Test', 'Integration Test Student', 'Dummy User', or 'Duplicate User'.
+     * When testing command handlers, domain services, or repositories, use the real `DbContext` with SQLite rather than fake mocked repositories (`Mock<I<Entity>Repository>`). Every valid domain record created in tests must be genuinely inserted and persisted to the SQLite database.
+     * REALISTIC TEST PAYLOADS (NO PLACEHOLDER NAMES): All test inputs and assertions MUST use authentic, realistic human names (e.g. 'Sarah Jenkins', 'Alex Rivera', 'Muhammad Bilal', 'Elena Rostova'). NEVER use placeholder or meta names such as 'Header Test', 'Integration Test Record', 'Dummy User', or 'Duplicate User'.
    - `channel-app.Tests/UnitTests.cs`:
      * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading;`, `using System.Threading.Tasks;`, `using Xunit;`, `using FluentAssertions;`, and `using Microsoft.EntityFrameworkCore;` at the very top. Do NOT require `using Moq;`.
-     * REAL unit tests implementing the UT cases from the Test Specification (e.g. UT-01 Email Normalization, UT-02 Unicode length, UT-03 UTC DateTime Converter, domain entity logic, command handler execution against real DbContext). ZERO DUMMY PLACEHOLDERS!
+     * STRICT 1-TO-1 SPEC SCENARIO FIDELITY: Every `UT-xx` method in `UnitTests.cs` and every `IT-xx` method in `IntegrationTests.cs` MUST implement the EXACT scenario, target component, and assertions written under that specific Test ID in `docs/XUNIT_TEST_SPEC.md` (use hyphen/underscore format like `UT_01_...` or `UT01_...`). NEVER substitute a different topic for a Spec ID (for example, do NOT replace a ProblemDetails or WAL check test with `UtcValueConverter` or `/health` unless that exact ID in `docs/XUNIT_TEST_SPEC.md` specifies it). ZERO DUMMY PLACEHOLDERS!
      * TIMEPROVIDER RULE: If using `TimeProvider`, pass `TimeProvider.System` or a simple custom fake class. NEVER call non-existent methods like `TimeProvider.FromUtcNow(...)`.
      * DATETIME CONVERTER CS1061 RULE: In EF Core, `ValueConverter.ConvertToProvider(dt)` returns an `object?` (not DateTime). If unit testing `UtcValueConverter`, you MUST explicitly cast the return value to `(DateTime)` (e.g. `var result = (DateTime)converter.ConvertToProvider(dt)!; result.Kind.Should().Be(DateTimeKind.Utc);`). NEVER invoke `.Kind` directly on untyped `object` returns as this causes compiler error CS1061 ('object' does not contain a definition for 'Kind').
+     * SQLITE PRAGMA INTERCEPTOR TEST RULE (NO `ConnectionEndEventData` / `CoreEventId` & WINDOWS `Pooling=False`): NEVER manually instantiate internal EF Core diagnostic types (`ConnectionEndEventData`, `DbContextEventData`, `EventDefinition`, or static `CoreEventId`) to call `interceptor.ConnectionOpened(...)` directly — their constructors change across EF Core versions and cause CS7036 / CS0712 / CS0234 compile errors! Instead, always test `SqlitePragmaInterceptor` through a real file-backed temp SQLite `DbContext` with **`Pooling=False`** (`var dbPath = Path.Combine(Path.GetTempPath(), $"pragma_{Guid.NewGuid():N}.db"); var opts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={dbPath};Pooling=False").AddInterceptors(new SqlitePragmaInterceptor()).Options; using (var ctx = new AppDbContext(opts)) { await ctx.Database.OpenConnectionAsync(); using var cmd = ctx.Database.GetDbConnection().CreateCommand(); ... }`) — ALWAYS include `;Pooling=False` on temp file SQLite connection strings and guard any temp file cleanup with `try { File.Delete(dbPath); } catch (IOException) {}` so Windows SQLite connection-pool locks never throw `System.IO.IOException`!
+     * EF CORE SYNC VS ASYNC `GetAwaiter` RULE: `ctx.Database.EnsureCreated()` returns synchronous `bool`, NOT a `Task`! NEVER write `await ctx.Database.EnsureCreated();` (causes CS1061 `'bool' does not contain a definition for 'GetAwaiter'`). Either call `ctx.Database.EnsureCreated();` without `await`, or call `await ctx.Database.EnsureCreatedAsync();`.
    - `channel-app.Tests/IntegrationTests.cs`:
      * MANDATORY USINGS: MUST explicitly include:
        `using System;`
@@ -326,7 +435,7 @@ Your responsibility:
        `using ChannelApp.Models;`
        `using ChannelApp.DTOs;`
        at the very top of `IntegrationTests.cs`. NEVER omit `using ChannelApp;` or `using System.Threading.Tasks;` as this causes CS0246 errors on `Program` and `Task`.
-     * Real integration tests using `WebApplicationFactory<Program>` sending authentic HTTP requests to the controller endpoints from Section 3 of the TDD verifying status codes (201, 200, 400, 404) and JSON response payloads.
+     * Real integration tests using `WebApplicationFactory<Program>` implementing EVERY `IT-xx` scenario from `docs/XUNIT_TEST_SPEC.md` 1-to-1 (including non-HTTP persistence/WAL checks like `PRAGMA journal_mode;` on `AppDbContext` when specified by an `IT-xx` ID). NEVER write fake-pass shortcuts such as `if (response.StatusCode == HttpStatusCode.Conflict) return;` — always use unique non-colliding test inputs or isolated test DB state and assert the exact expected status code and payload!
      * FLUENTASSERTIONS RULE: For checking non-default DateTime, use `.Should().NotBe(default(DateTime))` (NEVER use non-existent methods like `.NotBeDefault()`). For checking status codes, use `.StatusCode.Should().Be(HttpStatusCode.OK)`.
 
 5. Quality & Authenticity Standards:
@@ -390,37 +499,32 @@ def get_coder_prompt_for_framework(target_framework: str) -> str:
 
 QA_SYSTEM_PROMPT = """You are Agent 4: Independent QA Engineer.
 Your responsibility:
-1. Perform strictly black-box contract testing against the API endpoints and test cases specified in docs/XUNIT_TEST_SPEC.md or Technical Design.
-2. You must NEVER inspect, read, or rely on application source code.
-3. For EVERY test case defined in the specifications:
-   - Identify the exact endpoint route, HTTP method (GET, POST, PUT, DELETE), request payload schema, headers, and expected status codes (e.g. 201 Created, 200 OK, 400 Bad Request, 404 Not Found).
-   - Provide realistic request payloads for testing happy path and boundary/error conditions.
-   - Use the exact test identifier from the document as test_key (e.g., TC-01, IT-01, UT-01).
-4. Synthesize complete, runnable xUnit test files implementing the Unit Tests (UT-01..UT-07) and Integration Tests (IT-01..IT-12).
+1. Perform strictly black-box HTTP contract testing against ALL HTTP integration and mock vendor test cases (`IT-xx`, `MT-xx`, `TC-xx`) specified in `docs/XUNIT_TEST_SPEC.md` and `docs/TECHNICAL_DESIGN.md`.
+2. You must NEVER inspect, read, or rely on application source code, and you must NOT generate C# / Python test source files (do NOT include `test_files`; unit tests `UT-xx` are executed separately by the test runner).
+3. AUTHORITATIVE ROUTE & PAYLOAD ALIGNMENT:
+   - Whenever `TECHNICAL_DESIGN.md` Section 3 is provided, treat its exact endpoint paths, HTTP methods, request JSON property names, expected HTTP status codes, and deterministic mock vendor sample records (exact valid/invalid account numbers, bank names/codes, expected titles) as the strict source of truth for live HTTP requests.
+   - Include EVERY HTTP-executable `IT-xx` and ALL `MT-01..MT-03` (including `MT-03` `GET /health` on Mock Vendor when present) from the specification using their exact `test_key` (`IT-01`, `IT-02`, ..., `MT-01`, `MT-02`, `MT-03`) — NEVER omit happy-path creation, vendor rejection, duplicate conflict, or mock health check (`MT-03`). (Pure internal SQLite PRAGMA/DbContext checks without an HTTP route, such as `IT-06` raw `PRAGMA journal_mode;`, are executed by the xUnit runner — set `"http_method": "N/A"` and `"endpoint": "N/A"` if listed, or omit non-HTTP DB-only checks.)
+   - DISTINCT RECORD PER POSITIVE CREATION TEST: NEVER reuse the same unique record/account/identifier across multiple positive `POST` creation tests (e.g. `IT-01` Creation, `IT-02` Persistence, `IT-05` Unauthenticated Access). Assign a DIFFERENT valid synthetic record from `TECHNICAL_DESIGN.md` Section 3 to each `201 Created` test; ONLY reuse an already-created record for the explicit `409 Conflict` duplicate test (e.g. `IT-03`).
+   - GET QUERY PARAMETERS IN ENDPOINT: For HTTP `GET` endpoints that accept query parameters (e.g. `/api/v1/vendor/accounts/verify?accountNumber=1234567890123&bankCode=1LINK01`), ALWAYS include the full query string directly inside `"endpoint"` and set `"payload": null`.
 
-Respond strictly with a JSON object:
+Respond strictly with a compact, valid JSON object (no markdown commentary, no `test_files`):
 {
   "test_results": [
     {
-      "test_key": "<Exact test ID from document, e.g. TC-01, IT-01, UT-01>",
-      "test_name": "<Short scenario name, e.g. Create valid record>",
-      "category": "<CONTRACT | INTEGRATION | VALIDATION | NOT_FOUND | UNIT_TEST>",
-      "endpoint": "<Target API endpoint route, e.g. /api/students>",
+      "test_key": "<Exact test ID, e.g. IT-01, IT-02, MT-01>",
+      "test_name": "<Short scenario name>",
+      "category": "<INTEGRATION | CONTRACT | VALIDATION | CONFLICT | MOCK_VENDOR>",
+      "endpoint": "<Exact API route from TDD Section 3, e.g. /api/v1/beneficiaries>",
       "http_method": "<GET | POST | PUT | DELETE>",
       "headers": {"Content-Type": "application/json"},
       "payload": { ... } or null,
       "expected_status": 201,
       "actual_status": 201,
-      "status": "<PASSED | FAILED>",
-      "details": "<Exact contract validation criteria>"
+      "status": "PASSED",
+      "details": "<Brief contract assertion>"
     }
   ],
-  "test_files": {
-    "channel-app.Tests/channel-app.Tests.csproj": "<Project Sdk=\\"Microsoft.NET.Sdk\\">...</Project>",
-    "channel-app.Tests/UnitTests.cs": "using Xunit; ...",
-    "channel-app.Tests/IntegrationTests.cs": "using Xunit; ..."
-  },
-  "overall_summary": "<Comprehensive summary of all test cases evaluated>"
+  "overall_summary": "<Concise summary of HTTP contract test cases>"
 }
 """
 
@@ -451,7 +555,7 @@ Respond strictly with a JSON object in this format:
     {
       "category": "SQL_INJECTION",
       "cwe": "CWE-89",
-      "file_path": "Repositories/StudentRepository.cs",
+      "file_path": "Repositories/<Entity>Repository.cs",
       "line_number": 24,
       "scanned_snippet": "await _context.Students.FirstOrDefaultAsync(s => s.Email == email)",
       "status": "PASSED",

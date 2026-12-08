@@ -28,6 +28,8 @@ interface TopHeaderProps {
   isRunning: boolean;
   runningPort: number | null;
   runningUrl: string | null;
+  mockRunningPort?: number | null;
+  mockRunningUrl?: string | null;
   isStartingRun: boolean;
   onRunProject: () => void;
   onStopProject: () => void;
@@ -44,6 +46,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isRunning,
   runningPort,
   runningUrl,
+  mockRunningPort,
+  mockRunningUrl,
   isStartingRun,
   onRunProject,
   onStopProject,
@@ -155,25 +159,38 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                   </span>
-                  <span className="text-[11px] font-medium text-emerald-300">
-                    :{runningPort || "Active"}
-                  </span>
-                  {runningUrl && (
+                  {(runningPort || runningUrl) && (
                     <a
-                      href={runningUrl}
+                      href={runningUrl || `http://localhost:${runningPort}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-emerald-400 hover:text-emerald-200 transition p-0.5 hover:bg-emerald-900/40 rounded"
-                      title={`Open Live Preview: ${runningUrl}`}
+                      className="flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-100 transition px-1 py-0.5 hover:bg-emerald-900/40 rounded"
+                      title={`Open Channel App Swagger: ${runningUrl || `http://localhost:${runningPort}`}`}
                     >
+                      <span>Channel :{runningPort || "Active"}</span>
                       <ExternalLink className="h-3 w-3" />
                     </a>
+                  )}
+                  {(mockRunningPort || mockRunningUrl) && (
+                    <a
+                      href={mockRunningUrl || `http://localhost:${mockRunningPort}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-100 transition px-1 py-0.5 bg-cyan-950/60 border border-cyan-500/30 hover:bg-cyan-900/50 rounded"
+                      title={`Open Mock Vendor Swagger: ${mockRunningUrl || `http://localhost:${mockRunningPort}`}`}
+                    >
+                      <span>Mock :{mockRunningPort || "Active"}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                  {!runningPort && !runningUrl && !mockRunningPort && !mockRunningUrl && (
+                    <span className="text-[11px] font-medium text-emerald-300">Active</span>
                   )}
                   <button
                     type="button"
                     onClick={onStopProject}
                     className="ml-0.5 text-rose-400 hover:text-rose-200 transition p-0.5 hover:bg-rose-950/60 rounded"
-                    title="Stop Project Service"
+                    title="Stop All Project Services"
                   >
                     <Square className="h-3 w-3 fill-rose-400" />
                   </button>

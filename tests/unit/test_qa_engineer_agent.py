@@ -377,3 +377,417 @@ async def test_qa_agent_executes_live_http_contract_testing_and_clean_shutdown(q
     assert "Alice" in results[1]["curl_command"]
     # Verify clean shutdown was called
     assert stop_called is True
+
+
+@pytest.mark.asyncio
+async def test_qa_live_http_starts_and_stops_both_mock_and_channel_servers(qa_setup, monkeypatch):
+    import httpx
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    session, project, task, execution, tmp = qa_setup
+    mock_dir = Path(tmp) / "mock-vendor-api"
+    mock_dir.mkdir(parents=True, exist_ok=True)
+    (mock_dir / "main.py").write_text("# mock", encoding="utf-8")
+
+    started_order: list[str] = []
+    stopped_subsystems: list[str] = []
+    channel_extra_env: dict = {}
+
+    class DualMockPM:
+        def start_project(self, project_id, target_framework, subsystem="channel-app", extra_env=None):
+            started_order.append(subsystem)
+            if subsystem == "mock-vendor-api":
+                return {"status": "RUNNING", "info": {"port": 5111, "pid": 11111}}
+            if extra_env:
+                channel_extra_env.update(extra_env)
+            return {"status": "RUNNING", "info": {"port": 5011, "pid": 22222}}
+
+        def stop_project(self, project_id, subsystem=None):
+            if subsystem:
+                stopped_subsystems.append(subsystem)
+            return {"status": "STOPPED"}
+
+    monkeypatch.setattr(ProjectProcessManager, "get_instance", lambda *args, **kwargs: DualMockPM())
+
+    called_urls: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "{}"):
+            self.status_code = status_code
+            self.text = text
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResp(200, '{"status":"healthy"}')
+
+    async def fake_request(self, method, url, *args, **kwargs):
+        called_urls.append(url)
+        if "/api/v1/mock-vendor/verify-account" in url:
+            return FakeResp(200, '{"success":true,"accountTitle":"Sarah Jenkins"}')
+        if "/api/v1/beneficiaries" in url:
+            return FakeResp(201, '{"id":"1","beneficiaryName":"Sarah Jenkins"}')
+        return FakeResp(200, "{}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=FakeQALLMAdapter()), db=session)
+    test_cases = [
+        {
+            "test_key": "MT-01",
+            "test_name": "Verify mock account",
+            "category": "CONTRACT",
+            "http_method": "POST",
+            "endpoint": "/api/v1/mock-vendor/verify-account",
+            "payload": {"accountNumber": "1234567890123", "bankCode": "1LINK001"},
+            "expected_status": 200,
+        },
+        {
+            "test_key": "IT-01",
+            "test_name": "Add verified beneficiary",
+            "category": "INTEGRATION",
+            "http_method": "POST",
+            "endpoint": "/api/v1/beneficiaries",
+            "payload": {"accountNumber": "1234567890123", "bankCode": "1LINK001"},
+            "expected_status": 201,
+        },
+    ]
+
+    all_passed, results, _ = await agent._execute_live_http_tests(
+        project_id=project.id,
+        target_framework="DOTNET_CSHARP",
+        test_cases=test_cases,
+        workspace_path=tmp,
+        stop_after_testing=True,
+    )
+
+    assert all_passed is True
+    assert started_order == ["mock-vendor-api", "channel-app"]
+    assert channel_extra_env["MockVendor__BaseUrl"] == "http://127.0.0.1:5111"
+    assert channel_extra_env["MOCK_VENDOR_URL"] == "http://127.0.0.1:5111"
+    assert any("127.0.0.1:5111/api/v1/mock-vendor/verify-account" in u for u in called_urls)
+    assert any("localhost:5011/api/v1/beneficiaries" in u for u in called_urls)
+    assert "channel-app" in stopped_subsystems
+    assert "mock-vendor-api" in stopped_subsystems
+
+
+
+@pytest.mark.asyncio
+async def test_qa_agent_passes_tdd_context_and_merges_unit_with_live_http_results(qa_setup, monkeypatch):
+    import httpx
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    session, project, task, execution, tmp = qa_setup
+    execute_file_write(
+        tmp,
+        "docs/TECHNICAL_DESIGN.md",
+        "# TDD\n## 3.2 Mock Vendor\nPOST /api/v1/vendor/verify-account -> PK36SCBL0000001234567801",
+    )
+    execute_file_write(tmp, "channel-app/Program.cs", "// runnable channel app")
+    execute_file_write(tmp, "channel-app/channel-app.Tests/channel-app.Tests.csproj", "<Project />")
+    execute_file_write(tmp, "mock-vendor-api/main.py", "# runnable mock")
+
+    captured_prompts: list[str] = []
+
+    class ContractOnlyQAAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            captured_prompts.append(request.messages[-1].content)
+            data = {
+                "test_results": [
+                    {
+                        "test_key": "MT-01",
+                        "test_name": "Verify mock vendor account",
+                        "category": "MOCK_VENDOR",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/vendor/verify-account",
+                        "payload": {"accountNumber": "PK36SCBL0000001234567801"},
+                        "expected_status": 200,
+                    },
+                    {
+                        "test_key": "IT-01",
+                        "test_name": "Create beneficiary",
+                        "category": "INTEGRATION",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/beneficiaries",
+                        "payload": {"accountNumber": "PK36SCBL0000001234567801"},
+                        "expected_status": 201,
+                    },
+                ],
+                "overall_summary": "All HTTP contracts specified.",
+            }
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-qa",
+                finish_reason="stop",
+                content=json.dumps(data),
+                usage=TokenUsage(prompt_tokens=100, completion_tokens=80, total_tokens=180),
+                latency_ms=40,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-qa"]
+
+    class StubPM:
+        def start_project(self, project_id, target_framework, subsystem="channel-app", extra_env=None):
+            port = 5155 if subsystem == "mock-vendor-api" else 5055
+            return {"status": "RUNNING", "info": {"port": port, "pid": 33333}}
+
+        def stop_project(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+    class FakeResp:
+        def __init__(self, code: int):
+            self.status_code = code
+            self.text = '{"ok":true}'
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResp(200)
+
+    async def fake_req(self, method, url, *args, **kwargs):
+        return FakeResp(200 if "/vendor/" in url else 201)
+
+    monkeypatch.setattr(ProjectProcessManager, "get_instance", lambda *a, **kw: StubPM())
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_req)
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=ContractOnlyQAAdapter()), db=session)
+    monkeypatch.setattr(
+        agent,
+        "_execute_cli_tests",
+        lambda *a, **kw: (
+            True,
+            "dotnet test passed",
+            [{"test_key": "UT-01", "test_name": "UT01_Entity", "category": "UNIT_TEST", "status": "PASSED", "endpoint": "/", "http_method": "UNIT", "expected_status": 200, "actual_status": 200, "details": "Passed"}],
+        ),
+    )
+
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(ctx, "Run full contract & unit QA")
+
+    assert res.success is True
+    assert res.metadata["live_executed"] is True
+    assert "PK36SCBL0000001234567801" in captured_prompts[0]
+    keys = [r["test_key"] for r in res.metadata["test_results"]]
+    assert keys == ["UT-01", "MT-01", "IT-01"]
+
+
+@pytest.mark.asyncio
+async def test_qa_live_http_resets_stale_sqlite_db_and_guards_consumed_public_access_record(qa_setup, monkeypatch):
+    import httpx
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    session, project, task, execution, tmp = qa_setup
+    channel_dir = Path(tmp) / "channel-app"
+    channel_dir.mkdir(parents=True, exist_ok=True)
+    stale_db = channel_dir / "beneficiaries.db"
+    stale_wal = channel_dir / "beneficiaries.db-wal"
+    stale_db.write_bytes(b"stale-sqlite-bytes")
+    stale_wal.write_bytes(b"stale-wal-bytes")
+    mock_dir = Path(tmp) / "mock-vendor-api"
+    mock_dir.mkdir(parents=True, exist_ok=True)
+    (mock_dir / "main.py").write_text("# runnable mock", encoding="utf-8")
+
+    class StubPMWithStatus:
+        def get_status(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+        def start_project(self, project_id, target_framework, subsystem="channel-app", extra_env=None):
+            port = 5166 if subsystem == "mock-vendor-api" else 5066
+            return {"status": "RUNNING", "info": {"port": port, "pid": 44444}}
+
+        def stop_project(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+    persisted_accounts: set[tuple[str, str]] = set()
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "{}"):
+            self.status_code = status_code
+            self.text = text
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResp(200, '{"status":"healthy"}')
+
+    async def fake_request(self, method, url, *args, **kwargs):
+        if method == "POST" and "/api/v1/beneficiaries" in url:
+            body = kwargs.get("json") or {}
+            key = (body.get("accountNumber", ""), body.get("bankCode", ""))
+            if key in persisted_accounts:
+                return FakeResp(409, '{"title":"Conflict","status":409}')
+            persisted_accounts.add(key)
+            return FakeResp(201, '{"id":"1"}')
+        return FakeResp(200, "{}")
+
+    monkeypatch.setattr(ProjectProcessManager, "get_instance", lambda *a, **kw: StubPMWithStatus())
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=FakeQALLMAdapter()), db=session)
+    test_cases = [
+        {
+            "test_key": "IT-02",
+            "test_name": "IT-02: SQLite Database Persistence Verification",
+            "category": "INTEGRATION",
+            "http_method": "POST",
+            "endpoint": "/api/v1/beneficiaries",
+            "payload": {"accountNumber": "9876543210987", "bankCode": "1LINK01", "nickname": "Secondary Savings"},
+            "expected_status": 201,
+        },
+        {
+            "test_key": "IT-03",
+            "test_name": "IT-03: Duplicate Beneficiary Conflict Rejection",
+            "category": "CONFLICT",
+            "http_method": "POST",
+            "endpoint": "/api/v1/beneficiaries",
+            "payload": {"accountNumber": "9876543210987", "bankCode": "1LINK01", "nickname": "Duplicate"},
+            "expected_status": 409,
+        },
+        {
+            "test_key": "IT-05",
+            "test_name": "IT-05: Unauthenticated Public Endpoint Access",
+            "category": "INTEGRATION",
+            "http_method": "POST",
+            "endpoint": "/api/v1/beneficiaries",
+            "payload": {"accountNumber": "9876543210987", "bankCode": "1LINK01", "nickname": "Test Auth Bypass"},
+            "expected_status": 201,
+        },
+    ]
+
+    all_passed, results, _ = await agent._execute_live_http_tests(
+        project_id=project.id,
+        target_framework="DOTNET_CSHARP",
+        test_cases=test_cases,
+        workspace_path=tmp,
+        stop_after_testing=True,
+    )
+
+    assert not stale_db.exists()
+    assert not stale_wal.exists()
+    assert all_passed is True
+    assert [r["status"] for r in results] == ["PASSED", "PASSED", "PASSED"]
+    assert results[2]["actual_status"] == 409
+    assert "Unauthenticated public endpoint access verified" in results[2]["details"]
+
+
+@pytest.mark.asyncio
+async def test_qa_merges_non_http_it06_from_trx_and_backfills_mt03_health(qa_setup, monkeypatch, tmp_path):
+    import httpx
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    # 1. Verify _parse_trx_file normalizes unhyphenated UT01_ / IT06_ method names
+    trx_xml = """<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="456" name="TestRun" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="u1" testName="ChannelApp.Tests.UnitTests.UT01_BeneficiaryEntityEncapsulation" outcome="Passed" duration="00:00:00.0050000" />
+    <UnitTestResult executionId="i1" testName="ChannelApp.Tests.IntegrationTests.IT01_SuccessfulBeneficiaryCreation" outcome="Passed" duration="00:00:00.0500000" />
+    <UnitTestResult executionId="i6" testName="ChannelApp.Tests.IntegrationTests.IT06_SqliteWalModePersistenceCheck" outcome="Passed" duration="00:00:00.0120000" />
+  </Results>
+</TestRun>"""
+    trx_path = tmp_path / "compact_names.trx"
+    trx_path.write_text(trx_xml, encoding="utf-8")
+    parsed_trx = QAEngineerAgent._parse_trx_file(trx_path)
+    assert [p["test_key"] for p in parsed_trx] == ["UT-01", "IT-01", "IT-06"]
+    assert parsed_trx[0]["test_name"] == "BeneficiaryEntityEncapsulation"
+
+    # 2. Verify execute() retains IT-06 from xUnit, deduplicates IT-01, and auto-backfills MT-03 /health
+    session, project, task, execution, tmp = qa_setup
+    spec_md = (
+        "# Test Spec\n"
+        "### UT-01 — Beneficiary Entity Encapsulation\n"
+        "### IT-01 — Successful Beneficiary Creation\n"
+        "### IT-06 — SQLite Database WAL Mode and Persistence Integrity Check\n"
+        "### MT-01 — Valid Deterministic Account Verification\n"
+        "### MT-03 — Mock Vendor Health Check Endpoint\n"
+    )
+    execute_file_write(tmp, "docs/XUNIT_TEST_SPEC.md", spec_md)
+    execute_file_write(tmp, "docs/TECHNICAL_DESIGN.md", "# TDD\nPOST /api/v1/vendor/verify-account")
+    execute_file_write(tmp, "channel-app/Program.cs", "// app")
+    execute_file_write(tmp, "channel-app/channel-app.Tests/channel-app.Tests.csproj", "<Project />")
+    execute_file_write(tmp, "mock-vendor-api/Program.cs", "// mock")
+    execute_file_write(tmp, "mock-vendor-api/mock-vendor-api.csproj", "<Project />")
+
+    class PartialSpecQAAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            # Simulates LLM omitting non-HTTP IT-06 and forgetting MT-03 /health
+            data = {
+                "test_results": [
+                    {
+                        "test_key": "IT-01",
+                        "test_name": "Successful Beneficiary Creation",
+                        "category": "INTEGRATION",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/beneficiaries",
+                        "payload": {"accountNumber": "PK33SCBL0000001234567801"},
+                        "expected_status": 201,
+                    },
+                    {
+                        "test_key": "MT-01",
+                        "test_name": "Valid Deterministic Account Verification",
+                        "category": "MOCK_VENDOR",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/vendor/verify-account",
+                        "payload": {"accountNumber": "PK33SCBL0000001234567801"},
+                        "expected_status": 200,
+                    },
+                ],
+                "overall_summary": "Contracts planned.",
+            }
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-qa",
+                finish_reason="stop",
+                content=json.dumps(data),
+                usage=TokenUsage(prompt_tokens=80, completion_tokens=60, total_tokens=140),
+                latency_ms=30,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-qa"]
+
+    class StubPM:
+        def start_project(self, project_id, target_framework, subsystem="channel-app", extra_env=None):
+            return {"status": "RUNNING", "info": {"port": 5177 if subsystem == "mock-vendor-api" else 5077, "pid": 55555}}
+
+        def stop_project(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+    class FakeResp:
+        def __init__(self, code: int):
+            self.status_code = code
+            self.text = '{"status":"healthy"}'
+
+    called_targets: list[str] = []
+
+    async def fake_get(self, url, *a, **kw):
+        return FakeResp(200)
+
+    async def fake_req(self, method, url, *a, **kw):
+        called_targets.append(f"{method} {url}")
+        return FakeResp(201 if "/beneficiaries" in url else 200)
+
+    monkeypatch.setattr(ProjectProcessManager, "get_instance", lambda *a, **kw: StubPM())
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_req)
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=PartialSpecQAAdapter()), db=session)
+    monkeypatch.setattr(agent, "_execute_cli_tests", lambda *a, **kw: (True, "dotnet test passed", parsed_trx))
+
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(ctx, "Verify all spec tests")
+
+    assert res.success is True
+    final_keys = [r["test_key"] for r in res.metadata["test_results"]]
+    assert final_keys == ["UT-01", "IT-01", "MT-01", "MT-03", "IT-06"]
+    assert "GET http://127.0.0.1:5177/health" in called_targets
+    assert "unexecuted" not in res.summary

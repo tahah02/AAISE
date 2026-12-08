@@ -354,13 +354,14 @@ export interface ProcessStatusResponse {
     started_at: string;
     log_count: number;
   };
-  channel_app?: ProcessStatusResponse;
-  frontend?: ProcessStatusResponse;
+  channel_app?: ProcessStatusResponse | null;
+  mock_vendor_api?: ProcessStatusResponse | null;
+  frontend?: ProcessStatusResponse | null;
 }
 
 export async function runProject(
   projectId: string,
-  subsystem: string = "channel-app"
+  subsystem: string = "all"
 ): Promise<ProcessStatusResponse> {
   const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/run`, {
     method: "POST",

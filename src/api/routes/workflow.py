@@ -1225,7 +1225,14 @@ def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)):
             }
         )
 
-    workspace_dir = Path("./workspace") / str(project_id)
+    git_service = GitService(db=db)
+    workspace_dir = Path(git_service.base_workspace_dir) / str(project_id)
+    if not workspace_dir.exists():
+        workspace_dir = Path("./workspace") / str(project_id)
+    if not workspace_dir.exists():
+        from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+        workspace_dir = ProjectProcessManager.get_instance().base_workspace_dir / str(project_id)
 
     if workspace_dir.exists():
         docs_dir = workspace_dir / "docs"
@@ -1248,32 +1255,41 @@ def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)):
                         }
                     )
 
-        channel_dir = workspace_dir / "channel-app"
+        import os
 
-        if channel_dir.exists():
-            import os
+        skip_dirs = {
+            ".git",
+            "node_modules",
+            ".next",
+            "bin",
+            "obj",
+            "__pycache__",
+            ".vs",
+            ".pytest_cache",
+        }
 
-            skip_dirs = {".git", "node_modules", ".next", "bin", "obj", "__pycache__", ".vs"}
-
-            for root, dirs, walk_files in os.walk(channel_dir):
+        for sub_name, ftype in (
+            ("mock-vendor-api", "MOCK_CODE"),
+            ("channel-app", "CODE"),
+            ("frontend", "FRONTEND_CODE"),
+        ):
+            sub_dir = workspace_dir / sub_name
+            if not sub_dir.exists():
+                continue
+            for root, dirs, walk_files in os.walk(sub_dir):
                 dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
-
                 for fname in walk_files:
                     if fname.startswith("."):
                         continue
-
                     p = Path(root) / fname
-
                     rel_p = str(p.relative_to(workspace_dir)).replace("\\", "/")
-
                     if rel_p not in seen_paths:
                         seen_paths.add(rel_p)
-
                         result.append(
                             {
                                 "id": str(uuid.uuid4()),
                                 "file_path": rel_p,
-                                "file_type": "CODE",
+                                "file_type": ftype,
                                 "created_at": None,
                             }
                         )

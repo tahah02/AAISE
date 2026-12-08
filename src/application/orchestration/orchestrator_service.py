@@ -19,6 +19,7 @@ from src.application.agents.mock_developer import MockVendorDeveloperAgent
 from src.application.agents.qa_engineer import QAEngineerAgent
 
 from src.application.agents.security_reviewer import SecurityReviewerAgent
+from src.application.prompt_engine import prompt_wrapper
 
 from src.domain.enums import AgentType, RepositoryType
 
@@ -74,35 +75,7 @@ class OrchestratorService:
 
     @staticmethod
     def _inspect_tdd_for_mock_vendor(tdd_text: str) -> bool:
-        if not tdd_text:
-            return False
-        lower = tdd_text.lower()
-        # 1. Explicit skip signals
-        if "agent 2" in lower and any(
-            k in lower for k in ("skipped", "not applicable", "bypassed", "excluded")
-        ):
-            return False
-        if "mock api developer" in lower and any(
-            k in lower for k in ("skipped", "not applicable", "bypassed", "excluded")
-        ):
-            return False
-        if "mock vendor" in lower and any(
-            k in lower for k in ("excluded", "not applicable", "bypassed", "none", "not required", "skipped")
-        ):
-            return False
-
-        # 2. Positive presence check: Does TDD define any third-party vendor APIs or external contracts?
-        vendor_indicators = (
-            "mock vendor",
-            "vendor api",
-            "external vendor",
-            "third-party api",
-            "third party api",
-            "upstream service",
-            "banking core",
-            "payment gateway",
-        )
-        return any(v in lower for v in vendor_indicators)
+        return not MockVendorDeveloperAgent.is_vendor_mock_skipped(tdd_text)
 
     def _get_enabled_agents(self, project_id: uuid.UUID) -> dict[str, bool]:
 
@@ -272,9 +245,13 @@ class OrchestratorService:
         if is_revision_intent:
             if any(k in cleaned_req for k in ("qa_verification", "test it again", "retest", "test again", "qa again", "run qa")):
                 is_qa_revision = True
+            elif "mock_development" in cleaned_req:
+                is_mock_revision = True
             elif "development" in cleaned_req:
                 is_dev_revision = True
-            elif "mock_development" in cleaned_req or "mock vendor" in cleaned_req:
+                if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
+                    is_mock_revision = True
+            elif "mock vendor" in cleaned_req or "mock-vendor-api" in cleaned_req:
                 is_mock_revision = True
             elif "security_audit" in cleaned_req or "security" in cleaned_req:
                 is_security_revision = True
@@ -331,10 +308,10 @@ class OrchestratorService:
             target_phase = "SPECIFICATION"
             if is_qa_revision:
                 target_phase = "QA_VERIFICATION"
-            elif is_dev_revision:
-                target_phase = "DEVELOPMENT"
             elif is_mock_revision:
                 target_phase = "MOCK_DEVELOPMENT"
+            elif is_dev_revision:
+                target_phase = "DEVELOPMENT"
             elif is_security_revision:
                 target_phase = "SECURITY_AUDIT"
             elif is_security_approved:
@@ -388,6 +365,23 @@ class OrchestratorService:
                 pass
 
         requires_mock = self._inspect_tdd_for_mock_vendor(tdd_existing_text)
+        if is_mock_revision:
+            requires_mock = True
+            enabled_agents[AgentType.MOCK_DEVELOPER.name] = True
+            enabled_agents["AGENT_2"] = True
+            cfg = (
+                self.db.query(ProjectAgentConfigORM)
+                .filter_by(project_id=project_id)
+                .filter(
+                    ProjectAgentConfigORM.agent_type.in_(
+                        [AgentType.MOCK_DEVELOPER.name, "AGENT_2", "AGENT2"]
+                    )
+                )
+                .first()
+            )
+            if cfg and not cfg.is_enabled:
+                cfg.is_enabled = True
+                self.db.flush()
 
         mock_repo_path = None
 
@@ -594,7 +588,23 @@ class OrchestratorService:
                     pass
             requires_mock = self._inspect_tdd_for_mock_vendor(fresh_tdd_text)
             s["requires_mock_vendor"] = requires_mock
-            if not requires_mock:
+            if requires_mock:
+                if s["enabled_agents"].get(AgentType.MOCK_DEVELOPER.name, False) or s["enabled_agents"].get("AGENT_2", False):
+                    if not s.get("mock_repo_path"):
+                        s["mock_repo_path"] = self.git_service.initialize_repository(
+                            project_id=project_id,
+                            repo_type=RepositoryType.MOCK_VENDOR_API,
+                            target_framework=project.target_framework,
+                        )
+                else:
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent2",
+                        "⚠️ **Agent 2 (Mock Vendor API Developer) is currently OFF** in Project Configuration even though the Technical Design requires a Mock Vendor API. Enable **Agent 2** in **Configure** before approving specs if you want `mock-vendor-api` generated.",
+                        metadata={"warning": True},
+                    )
+            else:
                 s["enabled_agents"][AgentType.MOCK_DEVELOPER.name] = False
                 s["enabled_agents"]["AGENT_2"] = False
                 s["mock_repo_path"] = None
@@ -698,22 +708,45 @@ class OrchestratorService:
                 self.db.commit()
                 return s
 
+            mock_framework = MockVendorDeveloperAgent.resolve_mock_framework(
+                tdd_content, project.target_framework
+            )
+
+            mock_repo_dir = Path(
+                self.git_service.get_repository_path(project_id, RepositoryType.MOCK_VENDOR_API)
+            )
+            if not (mock_repo_dir / ".git").exists():
+                s["mock_repo_path"] = self.git_service.initialize_repository(
+                    project_id=project_id,
+                    repo_type=RepositoryType.MOCK_VENDOR_API,
+                    target_framework=mock_framework,
+                )
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent2",
-                "Starting Mock Vendor API implementation and external contract simulation...",
+                f"Starting Mock Vendor API implementation ({mock_framework}) with dynamic port binding, Swagger & unit tests...",
             )
 
             ctx = _make_context(s, "Agent 2: Mock Vendor API Developer", "MOCK_DEVELOPMENT")
+            ctx.additional_metadata["mock_framework"] = mock_framework
 
-            mock_prompt = (
-                f"## Technical Design Document:\n\n{tdd_content}\n\n"
-                f"## Directive:\n"
-                f"Analyze the Technical Design Document above. Identify all third-party/external mock vendor specifications, "
-                f"endpoints, HTTP methods, request parameters, response schemas, and error behavior. "
-                f"Implement a standalone, runnable FastAPI mock vendor server that satisfies these external contracts."
+            test_spec_content = ""
+            test_spec_candidate = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
+            if test_spec_candidate.exists():
+                try:
+                    test_spec_content = test_spec_candidate.read_text(encoding="utf-8")
+                except Exception:
+                    pass
+
+            mock_prompt = prompt_wrapper.build_mock_developer_user_prompt(
+                workspace_tdd=tdd_content,
+                target_framework=mock_framework,
+                test_spec=test_spec_content,
             )
+            if is_mock_revision and user_requirement:
+                mock_prompt = f"{mock_prompt}\n\n## Revision Feedback:\n{user_requirement}"
 
             res = await agent2.execute(ctx, mock_prompt)
 
@@ -739,18 +772,62 @@ class OrchestratorService:
             s["current_phase"] = "MOCK_DEVELOPMENT"
 
             telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            mock_fw_label = res.metadata.get("effective_framework", mock_framework)
+            mock_build_ok = res.metadata.get("build_success", True)
+            mock_tests_ok = res.metadata.get("tests_passed", True)
+            mock_attempts = res.metadata.get("attempts", 1)
+            mock_swagger_verified = res.metadata.get("swagger_verified", False)
+            mock_swagger_url = res.metadata.get("swagger_url")
+            mock_all_ok = bool(mock_build_ok and mock_tests_ok)
+
+            if mock_all_ok:
+                swagger_line = (
+                    f"- **Live Swagger UI**: {mock_swagger_url} (`VERIFIED 200 OK` — ready for inspection)\n"
+                    if mock_swagger_verified and mock_swagger_url
+                    else f"- **Swagger Path**: `{'/swagger' if mock_fw_label == 'DOTNET_CSHARP' else '/docs'}` *(bound dynamically to next available port on launch)*\n"
+                )
+                mock_msg = (
+                    f"**Mock Vendor API Verified Successfully** (`{mock_fw_label}`, Attempt {mock_attempts}/3)\n\n"
+                    f"Standalone mock vendor service synthesized, compiled, and unit-tested in `mock-vendor-api/` (`{res.metadata.get('branch', 'mock-apis')}`).\n\n"
+                    f"- **Status**: `PASSED (Build & Unit Tests Verified)`\n"
+                    f"{swagger_line}"
+                    f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
+                )
+                mock_checklist = [
+                    f"Synthesized mock API endpoints in {mock_fw_label} (dynamic runtime port)",
+                    "Implemented Swagger UI, deterministic records & rejection states",
+                    "Verified compilation & unit tests: PASSED",
+                    "Committed changes to mock-vendor-api repository",
+                ]
+            else:
+                mock_log = (res.metadata.get("build_log") or "").strip()
+                mock_err_summary = mock_log[-800:] if mock_log else "Compilation or unit test errors detected."
+                mock_msg = (
+                    f"**Mock Vendor API Verification Failed** (`{mock_fw_label}`, Attempt {mock_attempts}/3)\n\n"
+                    f"Mock service code was synthesized, but build or unit tests failed:\n\n"
+                    f"```text\n{mock_err_summary}\n```\n\n"
+                    f"Human review required before proceeding to Agent 3."
+                )
+                mock_checklist = [
+                    f"Synthesized mock API endpoints in {mock_fw_label} (dynamic runtime port)",
+                    f"Build: {'PASSED' if mock_build_ok else 'FAILED'} | Unit Tests: {'PASSED' if mock_tests_ok else 'FAILED'}",
+                ]
 
             save_chat_message(
                 self.db,
                 project_id,
                 "agent2",
-                f"Mock Vendor API synthesized and committed to repository ({res.metadata.get('branch', 'mock-apis')}).",
+                mock_msg,
                 metadata={
-                    "checklist": [
-                        "Synthesized mock API endpoints in FastAPI",
-                        "Created schema-compliant responses & error states",
-                        "Committed changes to mock-vendor-api repository",
-                    ],
+                    "checklist": mock_checklist,
+                    "buildInfo": {
+                        "buildSuccess": mock_all_ok,
+                        "testsPassed": mock_tests_ok,
+                        "wasRepaired": res.metadata.get("was_repaired", False),
+                        "attempts": mock_attempts,
+                        "framework": mock_fw_label,
+                        "errorSummary": mock_err_summary if not mock_all_ok else None,
+                    },
                     "telemetry": telemetry,
                 },
             )
@@ -762,16 +839,22 @@ class OrchestratorService:
                     .first()
                 )
                 if not existing_app:
+                    if mock_all_ok:
+                        mock_prompt_text = f"Agent 2 has synthesized and verified the Mock Vendor API ({mock_fw_label}). Shall I proceed with Channel Application implementation?"
+                        mock_card_msg = "Human approval required to proceed with Channel Application implementation."
+                    else:
+                        mock_prompt_text = f"Mock Vendor API ({mock_fw_label}) build or unit tests FAILED after {mock_attempts} attempts. Reject with feedback to fix Agent 2 before proceeding to Agent 3."
+                        mock_card_msg = "Mock Vendor API verification FAILED — human review required before proceeding to Agent 3."
                     new_app = self.approval_engine.create_approval_request(
                         workflow_run_id=run.id,
                         gate_type="MOCK_DEVELOPMENT",
-                        prompt_text="Agent 2 has synthesized the Mock Vendor API. Shall I proceed with Channel Application implementation?",
+                        prompt_text=mock_prompt_text,
                     )
                     save_chat_message(
                         self.db,
                         project_id,
                         "agent2",
-                        "Human approval required to proceed with Channel Application implementation.",
+                        mock_card_msg,
                         metadata={
                             "isApprovalCard": True,
                             "approvalRequired": True,
@@ -779,6 +862,7 @@ class OrchestratorService:
                             "gateType": "MOCK_DEVELOPMENT",
                             "status": "PENDING",
                             "isApproved": False,
+                            "buildSuccess": mock_all_ok,
                         },
                     )
                 s["mock_approved"] = False
@@ -793,6 +877,13 @@ class OrchestratorService:
             if _is_run_cancelled():
                 s["is_cancelled"] = True
                 return s
+
+            try:
+                from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+                ProjectProcessManager.get_instance().stop_project(project_id)
+            except Exception:
+                pass
 
             app_dir = Path(s["workspace_path"]) / "channel-app"
 
@@ -892,12 +983,13 @@ class OrchestratorService:
                 err_lines = [
                     l.strip()
                     for l in build_log.splitlines()
-                    if "error CS" in l or "Error(s)" in l or "FAILED" in l or "error:" in l or "SyntaxError" in l
+                    if "error CS" in l or "Error(s)" in l or "FAILED" in l or "error:" in l or "SyntaxError" in l or "MSB" in l
                 ]
+                non_empty_tail = [l.strip() for l in build_log.splitlines() if l.strip()][-15:]
                 err_summary = (
-                    "\n".join(err_lines[:8])
+                    "\n".join(err_lines[:10])
                     if err_lines
-                    else "Compiler / syntax errors detected during build verification."
+                    else ("\n".join(non_empty_tail) if non_empty_tail else "Compiler / syntax errors detected during build verification.")
                 )
                 agent3_msg = (
                     f"**Build Verification Failed** (Attempt {attempts_taken}/3)\n\n"
@@ -938,16 +1030,22 @@ class OrchestratorService:
                     .first()
                 )
                 if not existing_app:
+                    if s["build_success"]:
+                        dev_prompt_text = "Agent 3 has completed the Channel Application implementation and verified the build. Shall I proceed with Independent QA testing?"
+                        dev_chat_msg = "Human approval required to proceed with Independent QA Verification."
+                    else:
+                        dev_prompt_text = "Agent 3 build verification FAILED with compiler errors after self-healing attempts. Review the diagnostics above and request fixes (Reject with feedback), or override to proceed."
+                        dev_chat_msg = "Build verification FAILED — human review required before proceeding to QA."
                     new_app = self.approval_engine.create_approval_request(
                         workflow_run_id=run.id,
                         gate_type="DEVELOPMENT",
-                        prompt_text="Agent 3 has completed the Channel Application implementation and verified the build. Shall I proceed with Independent QA testing?",
+                        prompt_text=dev_prompt_text,
                     )
                     save_chat_message(
                         self.db,
                         project_id,
                         "agent3",
-                        "Human approval required to proceed with Independent QA Verification.",
+                        dev_chat_msg,
                         metadata={
                             "isApprovalCard": True,
                             "approvalRequired": True,
@@ -955,6 +1053,7 @@ class OrchestratorService:
                             "gateType": "DEVELOPMENT",
                             "status": "PENDING",
                             "isApproved": False,
+                            "buildSuccess": s["build_success"],
                         },
                     )
                 s["code_approved"] = False
@@ -1401,11 +1500,17 @@ class OrchestratorService:
                 release_msg = f"Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
             else:
                 run.status = "COMPLETED"
-                repo_note = (
-                    "\n*(If pushing both repositories: `channel: <channel_repo_url> mock: <mock_vendor_url>`)*"
-                    if has_mock
-                    else ""
-                )
+                if has_mock:
+                    push_instructions = (
+                        "Use the independent **Channel Application** and **Mock Vendor API** inputs below to push either repository individually (in any order), or reply in chat:\n\n"
+                        "- `push channel: https://github.com/your-username/channel-app.git`\n"
+                        "- `push mock: https://github.com/your-username/mock-vendor-api.git`"
+                    )
+                else:
+                    push_instructions = (
+                        "Use the **Push to GitHub** input below, or reply with your repository URL:\n\n"
+                        "`push https://github.com/your-username/your-repo.git`"
+                    )
                 release_msg = (
                     f"### Release Promotion Completed Successfully!\n\n"
                     f"- **Release Tag**: `{manifest.release_tag}`\n"
@@ -1414,9 +1519,7 @@ class OrchestratorService:
                     f"- **Quality Gates**: Specifications, Implementation, Contract QA & Security Audit Verified [PASSED]\n\n"
                     f"---\n\n"
                     f"### Would you like to push this release to GitHub / GitLab?\n\n"
-                    f"To push the verified codebase directly to your remote repository, reply with your repository URL:\n\n"
-                    f"`push https://github.com/your-username/your-repo.git`{repo_note}\n\n"
-                    f"*(Or click the **Push to GitHub** button below)*"
+                    f"{push_instructions}"
                 )
 
             # Ensure primary integration branch 'develop' is checked out at release
@@ -1440,7 +1543,7 @@ class OrchestratorService:
                 )
             if has_mock:
                 readme_lines.append(
-                    "- `mock-vendor-api/`: Standalone FastAPI external mock vendor service."
+                    "- `mock-vendor-api/`: Standalone external mock vendor service (port 5100)."
                 )
             readme_lines.append(
                 "- `docs/`: Technical Design Document (TDD) and Test Specifications.\n"
@@ -1448,9 +1551,19 @@ class OrchestratorService:
 
             readme_lines.append("## Quick Start Guide\n")
             if has_mock:
-                readme_lines.append(
-                    "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\npip install -r requirements.txt\nuvicorn main:app --port 5100\n```\n"
-                )
+                mock_dir = workspace_dir / "mock-vendor-api"
+                if any(mock_dir.glob("*.csproj")):
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\ndotnet run --urls http://localhost:5100\n```\nSwagger UI: http://localhost:5100/swagger\n"
+                    )
+                elif (mock_dir / "package.json").exists():
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\nnpm install && npm start\n```\n"
+                    )
+                else:
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\npip install -r requirements.txt\nuvicorn main:app --port 5100\n```\nSwagger UI: http://localhost:5100/docs\n"
+                    )
 
             if any(k in tf for k in ("cs", "csharp", "dotnet", "net")):
                 readme_lines.append(
@@ -1503,7 +1616,11 @@ class OrchestratorService:
                 project_id,
                 "assistant",
                 release_msg,
-                metadata={"is_release_completed": True, "release_tag": manifest.release_tag},
+                metadata={
+                    "is_release_completed": True,
+                    "release_tag": manifest.release_tag,
+                    "has_mock_repo": bool(has_mock),
+                },
             )
 
             self.db.flush()

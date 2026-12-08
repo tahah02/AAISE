@@ -52,12 +52,16 @@ interface ChatPanelProps {
   gitPushUrl: string;
   setGitPushUrl: React.Dispatch<React.SetStateAction<string>>;
   isPushingGit: boolean;
+  mockGitPushUrl: string;
+  setMockGitPushUrl: React.Dispatch<React.SetStateAction<string>>;
+  isPushingMockGit: boolean;
+  hasMockRepo: boolean;
   onSendMessage: (e?: React.FormEvent) => void;
   onCancelWorkflow: () => void;
   onClearMessages: () => void;
   onApprove: (approvalId?: string) => void;
   onRequestChanges: (approvalId?: string, feedbackText?: string) => void;
-  onQuickGitPush: (explicitUrl?: string) => void;
+  onQuickGitPush: (explicitUrl?: string, targetRepo?: "channel" | "mock") => void;
 }
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({
@@ -76,6 +80,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   gitPushUrl,
   setGitPushUrl,
   isPushingGit,
+  mockGitPushUrl,
+  setMockGitPushUrl,
+  isPushingMockGit,
+  hasMockRepo,
   onSendMessage,
   onCancelWorkflow,
   onClearMessages,
@@ -377,10 +385,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           <div className="bg-black/60 rounded-lg p-2.5 text-rose-300 font-mono text-[11px] whitespace-pre-wrap overflow-x-auto max-h-48 scrollbar-thin scrollbar-thumb-rose-900 border border-rose-900/40 select-text leading-relaxed">
                             {m.buildInfo.errorSummary}
                           </div>
-                        ) : (
+                        ) : m.buildInfo.buildSuccess ? (
                           <div className="text-[11.5px] text-emerald-300/80 font-mono flex items-center gap-1.5">
                             <Check className="h-3 w-3 text-emerald-400" />
                             Compilation succeeded with exit code 0. Zero compiler errors detected.
+                          </div>
+                        ) : (
+                          <div className="text-[11.5px] text-rose-300/80 font-mono">
+                            Build or unit test verification failed. Review diagnostics above.
                           </div>
                         )}
                       </div>
@@ -554,47 +566,124 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Interactive GitHub Push Quick Action Card with Inline Input */}
-                    {(m.text?.includes("Would you like to push this release to GitHub") || (m as any).metadata?.is_release_completed) && (
-                      <div className="mt-3 pt-3 border-t border-slate-800 bg-gradient-to-r from-blue-950/40 via-cyan-950/20 to-transparent p-3.5 rounded-xl border border-blue-500/30">
-                        <div className="flex items-center gap-2.5 mb-2.5">
-                          <div className="h-7 w-7 rounded-lg bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400 shrink-0">
-                            <GitBranch className="h-4 w-4" />
+                    {/* Interactive GitHub Push Quick Action Card with Independent Channel & Mock Inputs */}
+                    {(m.text?.includes("Would you like to push this release to GitHub") || (m as any).is_release_completed || (m as any).metadata?.is_release_completed) && (() => {
+                      const showDualRepoInputs =
+                        Boolean((m as any).has_mock_repo) ||
+                        Boolean((m as any).metadata?.has_mock_repo) ||
+                        Boolean(m.text?.includes("mock:")) ||
+                        hasMockRepo;
+
+                      return (
+                        <div className="mt-3 pt-3 border-t border-slate-800 bg-gradient-to-r from-blue-950/40 via-cyan-950/20 to-transparent p-3.5 rounded-xl border border-blue-500/30 space-y-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="h-7 w-7 rounded-lg bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400 shrink-0">
+                              <GitBranch className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[12px] font-semibold text-white">Push Release to Remote Git</div>
+                              <div className="text-[10px] text-slate-400">
+                                {showDualRepoInputs
+                                  ? <>Independent remote push for <code className="text-cyan-300">channel-app</code> &amp; <code className="text-purple-300">mock-vendor-api</code> (<code className="text-slate-300">develop</code>)</>
+                                  : <>Upload verified branch <code className="text-cyan-300">develop</code> to GitHub / GitLab</>}
+                              </div>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <div className="text-[12px] font-semibold text-white">Push Release to Remote Git</div>
-                            <div className="text-[10px] text-slate-400">Upload verified branch <code className="text-cyan-300">develop</code> to GitHub / GitLab</div>
-                          </div>
-                        </div>
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                          <input
-                            type="text"
-                            value={gitPushUrl}
-                            onChange={(e) => setGitPushUrl(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && gitPushUrl.trim() && !isPushingGit) {
-                                onQuickGitPush();
-                              }
-                            }}
-                            placeholder="https://github.com/username/repository.git"
-                            className="flex-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-1.5 text-[12px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition font-mono"
-                          />
-                          <button
-                            type="button"
-                            disabled={!gitPushUrl.trim() || isPushingGit}
-                            onClick={() => onQuickGitPush()}
-                            className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer"
-                          >
-                            {isPushingGit ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Play className="h-3 w-3 fill-current" />
+
+                          {/* Row 1: Channel Application */}
+                          <div className="space-y-1">
+                            {showDualRepoInputs && (
+                              <div className="flex items-center justify-between text-[10.5px] px-0.5">
+                                <span className="font-semibold text-cyan-300 flex items-center gap-1.5">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                                  Channel Application
+                                  <code className="text-[10px] text-slate-400 font-mono">(channel-app)</code>
+                                </span>
+                                <span className="text-[10px] text-slate-500">Independent push</span>
+                              </div>
                             )}
-                            <span>{isPushingGit ? "Pushing..." : "Push to GitHub"}</span>
-                          </button>
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                              <input
+                                type="text"
+                                value={gitPushUrl}
+                                onChange={(e) => setGitPushUrl(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && gitPushUrl.trim() && !isPushingGit) {
+                                    onQuickGitPush(undefined, "channel");
+                                  }
+                                }}
+                                placeholder={
+                                  showDualRepoInputs
+                                    ? "https://github.com/username/channel-app.git"
+                                    : "https://github.com/username/repository.git"
+                                }
+                                className="flex-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-1.5 text-[12px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={!gitPushUrl.trim() || isPushingGit}
+                                onClick={() => onQuickGitPush(undefined, "channel")}
+                                className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-[11px] shadow-md shadow-cyan-950/50 transition shrink-0 cursor-pointer min-w-[122px]"
+                              >
+                                {isPushingGit ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Play className="h-3 w-3 fill-current" />
+                                )}
+                                <span>
+                                  {isPushingGit
+                                    ? "Pushing..."
+                                    : showDualRepoInputs
+                                    ? "Push Channel"
+                                    : "Push to GitHub"}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Row 2: Mock Vendor API (Independent) */}
+                          {showDualRepoInputs && (
+                            <div className="space-y-1 pt-2 border-t border-slate-800/70">
+                              <div className="flex items-center justify-between text-[10.5px] px-0.5">
+                                <span className="font-semibold text-purple-300 flex items-center gap-1.5">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-purple-400" />
+                                  Mock Vendor API
+                                  <code className="text-[10px] text-slate-400 font-mono">(mock-vendor-api)</code>
+                                </span>
+                                <span className="text-[10px] text-slate-500">Independent push</span>
+                              </div>
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={mockGitPushUrl}
+                                  onChange={(e) => setMockGitPushUrl(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && mockGitPushUrl.trim() && !isPushingMockGit) {
+                                      onQuickGitPush(undefined, "mock");
+                                    }
+                                  }}
+                                  placeholder="https://github.com/username/mock-vendor-api.git"
+                                  className="flex-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-3 py-1.5 text-[12px] text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition font-mono"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!mockGitPushUrl.trim() || isPushingMockGit}
+                                  onClick={() => onQuickGitPush(undefined, "mock")}
+                                  className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-[11px] shadow-md shadow-purple-950/50 transition shrink-0 cursor-pointer min-w-[122px]"
+                                >
+                                  {isPushingMockGit ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Play className="h-3 w-3 fill-current" />
+                                  )}
+                                  <span>{isPushingMockGit ? "Pushing..." : "Push Mock"}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 )}
 

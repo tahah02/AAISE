@@ -21,7 +21,12 @@ class PromptEngineWrapper:
             return vault.build_doc_reviewer_system_prompt(framework)
 
         elif atype in (AgentType.MOCK_DEVELOPER.value, "AGENT_2", "mock_developer"):
-            return vault.MOCK_DEVELOPER_SYSTEM_PROMPT
+            mock_framework = (
+                (context.additional_metadata.get("mock_framework") if context and context.additional_metadata else None)
+                or (context.target_framework if context else None)
+                or "PYTHON_FASTAPI"
+            )
+            return vault.get_mock_developer_prompt_for_framework(mock_framework)
 
         elif atype in (AgentType.MAIN_CODING.value, "AGENT_3", "main_coder"):
             effective_framework = (
@@ -88,8 +93,20 @@ class PromptEngineWrapper:
     # ------------------------------------------------------------------------
     # Agent 2: Mock Developer Helpers
     # ------------------------------------------------------------------------
-    def build_mock_developer_user_prompt(self, workspace_tdd: str) -> str:
-        return vault.build_mock_developer_user_prompt(workspace_tdd)
+    def build_mock_developer_user_prompt(
+        self,
+        workspace_tdd: str,
+        target_framework: str = "PYTHON_FASTAPI",
+        test_spec: str = "",
+    ) -> str:
+        return vault.build_mock_developer_user_prompt(
+            workspace_tdd=workspace_tdd,
+            target_framework=target_framework,
+            test_spec=test_spec,
+        )
+
+    def get_mock_developer_prompt_for_framework(self, target_framework: str) -> str:
+        return vault.get_mock_developer_prompt_for_framework(target_framework)
 
     # ------------------------------------------------------------------------
     # Agent 3: Main Coder Helpers

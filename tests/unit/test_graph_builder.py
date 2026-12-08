@@ -571,3 +571,60 @@ def test_pause_after_agent_5_security_reviewer():
     assert final_state.get("is_completed") is not True
 
 
+def test_route_entry_resumes_mock_development_directly_to_agent2():
+    visited_nodes = []
+
+    def make_fn(name):
+        def fn(state):
+            visited_nodes.append(name)
+            return {**state, "current_phase": name}
+        return fn
+
+    builder = WorkflowGraphBuilder(
+        doc_reviewer_fn=make_fn("doc_reviewer"),
+        mock_developer_fn=make_fn("mock_developer"),
+        main_coder_fn=make_fn("main_coder"),
+    )
+    graph = builder.build_graph()
+
+    state: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": "Requested Changes for MOCK_DEVELOPMENT: fix response schema",
+        "current_phase": "MOCK_DEVELOPMENT",
+        "spec_approved": True,
+        "mock_approved": False,
+        "requires_mock_vendor": True,
+        "enabled_agents": {"AGENT_1": True, "AGENT_2": True, "AGENT_3": True},
+    }
+    graph.invoke(state)
+    assert visited_nodes == ["mock_developer"]
+
+
+def test_code_approval_revision_for_mock_vendor_handoffs_to_agent2():
+    from src.infrastructure.orchestration.graph_builder import route_after_code_approval
+
+    # Mock-related feedback hands off to Agent 2 (mock_developer)
+    state_mock: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": "Beneficiary app",
+        "code_approved": False,
+        "code_approval_comments": "Implement the Mock Vendor Banking API in mock-vendor-api repo",
+        "enabled_agents": {"AGENT_1": True, "AGENT_2": True, "AGENT_3": True},
+    }
+    assert route_after_code_approval(state_mock) == "mock_developer"
+
+    # Normal channel-app feedback stays on Agent 3 (main_coder)
+    state_channel: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": "Beneficiary app",
+        "code_approved": False,
+        "code_approval_comments": "Fix DTO validation rule on email field",
+        "enabled_agents": {"AGENT_1": True, "AGENT_2": True, "AGENT_3": True},
+    }
+    assert route_after_code_approval(state_channel) == "main_coder"
+
+
+

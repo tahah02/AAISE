@@ -17,6 +17,316 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-07] Step 114: 1-to-1 Test Spec Fidelity, Full TDD Context Window & Complete Spec Coverage in QA (Completed)
+- **Problem**:
+  - `build_doc_reviewer_test_prompt()` (`vault.py` line 111) truncated `tech_design` at `6,000` characters (`tech_design[:6000]`), cutting off Section 3.2 Mock Vendor records so Agent 1 invented different sample accounts (`1234567890 / HBL`) in `XUNIT_TEST_SPEC.md` than those in `TECHNICAL_DESIGN.md` (`PK33SCBL...`).
+  - `MAIN_CODER_CSHARP_PROMPT` (`vault.py` line 417) contained a hardcoded `(e.g. ... UT-03 UTC DateTime Converter)` example, leading Agent 3 to substitute `UT06_UtcValueConverterConvertsCorrectly` instead of implementing `XUNIT_TEST_SPEC.md`'s actual `UT-06` scenario and to add `if (StatusCode == Conflict) return;` shortcuts in `IntegrationTests.cs`.
+  - `QAEngineerAgent` (`qa_engineer.py`) failed to normalize unhyphenated xUnit method names (`UT01_...` / `IT06_...`), filtered out non-HTTP xUnit `IT-*` tests (`IT-06` SQLite WAL check) via `.startswith("UT")`, and did not auto-backfill `MT-03` (`GET /health` on `mock-vendor-api`) when omitted by the QA LLM (`13/15` executed instead of `15/15`).
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Expanded `tech_design` window in `build_doc_reviewer_test_prompt()` from `6,000` to `20,000` characters so Agent 1 sees the entire `TECHNICAL_DESIGN.md` Section 3.2 dataset.
+    - Removed the misleading `UTC DateTime Converter` example in `MAIN_CODER_CSHARP_PROMPT` and added `STRICT 1-TO-1 SPEC SCENARIO FIDELITY` (every `UT-xx` and `IT-xx` must implement the exact scenario under that ID in `docs/XUNIT_TEST_SPEC.md`, forbidding fake-pass `if (StatusCode == Conflict) return;` shortcuts).
+    - Updated `QA_SYSTEM_PROMPT` to require exact `test_key` IDs (`IT-01..IT-xx`, `MT-01..MT-03` including `MT-03` `/health`).
+  - `src/application/agents/qa_engineer.py`:
+    - Updated `_parse_trx_file()` to normalize both hyphenated (`UT_01_Foo`) and compact (`UT01_Foo`, `IT06_Foo`) xUnit method names to canonical `UT-01` / `IT-06` keys and clean display titles, while preferring `channel-app.Tests.csproj` over `mock-vendor-api.Tests.csproj` in `_execute_cli_tests()`.
+    - Retained non-HTTP `IT-*` xUnit results (such as `IT-06` SQLite WAL check) alongside `UT-*` when merging with live HTTP results, auto-backfilled `MT-03` (`GET /health` on `mock-vendor-api`) when declared in `docs/XUNIT_TEST_SPEC.md`, and appended an honest spec-coverage note if any declared spec ID remains unexecuted.
+  - `tests/unit/test_prompt_engine.py` & `tests/unit/test_qa_engineer_agent.py`:
+    - Verified >6k char TDD preservation, `STRICT 1-TO-1 SPEC SCENARIO FIDELITY`, `UT01_`/`IT06_` TRX normalization, non-HTTP `IT-06` retention, and `MT-03` `/health` backfill.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v`: **10 passed in 0.08s**.
+  - `pytest tests/unit/test_qa_engineer_agent.py -v`: **9 passed in 6.12s**.
+
+---
+
+### [2026-12-07] Step 113: Independent Channel & Mock Vendor GitHub Push Inputs on Release Promotion Card (Completed)
+- **Problem**:
+  - At Release Promotion (`Push Release to Remote Git`), the chat card rendered only a single URL textbox and a single `Push to GitHub` button (`push <url>`). On dual-repository projects (`channel-app` + `mock-vendor-api`), submitting a single bare URL triggered the `Dual-Repository Ambiguity Guard` instead of letting users push `channel-app` and `mock-vendor-api` independently via separate URL boxes and buttons.
+- **Implemented Changes**:
+  - `frontend/components/chat/ChatPanel.tsx`:
+    - Upgraded the Release Git Push card to render two completely independent URL inputs and action buttons whenever a Mock Vendor repository is present (`has_mock_repo` metadata, `mock:` release hint, or `MOCK_CODE` / `mock-vendor-api/` project artifacts):
+      1. **Channel Application (`channel-app`)** input + **`Push Channel`** button (with its own independent loading spinner & disabled state).
+      2. **Mock Vendor API (`mock-vendor-api`)** input + **`Push Mock`** button (with its own independent loading spinner & disabled state).
+    - Preserved the clean single-row `Push to GitHub` layout for standalone projects without a Mock Vendor service.
+  - `frontend/app/page.tsx`:
+    - Added independent `mockGitPushUrl` / `isPushingMockGit` states alongside `gitPushUrl` / `isPushingGit`, cleared both on project switch, and updated `handleQuickGitPush(explicitUrl, targetRepo)` to dispatch unambiguous `push channel: <url>` or `push mock: <url>` commands independently in any order.
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Added `"has_mock_repo": bool(has_mock)` to release completion message metadata and updated release push instructions for dual vs standalone repositories.
+  - `tests/unit/test_git_push_dual_repo.py`:
+    - Added `test_independent_ui_push_channel_colon_then_push_mock_colon` verifying independent `push channel: <url>` and `push mock: <url>` execution when both repositories exist.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_git_push_dual_repo.py -v`: **7 passed in 5.68s**.
+
+---
+
+### [2026-12-07] Step 112: Startup DbInitializer Seed Isolation & Windows SQLite Temp-File `Pooling=False` Rule (Completed)
+- **Problem**:
+  - `MAIN_CODER_CSHARP_PROMPT` (`vault.py` line 402) instructed `DbInitializer.Initialize(db)` to seed 3–5 initial records on startup without forbidding TDD Section 3 / Mock Vendor test accounts, causing Agent 3 to pre-seed `PK11HABB0000123456789011` and `PK33SCBL0000001122334455` on startup so live QA `IT-01` hit `409 Conflict`.
+  - `MAIN_CODER_CSHARP_PROMPT` (`vault.py` line 420) omitted `;Pooling=False` on the temp-file SQLite connection string in the `SqlitePragmaInterceptor` unit test (`UT04`), causing Windows `Microsoft.Data.Sqlite` connection pooling to hold the `.db` handle open when `finally { File.Delete(dbPath); }` ran (`System.IO.IOException`).
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Updated line 402 (`DbInitializer` seed directive) with `CRITICAL SEED ISOLATION RULE` forbidding pre-seeding any account, email, code, or identifier from `TECHNICAL_DESIGN.md` Section 3 or `XUNIT_TEST_SPEC.md` (requiring non-overlapping `SEED*` identifiers).
+    - Updated line 420 (`SqlitePragmaInterceptor` unit test rule) to mandate `Data Source={dbPath};Pooling=False` and `try { File.Delete(dbPath); } catch (IOException) {}`.
+  - `src/application/agents/main_coder.py`: Updated self-healing rule #8 snippet to include `;Pooling=False`.
+  - `tests/unit/test_prompt_engine.py`: Verified `Pooling=False` and `CRITICAL SEED ISOLATION RULE` in compiled prompt output.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v`: **10 passed in 0.07s**.
+
+---
+
+### [2026-12-07] Step 111: Multi-Stage Agent 3 Self-Healing across App + Test Projects, Error Checklist Deduplication & Sync/Async GetAwaiter Rule (Completed)
+- **Problem**:
+  - In `dotnet build channel-app.sln`, MSBuild skips compiling `channel-app.Tests.csproj` whenever upstream `channel-app.csproj` fails on Attempt 1. With `max_healing_attempts = 3` (1 initial generation + 2 repair passes), Attempt 2 repaired `channel-app.csproj` and surfaced `channel-app.Tests` errors for the first time, leaving Attempt 3 only a single pass to fix multiple files (`DTOs/AddBeneficiaryRequest.cs` + `UnitTests.cs(77): await ctx.Database.EnsureCreated()`).
+  - Self-healing prompts also lacked a deduplicated error checklist, only matched failing filenames (`UnitTests.cs`) rather than referenced symbol stems (`AddBeneficiaryRequest`), and showed a singular `"path/to/ModifiedFile.cs"` JSON example that nudged smaller models into patching one file at a time.
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Increased `max_healing_attempts` from `3` to `5` (1 initial synthesis + up to 4 self-healing passes; zero extra cost when builds pass early).
+    - Added deduplicated `MANDATORY ERROR CHECKLIST` extracting unique `: error ` lines, included line-numbered snippets for both primary failing files and referenced symbol `.cs` files (up to 5 files), mandated fixing ALL listed errors across ALL affected files in a single multi-file JSON dictionary, and added explicit repair rule for `CS1061: 'bool'/'void' does not contain a definition for 'GetAwaiter'`.
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Added `EF CORE SYNC VS ASYNC GetAwaiter RULE` in `MAIN_CODER_CSHARP_PROMPT` forbidding `await ctx.Database.EnsureCreated();` (`bool`) and requiring `ctx.Database.EnsureCreated();` or `await ctx.Database.EnsureCreatedAsync();`.
+  - `tests/unit/test_main_coder_agent.py`:
+    - Added `test_main_coder_multi_stage_self_healing_resolves_app_then_test_project_errors`.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v`: **10 passed in 0.05s**.
+  - `pytest tests/unit/test_main_coder_agent.py -v`: **6 passed in 7.38s**.
+
+---
+
+### [2026-12-07] Step 110: Agent 3 C# SqlitePragmaInterceptor Unit-Test Compile Fix (CS7036 / CS0712 / CS0234 Prevention) (Completed)
+- **Problem**:
+  - When synthesizing `UT-03` / `UT-06` (`SqlitePragmaInterceptor` unit test) inside `channel-app.Tests/UnitTests.cs`, Agent 3 attempted to manually instantiate internal EF Core diagnostic structs/classes (`new ConnectionEndEventData(...)`, `new EventDefinition(...)`, `new DbContextEventData(...)`, and static `CoreEventId`), failing compilation across retries with `CS7036`, `CS0712`, and `CS0234`.
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Added `SQLITE PRAGMA INTERCEPTOR TEST RULE` to `MAIN_CODER_CSHARP_PROMPT` forbidding manual construction of `ConnectionEndEventData` / `EventDefinition` / `CoreEventId` and mandating verification through a real temp file-backed SQLite `DbContext` (`DbContextOptionsBuilder<AppDbContext>().UseSqlite(...).AddInterceptors(new SqlitePragmaInterceptor())` + `OpenConnectionAsync()` + `PRAGMA foreign_keys;` / `PRAGMA journal_mode;` query).
+  - `src/application/agents/main_coder.py`:
+    - Added explicit self-healing rule #6 instructing Agent 3 to replace manual `ConnectionEndEventData` / `CoreEventId` instantiation with a real file-backed SQLite `AppDbContext` + `AddInterceptors(new SqlitePragmaInterceptor())` whenever `CS7036`, `CS0712`, or `CS0234` appears.
+  - `tests/unit/test_prompt_engine.py`: Extended `test_qa_and_coder_prompts_prevent_truncation_and_addforwardedheaders_cs1061` to verify the compiled `SqlitePragmaInterceptor`, `AT LEAST FOUR (4)` mock records, and `DISTINCT RECORD` / `GET QUERY PARAMETERS` prompt directives.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v`: **10 passed in 0.07s**.
+  - `pytest tests/unit/test_main_coder_agent.py -v`: **5 passed in 6.90s**.
+
+---
+
+### [2026-12-07] Step 109: QA Per-Run SQLite DB Isolation, Multi-Record Mock Data Pool & Public-Access Consumed-Record Guard (Completed)
+- **Problem**:
+  - Within a single live QA run (`qa_engineer.py`), `TECHNICAL_DESIGN.md` only provisioned 2 valid (`200 OK`) deterministic mock vendor accounts while the integration suite executed 3 positive `POST /api/v1/beneficiaries` tests (`IT-01` Creation, `IT-02` Persistence, `IT-05` Unauthenticated Public Access). `IT-05` reused the account already inserted by `IT-02` milliseconds earlier in the same run, receiving a valid `409 Conflict` that QA falsely marked `FAILED`.
+  - Across consecutive QA attempts (`Attempt 1` → `Attempt 2` → `Attempt 3`) on the same project, runtime SQLite database files (`*.db`, `*.db-wal`, `*.db-shm`) in `channel-app/` were not cleaned before relaunching `channel-app`, causing `IT-01` and `IT-02` on Attempts 2 & 3 to also collide with Attempt 1's persisted rows (`409 Conflict`).
+  - On retry runs, Agent 4 occasionally emitted `GET /api/v1/vendor/accounts/verify` without query parameters in `"endpoint"`, triggering `400 Bad Request`.
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`:
+    - Before starting `channel-app` in `_execute_live_http_tests()`, stops any running `channel-app` process and deletes stale runtime SQLite files (`*.db`, `*.sqlite`, `*.sqlite3`, `*-wal`, `*-shm`, excluding `.git`/`bin`/`obj`/`node_modules`) so every QA run starts from a clean database state.
+    - Tracks normalized unique payload identities consumed by prior `200`/`201` `POST` calls within the same QA run (`consumed_post_identities`); if an `"unauthenticated" / "public access"` test (`exp_status` `200`/`201`, non-conflict) reuses an already-persisted synthetic record from the same run and receives `409` (confirming no `401`/`403` auth block), records it honestly as `PASSED` with explicit evidence.
+    - Appends URL-encoded query parameters to `curl_cmd` when `GET` requests supply dict `payload`.
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Updated `build_doc_reviewer_tdd_prompt()` to mandate **at least 4 distinct valid (`200 OK`)** synthetic mock records (plus `404` and `422` negative records) in Section 3 whenever `Mock Vendor API Required: YES`.
+    - Updated `QA_SYSTEM_PROMPT` to mandate a distinct synthetic record for every positive `201 Created` test (reusing a record only on explicit `409` duplicate tests) and to always embed query strings directly inside `"endpoint"` (with `"payload": null`) for `GET` endpoints.
+  - `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_live_http_resets_stale_sqlite_db_and_guards_consumed_public_access_record`.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_qa_engineer_agent.py tests/unit/test_prompt_engine.py -v`: **18 passed in 6.08s**.
+
+---
+
+### [2026-12-07] Step 108: Authentic Agent 4 Live Black-Box QA (4000-Token Truncation Fix & Unit+HTTP Merge) & Agent 3 Line-Numbered Self-Healing (Completed)
+- **Problem**:
+  - Agent 4 (`qa_engineer.py`) called the LLM with `max_tokens=4000` while `QA_SYSTEM_PROMPT` (`vault.py`) requested both `test_results` and full C# xUnit `test_files`. Completion hit `3,996 / 4,000` tokens, truncating the JSON so `results_list` parsed as `[]`, completely bypassing `_execute_live_http_tests()` and falling back to running only Agent 3's partial 9-test xUnit project (missing `IT-01..IT-03` and `MT-01..MT-03`).
+  - Agent 4 did not receive `docs/TECHNICAL_DESIGN.md`, risking endpoint/payload mismatches when Test Spec sample accounts differed from TDD Section 3.
+  - Agent 3 (`main_coder.py`) lacked line-numbered file snippets in its self-healing retry prompt and hallucinated non-existent `builder.Services.AddForwardedHeaders(...)` (CS1061 in .NET 8).
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`:
+    - Updated `QA_SYSTEM_PROMPT` to omit `test_files` and emit compact, pure black-box JSON `test_results` strictly aligned with TDD Section 3 routes, DTO schemas, and deterministic mock sample records.
+    - Updated Agent 1 Test Spec prompt to mandate 1-to-1 route, DTO property, and deterministic mock account alignment with TDD Section 3.
+    - Updated Agent 3 C# prompt to forbid non-existent `builder.Services.AddForwardedHeaders(...)` and enforce `builder.Services.Configure<ForwardedHeadersOptions>(...)`.
+  - `src/application/agents/qa_engineer.py`:
+    - Increased `max_tokens` from `4000` to `12000` (with compact JSON retry fallback if `results_list` is empty), passed `TECHNICAL_DESIGN.md` alongside `XUNIT_TEST_SPEC.md`, routed `/vendor/` as well as `/mock-vendor` & `MT-*` to `mock-vendor-api`, guarded against overwriting existing test projects, and merged isolated `UT-*` xUnit results with live HTTP `IT-*` / `MT-*` contract results.
+  - `src/application/agents/main_coder.py`: Added path normalization + basename deduplication, line-numbered failing file snippets on self-healing retries, and explicit `AddForwardedHeaders` → `Configure<ForwardedHeadersOptions>` CS1061 repair rule.
+  - `tests/unit/test_qa_engineer_agent.py` & `tests/unit/test_prompt_engine.py`: Added regression tests verifying TDD context injection, `UT-*` + live `MT-*`/`IT-*` merging, and prompt anti-truncation / CS1061 rules.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v -p no:langsmith`: **10 passed in 0.06s**.
+  - `pytest tests/unit/test_qa_engineer_agent.py tests/unit/test_main_coder_agent.py -v -p no:langsmith`: **12 passed in 8.58s**.
+
+---
+
+### [2026-12-07] Step 107: Dual-Repository Artifacts Listing & Dual-Service "Run Project" Button with Two Swagger URL Chips (Completed)
+- **Problem**:
+  - `GET /api/v1/workflow/{project_id}/artifacts` in `src/api/routes/workflow.py` only walked `channel-app/`, hiding all generated `mock-vendor-api/` files from the Artifacts panel.
+  - Clicking **Run Project** (`frontend/app/page.tsx` & `POST /api/v1/projects/{project_id}/run`) hardcoded `subsystem="channel-app"`, starting only `channel-app` without `mock-vendor-api` and showing only a single `:port` link in `TopHeader.tsx`.
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`: Extended `get_project_artifacts()` to walk `mock-vendor-api/` (`MOCK_CODE`), `channel-app/` (`CODE`), and `frontend/` (`FRONTEND_CODE`), skipping build/cache directories (`bin`, `obj`, `node_modules`, `.git`, `.vs`).
+  - `src/api/routes/projects.py`:
+    - Updated `POST /api/v1/projects/{project_id}/run` (default `subsystem="all"`) to launch `mock-vendor-api` first (when present) and then `channel-app` (auto-injecting `MockVendor__BaseUrl` / `MOCK_VENDOR_URL`), returning both `channel_app` and `mock_vendor_api` launch details (and cleanly running `mock-vendor-api` alone if clicked at the `MOCK_DEVELOPMENT` gate before Agent 3 runs).
+    - Updated `GET /api/v1/projects/{project_id}/status?subsystem=all` to return aggregate `status` alongside `channel_app`, `mock_vendor_api`, and `frontend`.
+  - `frontend/lib/api.ts`, `frontend/app/page.tsx`, & `frontend/components/layout/TopHeader.tsx`:
+    - Updated `runProject` and `pollStatus` to use `subsystem="all"` and track both Channel and Mock ports/URLs.
+    - Updated `TopHeader.tsx` to render two clickable Swagger URL chips (`Channel :<port> ↗` and `Mock :<port> ↗`) when both services are active, with a single Stop button terminating all project services.
+  - `tests/integration/test_project_runner_flow.py`: Added `test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files` and `test_run_project_starts_both_mock_and_channel_on_distinct_ports`.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/integration/test_project_runner_flow.py -v -p no:langsmith`: **6 passed in 15.84s**.
+
+---
+
+### [2026-12-07] Step 106: Mock Vendor C# csproj Test-Folder Exclusion (CS0246 'Fact' Fix) (Completed)
+- **Problem**:
+  - Generated `mock-vendor-api.csproj` had no `DefaultItemExcludes` for `mock-vendor-api.Tests/**`, so the web project compiled the xUnit test files without an xUnit reference (`CS0246: 'Fact' / 'FactAttribute' could not be found`, 12 errors). Self-healing only saw the test file and never fixed the csproj, failing all 3 attempts (live Project 17, `c3b2394e-d1df-4455-ba9e-3e10177f9484`).
+  - Agent 3's prompt already carried this rule (`channel-app.Tests/**`); Agent 2's prompt did not.
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`: Added MANDATORY `DefaultItemExcludes ... mock-vendor-api.Tests/**` rule to the C# Agent 2 prompt.
+  - `src/application/agents/mock_developer.py`: Added `ensure_csharp_test_exclusion()` (idempotent, code-level guard run before every C# build so a forgetful LLM cannot break the build), and attached the main `.csproj` content to self-healing retry prompts when the csproj appears in the error log.
+  - `tests/unit/test_mock_developer_agent.py`: Added `test_ensure_csharp_test_exclusion_injects_default_item_excludes` (injection + idempotency).
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `pytest tests/unit/test_mock_developer_agent.py tests/unit/test_prompt_engine.py -v -p no:langsmith`: **17 passed in 4.77s**.
+  - Real failing project re-verified with actual `dotnet`: `csproj patched: True`, `build_ok = True | tests_ok = True`, `Build succeeded. 0 Error(s)`, `Passed! - Failed: 0, Passed: 3, Total: 3`.
+
+---
+
+### [2026-12-07] Step 105: Fix Fake Agent 3 Message on MOCK_DEVELOPMENT, Fix Build Failure UI Text & Upgrade Agent 2 Surgical Self-Healing (Completed)
+- **Problem**:
+  - `src/api/routes/projects.py` line 874 checked `"DEVELOPMENT" in cp.checkpoint_key`, which falsely matched `"MOCK_DEVELOPMENT"` and injected a fabricated Agent 3 success message at the bottom of the chat even when Agent 3 had not run.
+  - `orchestrator_service.py` (`mock_node`) omitted `errorSummary` from `buildInfo`, and `ChatPanel.tsx` rendered green `"Compilation succeeded with exit code 0"` whenever `errorSummary` was absent—even when `buildSuccess === false`.
+  - Agent 2's self-healing retries asked the LLM to rewrite all files without showing the failing file's line-numbered contents, risking repeated syntax errors or duplicate files.
+- **Implemented Changes**:
+  - `src/api/routes/projects.py`: Changed `"DEVELOPMENT" in cp.checkpoint_key` to exact match `cp.checkpoint_key == "DEVELOPMENT"`.
+  - `src/application/orchestration/orchestrator_service.py` & `frontend/components/chat/ChatPanel.tsx`: Populated `errorSummary` and `wasRepaired` in `mock_node` `buildInfo`, and guarded `ChatPanel.tsx` to only display green success text when `m.buildInfo.buildSuccess` is `true`.
+  - `src/application/agents/mock_developer.py`:
+    - Normalized relative paths (stripping leading `mock-vendor-api/` and mapping bare basenames like `MockDtos.cs` back to existing subfolder paths like `DTOs/MockDtos.cs`) to guarantee zero duplicate files on self-healing patches.
+    - Attached exact line-numbered contents of failing file(s) plus existing repository file list to self-healing retry prompts, directing the LLM to patch ONLY the broken file(s) in-place.
+  - `tests/unit/test_mock_developer_agent.py`: Added `test_mock_developer_self_healing_patches_exact_file_without_duplicates` verifying exact-line retry diagnostics, zero duplicate files, and Attempt 2 auto-repair.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_mock_developer_agent.py -v -p no:langsmith`: **7 passed in 5.45s**.
+
+---
+
+### [2026-12-07] Step 104: Fix New Project Stale Agent 2 Toggle Leak & Explicit Disabled-Agent Warning (Completed)
+- **Problem**:
+  - In `frontend/app/page.tsx` (`handleCreateProject`), clicking `+ New Project` forwarded the previously selected project's `agentToggles` state (which had `agent2: false` on standalone projects) to `createProject(...)`, causing newly created projects to inherit `AGENT_2 = OFF` before any TDD was generated.
+  - When a TDD required a Mock Vendor API while `AGENT_2` was disabled in project config, `doc_node` skipped initializing `mock-vendor-api` silently without notifying the user.
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`: Replaced inherited `agentToggles` in `handleCreateProject` with fresh defaults (`{ agent1: true, agent2: true, agent3: true, agent4: true, agent5: true }`) and synced local `agentToggles` state on creation.
+  - `src/application/orchestration/orchestrator_service.py`: Added an explicit chat warning in `doc_node` whenever `requires_mock == True` while `AGENT_2` is disabled in Project Configuration.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_graph_builder.py -v -p no:langsmith`: **15 passed in 0.58s**.
+
+---
+
+### [2026-12-07] Step 103: Full Regression Verification & Live Server Startup (Completed)
+- **Objective**:
+  - Execute full regression verification across all modified prompt engine, graph orchestration, process manager, and agent suites, confirm compiled `vault.pyc` integrity, and start the live FastAPI backend (`8081`) for immediate testing with Next.js frontend (`8080`).
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --verify`: `[VERIFIED] PromptEngineWrapper successfully loaded system prompts from compiled vault.`
+  - `pytest tests/unit/test_prompt_engine.py tests/unit/test_graph_builder.py tests/unit/test_process_manager.py -v -p no:langsmith`: **33 passed in 7.15s**.
+  - `pytest tests/unit/test_mock_developer_agent.py tests/unit/test_main_coder_agent.py tests/unit/test_qa_engineer_agent.py -v -p no:langsmith`: **17 passed in 9.09s**.
+  - Combined unit regression total across all 6 modified suites: **50 passed, 0 failed**.
+  - Live FastAPI Backend (`http://127.0.0.1:8081`, PID `8752`, `task-8248`): Running and serving live `200 OK` requests to Next.js Frontend (`http://localhost:8080`).
+
+---
+
+### [2026-12-07] Step 102: Smart Development Revision Handoff to Agent 2 & MOCK_DEVELOPMENT Resumption Fix (Completed)
+- **Problem**:
+  - `graph_builder.py`'s `route_entry()` did not handle `current_phase == "MOCK_DEVELOPMENT"`, causing `MOCK_DEVELOPMENT` revision resumptions to fall back to `doc_reviewer` (Agent 1) instead of `mock_developer` (Agent 2).
+  - `orchestrator_service.py` checked `"development" in cleaned_req` BEFORE `"mock_development" in cleaned_req` — since `"development"` is a substring of `"mock_development"`, `MOCK_DEVELOPMENT` revisions were misclassified as `is_dev_revision`.
+  - `code_approval_gate` had no conditional edge to `mock_developer`, preventing `DEVELOPMENT` rejections that request `mock-vendor-api` work from handing off to Agent 2.
+- **Implemented Changes**:
+  - `src/infrastructure/orchestration/graph_builder.py`:
+    - Added explicit `if phase == "MOCK_DEVELOPMENT":` branch in `route_entry()` routing straight to `mock_developer`.
+    - Updated `route_after_code_approval()` and `code_approval_gate` conditional edges to hand off to `mock_developer` when `code_approval_comments` explicitly request `mock-vendor-api` / `mock vendor` / `mock api` work.
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Checked `"mock_development"` before `"development"`, detected mock-vendor requests inside `DEVELOPMENT` revisions, prioritized `target_phase = "MOCK_DEVELOPMENT"`, and automatically re-enabled `AGENT_2` in state and DB when a mock revision is explicitly requested.
+  - `tests/unit/test_graph_builder.py`: Added 2 regression tests (`test_route_entry_resumes_mock_development_directly_to_agent2` and `test_code_approval_revision_for_mock_vendor_handoffs_to_agent2`).
+- **Verification Evidence**:
+  - `pytest tests/unit/test_graph_builder.py -v -p no:langsmith`: **15 passed in 0.64s**.
+
+---
+
+### [2026-12-07] Step 101: Dual-Server ProcessManager, Agent 2 Live Swagger Smoke Check & Agent 4 Concurrent Dual-Server QA Orchestration (Completed)
+- **Problem**:
+  - `ProjectProcessManager` only supported `channel-app` and `frontend`, could not launch `mock-vendor-api` on dynamically assigned free ports, and did not auto-inject `MockVendor__BaseUrl` / `MOCK_VENDOR_URL` into `channel-app`.
+  - Agent 2 did not perform a live runtime Swagger/health check after build and unit tests passed.
+  - Agent 4 (`qa_engineer.py`) only launched `channel-app` during live HTTP tests (causing `502 Bad Gateway` on mock vendor calls) and only randomized `email` fields (missing other unique fields on standalone APIs).
+- **Implemented Changes**:
+  - `src/infrastructure/execution/process_manager.py`:
+    - Added `subsystem="mock-vendor-api"` launch resolution using `find_available_port(5100)` with disk-level auto-detection (`*.csproj` → `dotnet run --urls`, `package.json`/`server.js` → `npm start`, `main.py` → `uvicorn`) enabling both same-stack and mixed-stack runs.
+    - Fixed `frontend` branch condition so `subsystem="mock-vendor-api"` is never hijacked when `frontend/` exists.
+    - Auto-injected `MockVendor__BaseUrl` and `MOCK_VENDOR_URL` when starting `channel-app` alongside a running `mock-vendor-api` (plus optional `extra_env`), and guarded `_log_reader` from falsely marking live processes `STOPPED` while `process.poll() is None`.
+  - `src/application/agents/mock_developer.py` & `src/application/orchestration/orchestrator_service.py`: Added `_verify_mock_live_swagger()` live health + Swagger/OpenAPI verification and surfaced verified live Swagger URL on the `MOCK_DEVELOPMENT` card.
+  - `src/application/agents/qa_engineer.py`:
+    - Updated `_execute_live_http_tests()` to start `mock-vendor-api` first (if present), probe `/health`, inject its dynamic URL into `channel-app`, route `MT-*` / `/mock-vendor` contract tests directly to `mock-vendor-api`, generalize unique-field payload randomization for standalone CRUD (while preserving deterministic mock lookup fields when `mock-vendor-api` is active), and stop both servers cleanly in `finally:`.
+  - `tests/unit/test_process_manager.py` & `tests/unit/test_qa_engineer_agent.py`: Added 5 new unit tests covering multi-framework mock launch, mixed-stack disk detection, dynamic URL injection, and dual-server QA orchestration.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_process_manager.py -v -p no:langsmith`: **9 passed in 6.48s**.
+  - `pytest tests/unit/test_qa_engineer_agent.py -v -p no:langsmith`: **6 passed in 5.58s**.
+
+---
+
+### [2026-12-07] Step 100: Dynamic Port Enforcement in Mock Prompts, Agent 3 Stale Orphan Cleanup & Windows MSB3026 Lock Protection (Completed)
+- **Problem**:
+  - Mock vendor prompts mentioned a fixed `"port 5100"`, risking hardcoded `UseUrls(...)` or fixed port bindings that prevent `ProjectProcessManager`'s `find_available_port()` from assigning free ports dynamically.
+  - During `DEVELOPMENT` revisions, Agent 3 left behind stale renamed `.cs` files (e.g. `Services/VendorBankingService.cs` alongside `Services/VendorBankingClient.cs`), causing duplicate type/compilation issues.
+  - Active running `channel-app.exe` processes caused Windows `MSB3026` file lock failures on rebuilds, and build failure summaries truncated the tail of `build_output` (dropping actual error lines).
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + `vault.pyc`: Replaced fixed-port wording in Agent 1, Agent 2 (C#, Python, Node), and user directives with explicit `DYNAMIC PORT RULE` (never hardcode fixed ports; always bind dynamically via `--urls` / `ASPNETCORE_URLS` / `PORT`, using `5100` only as local manual fallback).
+  - `src/application/agents/main_coder.py`:
+    - Stopped active project processes via `ProjectProcessManager.get_instance().stop_project(context.project_id)` before synthesis/build.
+    - Added stale orphan `.cs` file cleanup on full-project rewrites (attempt 1 when `Program.cs` + `*.csproj` are emitted), preserving `.git`, `app.db`, `.sln`, and untouched `Tests/` when not rewritten.
+    - Retained tail of build diagnostics (`build_output[-3000:]`) instead of prefix `[:2000]`.
+  - `src/application/orchestration/orchestrator_service.py`: Stopped active project processes at `code_node` entry, removed hardcoded `port 5100` from `mock_node` status cards, and preserved last 15 lines of `build_log` as error summary fallback.
+  - `tests/unit/test_prompt_engine.py` & `tests/unit/test_main_coder_agent.py`: Added tests asserting `DYNAMIC PORT RULE` across all 3 Agent 2 frameworks and orphan `.cs` cleanup on full rewrite.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS] Compiled vault.py -> vault.pyc (Optimization level 2)` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v -p no:langsmith`: **9 passed in 0.06s**.
+  - `pytest tests/unit/test_main_coder_agent.py -v -p no:langsmith`: **5 passed in 7.16s**.
+
+---
+
+### [2026-12-07] Step 99: Multi-Framework Agent 2 (C# / Python / Node), Dual-Repo Prompts, Mixed-Stack Support & Mock Build/Test Verification (Completed)
+- **Problem**:
+  - Agent 1's TDD prompt allowed `MockVendorController` to be designed inside the `channel-app` monolith and did not declare an explicit `Mock Vendor API Required` / `Mock Vendor Framework` header or Mock Test Cases (`MT-01..MT-03`).
+  - Agent 2 was hardcoded to Python FastAPI across `vault.py`, `wrapper.py`, `mock_developer.py`, and `orchestrator_service.py` (lines 705, 740, 1440), capped at 4000 tokens, did not read `XUNIT_TEST_SPEC.md`, and committed mock code without compilation or unit test verification.
+  - Agent 3's C# prompt risked `CS1061` (`MvcOptions.JsonSerializerOptions`, `UseForwardedHeaders`), defaulted `MockVendor:BaseUrl` to `5001` in generated apps, and retained hardcoded `Student` domain examples.
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py`:
+    - Added mandatory `## 0. Topology & Mock Vendor Scope` header (`Mock Vendor API Required: YES/NO`, `Mock Vendor Framework: DOTNET_CSHARP | PYTHON_FASTAPI | NODE_EXPRESS`) and strict dual-repo separation rules (`channel-app` port `5001`, `mock-vendor-api` port `5100`) to Agent 1 TDD prompt.
+    - Added `Mock Vendor API Tests (MT-01..MT-03)` directive to Agent 1 Test Spec prompt.
+    - Implemented multi-framework Agent 2 prompts (`MOCK_DEVELOPER_CSHARP_PROMPT`, `MOCK_DEVELOPER_PYTHON_PROMPT`, `MOCK_DEVELOPER_NODE_PROMPT`) with unconditional Swagger UI, `/health`, deterministic synthetic data + rejections, and executable unit tests (`mock-vendor-api.Tests/`, `test_mock_api.py`, `server.test.js`), plus `get_mock_developer_prompt_for_framework()` and framework-aware `build_mock_developer_user_prompt()`.
+    - Hardened Agent 3 C# prompt: `.AddJsonOptions(...)` & `UseForwardedHeaders` CS1061 rules, mandatory `MockVendor:BaseUrl` default `http://localhost:5100`, and removed hardcoded `Student` domain names.
+  - `src/application/prompt_engine/wrapper.py` & `__init__.py`: Dynamic framework resolution for Agent 2 respecting mixed-stack `additional_metadata["mock_framework"]` overrides.
+  - `src/application/agents/mock_developer.py`: Added deterministic `Mock Vendor API Required: YES/NO` check, mixed-stack `resolve_mock_framework()`, reading of both TDD + `XUNIT_TEST_SPEC.md`, `max_tokens=16000`, and `_verify_mock_build_and_tests()` with 3-attempt self-healing loop (`dotnet build` + `dotnet test`, `py_compile` + `pytest`, `node --check` + `node --test`).
+  - `src/application/orchestration/orchestrator_service.py`: Removed all hardcoded FastAPI strings in `mock_node` and release README, passed TDD + Test Spec + resolved `mock_framework` to Agent 2, and added honest `MOCK_DEVELOPMENT` approval card messaging when build/tests fail.
+  - Recompiled `src/application/prompt_engine/vault.pyc` via `scripts/lock_prompts.py --compile`.
+  - Updated `tests/unit/test_prompt_engine.py` and `tests/unit/test_mock_developer_agent.py`.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: `[SUCCESS] Compiled vault.py -> vault.pyc (Optimization level 2)` & `[VERIFIED]`.
+  - `pytest tests/unit/test_prompt_engine.py -v -p no:langsmith`: **9 passed in 0.06s**.
+  - `pytest tests/unit/test_mock_developer_agent.py -v -p no:langsmith`: **6 passed in 4.52s**.
+
+---
+
+### [2026-12-07] Step 98: Fix Mock Vendor False-Skip Detection, Dynamic Mock Repo Initialization & Honest Build Failure Approval Card (Completed)
+- **Problem**:
+  - `OrchestratorService._inspect_tdd_for_mock_vendor()` and `MockVendorDeveloperAgent.is_vendor_mock_skipped()` matched `"mock vendor"` anywhere in the TDD combined with `"bypassed"` / `"none"` / `"not applicable"` anywhere else in the document (e.g. `Authentication: Public / Unauthenticated API (Bypassed)` in Project 17's TDD). This caused false-negative detection (`requires_mock_vendor = False`) and silently persisted `AGENT_2.is_enabled = False` in SQLite, completely bypassing Agent 2.
+  - On fresh projects where `TECHNICAL_DESIGN.md` did not yet exist before Agent 1 ran, `mock-vendor-api` Git repository was never initialized after TDD generation confirmed mock vendor APIs were required.
+  - At the `DEVELOPMENT` human approval gate, `orchestrator_service.py` hardcoded *"Agent 3 has completed the Channel Application implementation and verified the build"* even when `build_success == False`.
+- **Implemented Changes**:
+  - `src/application/agents/mock_developer.py`: Replaced global substring skip check with sentence-scoped regex patterns (`_MOCK_SKIP_PATTERNS`) so unrelated sections like `Authentication: Bypassed` cannot skip Agent 2, and added positive indicators (`1link`, `core banking`, `external mock`, `mock endpoint`).
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Delegated `_inspect_tdd_for_mock_vendor()` to `not MockVendorDeveloperAgent.is_vendor_mock_skipped(tdd_text)` (single source of truth).
+    - Initialized `RepositoryType.MOCK_VENDOR_API` dynamically in `doc_node` when `requires_mock` is `True` (and defensively in `mock_node` before `agent2.execute()`).
+    - Updated `DEVELOPMENT` approval card `prompt_text` and chat message to honestly report build failure when `s["build_success"]` is `False`.
+  - `tests/unit/test_mock_developer_agent.py`: Added regression tests verifying TDDs with `Authentication: Public / Unauthenticated API (Bypassed)` + Mock Vendor API are NOT skipped, while explicit exclusions (`Mock Vendor API: None`, `no external vendor`) ARE skipped.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_mock_developer_agent.py -v -p no:langsmith`: **5 passed in 5.82s** (0 failures).
+  - Live check on Project 17 TDD (`workspace/796d7be2-144e-45b9-a4e4-1268cba26224/docs/TECHNICAL_DESIGN.md`): `Project 17 requires_mock_vendor = True` (was `False` before fix).
+
+---
+
 ### [2026-11-30] Step 97: Prompt Engine Unit Test Suite & Client Compilation Locking Utility (Completed)
 - **Objective**:
   - Implement comprehensive automated unit testing for the prompt engine and deliver a locking script to package/compile `vault.py` into bytecode/binaries for client distributions.

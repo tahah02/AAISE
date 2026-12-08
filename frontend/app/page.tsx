@@ -139,6 +139,8 @@ export default function WorkspacePage() {
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
   const [gitPushUrl, setGitPushUrl] = useState("");
   const [isPushingGit, setIsPushingGit] = useState(false);
+  const [mockGitPushUrl, setMockGitPushUrl] = useState("");
+  const [isPushingMockGit, setIsPushingMockGit] = useState(false);
   const [expandedDocMessages, setExpandedDocMessages] = useState<Record<string, boolean>>({});
 
   const toggleDocExpanded = (msgId: string) => {
@@ -220,19 +222,22 @@ export default function WorkspacePage() {
   const [isStartingRun, setIsStartingRun] = useState(false);
   const [runningUrl, setRunningUrl] = useState<string | null>(null);
   const [runningPort, setRunningPort] = useState<number | null>(null);
+  const [mockRunningUrl, setMockRunningUrl] = useState<string | null>(null);
+  const [mockRunningPort, setMockRunningPort] = useState<number | null>(null);
 
   const pollStatus = async (projectId: string) => {
     try {
-      const res = await fetchProjectStatus(projectId, "channel-app");
-      if (res.status === "RUNNING" || res.status === "ALREADY_RUNNING") {
-        setIsRunning(true);
-        setRunningUrl(res.url || (res.port ? `http://localhost:${res.port}` : null));
-        setRunningPort(res.port || null);
-      } else {
-        setIsRunning(false);
-        setRunningUrl(null);
-        setRunningPort(null);
-      }
+      const res = await fetchProjectStatus(projectId, "all");
+      const ch = res.channel_app;
+      const mk = res.mock_vendor_api;
+      const chActive = ch?.status === "RUNNING" || ch?.status === "ALREADY_RUNNING";
+      const mkActive = mk?.status === "RUNNING" || mk?.status === "ALREADY_RUNNING";
+
+      setRunningPort(chActive ? ch?.port || null : null);
+      setRunningUrl(chActive ? ch?.url || (ch?.port ? `http://localhost:${ch.port}` : null) : null);
+      setMockRunningPort(mkActive ? mk?.port || null : null);
+      setMockRunningUrl(mkActive ? mk?.url || (mk?.port ? `http://localhost:${mk.port}` : null) : null);
+      setIsRunning(Boolean(chActive || mkActive));
     } catch {
       setIsRunning(false);
     }
@@ -262,14 +267,32 @@ export default function WorkspacePage() {
     if (!selectedProject?.id || isStartingRun) return;
     setIsStartingRun(true);
     try {
-      const res = await runProject(selectedProject.id, "channel-app");
-      if (res.status === "RUNNING" || res.status === "ALREADY_RUNNING") {
+      const res = await runProject(selectedProject.id, "all");
+      const ch = res.channel_app;
+      const mk = res.mock_vendor_api;
+      const chInfo = ch?.info || ch;
+      const mkInfo = mk?.info || mk;
+      const chActive = ch?.status === "RUNNING" || ch?.status === "ALREADY_RUNNING";
+      const mkActive = mk?.status === "RUNNING" || mk?.status === "ALREADY_RUNNING";
+
+      if (chActive || mkActive || res.status === "RUNNING" || res.status === "ALREADY_RUNNING") {
         setIsRunning(true);
-        const info = res.info;
-        const port = info?.port || res.port;
-        const url = info?.url || res.url;
-        setRunningPort(port || null);
-        setRunningUrl(url || (port ? `http://localhost:${port}` : null));
+        if (chActive && chInfo) {
+          const p = chInfo.port;
+          setRunningPort(p || null);
+          setRunningUrl(chInfo.url || (p ? `http://localhost:${p}` : null));
+        } else {
+          setRunningPort(null);
+          setRunningUrl(null);
+        }
+        if (mkActive && mkInfo) {
+          const mp = mkInfo.port;
+          setMockRunningPort(mp || null);
+          setMockRunningUrl(mkInfo.url || (mp ? `http://localhost:${mp}` : null));
+        } else {
+          setMockRunningPort(null);
+          setMockRunningUrl(null);
+        }
       }
     } catch (e: any) {
       alert(`Could not start project: ${e.message || e}`);
@@ -285,6 +308,8 @@ export default function WorkspacePage() {
       setIsRunning(false);
       setRunningUrl(null);
       setRunningPort(null);
+      setMockRunningUrl(null);
+      setMockRunningPort(null);
     } catch (e: any) {
       alert(`Could not stop project: ${e.message || e}`);
     }
@@ -342,6 +367,8 @@ export default function WorkspacePage() {
     setMessages([]);
     setArtifacts([]);
     setCodeDiff("");
+    setGitPushUrl("");
+    setMockGitPushUrl("");
     setCurrentRunId(null);
     setActiveApprovalId(null);
     setSelectedProject(p);
@@ -379,7 +406,9 @@ export default function WorkspacePage() {
     if (name !== null) {
       const finalName = name.trim() || defaultName;
       try {
-        const p = await createProject(finalName, undefined, undefined, undefined, agentToggles);
+        const freshDefaults = { agent1: true, agent2: true, agent3: true, agent4: true, agent5: true };
+        const p = await createProject(finalName, undefined, undefined, undefined, freshDefaults);
+        setAgentToggles(freshDefaults);
         setProjects((prev) => [p, ...prev]);
         handleSelectProject(p);
         setShowProjectMenu(false);
@@ -390,12 +419,20 @@ export default function WorkspacePage() {
     }
   };
 
-  const handleQuickGitPush = async (explicitUrl?: string) => {
-    const rawUrl = (explicitUrl || gitPushUrl || "").trim();
+  const handleQuickGitPush = async (explicitUrl?: string, targetRepo: "channel" | "mock" = "channel") => {
+    const isMockTarget = targetRepo === "mock";
+    const sourceUrl = explicitUrl || (isMockTarget ? mockGitPushUrl : gitPushUrl) || "";
+    const rawUrl = sourceUrl.trim();
     if (!rawUrl) return;
 
-    const pushCommand = rawUrl.startsWith("push") ? rawUrl : `push ${rawUrl}`;
-    setIsPushingGit(true);
+    const cleanedUrl = rawUrl.replace(/^push\s+/i, "").replace(/^(?:channel|mock|vendor|app|main)\s*[:=]\s*/i, "").trim();
+    const pushCommand = isMockTarget ? `push mock: ${cleanedUrl}` : `push channel: ${cleanedUrl}`;
+
+    if (isMockTarget) {
+      setIsPushingMockGit(true);
+    } else {
+      setIsPushingGit(true);
+    }
     setIsSubmitting(false);
 
     const userMsg: ChatMessage = {
@@ -426,7 +463,11 @@ export default function WorkspacePage() {
     } catch (err: any) {
       alert("Git push failed: " + (err?.message || err));
     } finally {
-      setIsPushingGit(false);
+      if (isMockTarget) {
+        setIsPushingMockGit(false);
+      } else {
+        setIsPushingGit(false);
+      }
       setIsSubmitting(false);
     }
   };
@@ -455,6 +496,8 @@ export default function WorkspacePage() {
     setMessages((prev) => (isSubmitting && prev.length > 0 ? prev : []));
     setArtifacts([]);
     setCodeDiff("");
+    setGitPushUrl("");
+    setMockGitPushUrl("");
     setCurrentRunId(null);
     setActiveApprovalId(null);
     setIsWorkflowRunning(false);
@@ -1059,6 +1102,8 @@ export default function WorkspacePage() {
           isRunning={isRunning}
           runningPort={runningPort}
           runningUrl={runningUrl}
+          mockRunningPort={mockRunningPort}
+          mockRunningUrl={mockRunningUrl}
           isStartingRun={isStartingRun}
           onRunProject={handleRunProject}
           onStopProject={handleStopProject}
@@ -1098,6 +1143,10 @@ export default function WorkspacePage() {
             gitPushUrl={gitPushUrl}
             setGitPushUrl={setGitPushUrl}
             isPushingGit={isPushingGit}
+            mockGitPushUrl={mockGitPushUrl}
+            setMockGitPushUrl={setMockGitPushUrl}
+            isPushingMockGit={isPushingMockGit}
+            hasMockRepo={artifacts.some((a) => a.file_type === "MOCK_CODE" || (a.file_path || "").startsWith("mock-vendor-api/"))}
             onSendMessage={handleSendMessage}
             onCancelWorkflow={handleCancelWorkflow}
             onClearMessages={() => setMessages([])}
