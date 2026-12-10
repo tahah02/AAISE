@@ -12,7 +12,11 @@ from sqlalchemy.orm import Session
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
-from src.domain.text_utils import extract_json_object
+from src.domain.text_utils import (
+    build_surgical_patch_section,
+    extract_json_object,
+    load_existing_codebase_context,
+)
 from src.domain.tools import execute_file_write, get_file_write_tool
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -354,6 +358,18 @@ class MockVendorDeveloperAgent(BaseAgent):
             base_branch="develop",
         )
 
+        existing_paths, codebase_snapshot = load_existing_codebase_context(mock_repo_path)
+        is_patch_mode = bool(existing_paths)
+        if is_patch_mode:
+            user_prompt = (
+                f"{user_prompt}\n\n"
+                + build_surgical_patch_section(
+                    repo_label="mock-vendor-api",
+                    existing_paths=existing_paths,
+                    snapshot=codebase_snapshot,
+                )
+            )
+
         messages = self.build_initial_messages(context, user_prompt)
         max_attempts = 3
         artifacts: list[str] = []
@@ -383,7 +399,8 @@ class MockVendorDeveloperAgent(BaseAgent):
 
             files_dict = OutputGuardrailService.validate_generated_files(files_dict)
 
-            existing_by_basename = {Path(a).name.lower(): a for a in artifacts}
+            existing_by_basename = {Path(p).name.lower(): p for p in existing_paths}
+            existing_by_basename.update({Path(a).name.lower(): a for a in artifacts})
             for raw_rel_path, content in files_dict.items():
                 rel_path = raw_rel_path.replace("\\", "/").lstrip("./")
                 if rel_path.lower().startswith("mock-vendor-api/"):
@@ -524,5 +541,6 @@ class MockVendorDeveloperAgent(BaseAgent):
                 "attempts": attempts_taken,
                 "was_repaired": was_repaired,
                 "build_log": build_log[-3000:],
+                "patch_mode": is_patch_mode,
             },
         )

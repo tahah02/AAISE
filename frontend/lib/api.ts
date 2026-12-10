@@ -449,6 +449,30 @@ export interface AnalyticsOverview {
   };
   guardrails?: {
     blocked_events: number;
+    by_category?: Record<string, number>;
+    events?: Array<{
+      id: string;
+      project_id: string;
+      project_name: string;
+      category: string;
+      layer: string;
+      reason: string;
+      created_at: string | null;
+    }>;
+  };
+  drift?: {
+    token_used: number;
+    token_limit: number;
+    token_drift_pct: number;
+    cost_used_usd: number;
+    cost_limit_usd: number;
+    cost_drift_pct: number;
+    qa_pass_rate_pct: number;
+    qa_baseline_pct: number;
+    qa_drift_delta_pct: number;
+    qa_status: "NOMINAL" | "DRIFT" | "NO_DATA";
+    security_critical_high: number;
+    security_status: "CLEAN" | "AT_RISK";
   };
   alerts?: Array<{
     severity: string;

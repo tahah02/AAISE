@@ -180,3 +180,151 @@ def test_cumulative_revision_prompt_construction(revision_setup):
     assert "POST /api/v1/students" in messages[2].content
     assert messages[3].role == "user"
     assert "CRITICAL REVISION DIRECTIVES" in messages[3].content
+
+
+def _make_llm_response(content: str) -> LLMResponse:
+    return LLMResponse(
+        content=content,
+        model="test",
+        provider=LLMProvider.GEMINI,
+        usage=TokenUsage(prompt_tokens=10, completion_tokens=10, total_tokens=20),
+        latency_ms=10.0,
+        finish_reason="stop",
+    )
+
+
+@pytest.mark.asyncio
+async def test_spec_critic_passed_skips_auto_repair(revision_setup):
+    import json
+    from unittest.mock import AsyncMock
+
+    agent, context, _, tmp_workspace = revision_setup
+
+    critic_json = json.dumps({
+        "status": "PASSED",
+        "score": 98,
+        "checks": [
+            {"name": "Endpoint & Scope Fidelity", "status": "PASSED", "detail": "All requested endpoints covered."},
+            {"name": "Auth / Security Scope", "status": "PASSED", "detail": "No unwanted auth injected."},
+        ],
+        "critical_gaps": [],
+        "tdd_fix_instructions": "",
+        "test_spec_fix_instructions": "",
+    })
+
+    responses = [
+        _make_llm_response("# Technical Design\nPOST /api/v1/beneficiaries"),
+        _make_llm_response("# Test Spec\nIT-01 POST /api/v1/beneficiaries"),
+        _make_llm_response(critic_json),
+    ]
+    agent.execute_llm = AsyncMock(side_effect=responses)
+
+    res = await agent.execute(context, "Create a public API to add beneficiary using SQLite DB.")
+    assert res.success is True
+    assert agent.execute_llm.call_count == 3  # TDD + Test Spec + Critic (0 repair calls)
+    review = res.metadata["spec_review"]
+    assert review["status"] == "PASSED"
+    assert review["score"] == 98
+    assert review["auto_repaired"] is False
+    assert "POST /api/v1/beneficiaries" in (Path(tmp_workspace) / "docs" / "TECHNICAL_DESIGN.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_spec_critic_issues_found_triggers_targeted_auto_repair(revision_setup):
+    import json
+    from unittest.mock import AsyncMock
+
+    agent, context, _, tmp_workspace = revision_setup
+
+    critic_json = json.dumps({
+        "status": "ISSUES_FOUND",
+        "score": 65,
+        "checks": [
+            {"name": "Auth / Security Scope", "status": "FAILED", "detail": "JWT auth injected despite public no-auth requirement."},
+        ],
+        "critical_gaps": ["Remove JWT authentication; prompt explicitly requires public API with no authentication."],
+        "tdd_fix_instructions": "Remove all JWT Bearer and [Authorize] sections from TECHNICAL_DESIGN.md.",
+        "test_spec_fix_instructions": "",
+    })
+
+    responses = [
+        _make_llm_response("# Technical Design\nRequires JWT Bearer token"),
+        _make_llm_response("# Test Spec\nIT-01 public access"),
+        _make_llm_response(critic_json),
+        _make_llm_response("# Technical Design\nPublic API — no authentication required"),
+    ]
+    agent.execute_llm = AsyncMock(side_effect=responses)
+
+    res = await agent.execute(context, "Create a public API to add beneficiary (no authentication required).")
+    assert res.success is True
+    assert agent.execute_llm.call_count == 4  # TDD + Test Spec + Critic + 1 targeted TDD repair
+    review = res.metadata["spec_review"]
+    assert review["status"] == "AUTO_REPAIRED"
+    assert review["auto_repaired"] is True
+    assert review["repaired_targets"] == ["docs/TECHNICAL_DESIGN.md"]
+    tdd_on_disk = (Path(tmp_workspace) / "docs" / "TECHNICAL_DESIGN.md").read_text(encoding="utf-8")
+    assert "no authentication required" in tdd_on_disk
+    assert "JWT Bearer" not in tdd_on_disk
+
+
+@pytest.mark.asyncio
+async def test_spec_critic_malformed_json_degrades_honestly_to_skipped(revision_setup):
+    from unittest.mock import AsyncMock
+
+    agent, context, _, _ = revision_setup
+
+    responses = [
+        _make_llm_response("# Technical Design\nPOST /api/v1/students"),
+        _make_llm_response("# Test Spec\nUT-01 Add Student"),
+        _make_llm_response("NOT VALID JSON AT ALL"),
+    ]
+    agent.execute_llm = AsyncMock(side_effect=responses)
+
+    res = await agent.execute(context, "Create student API.")
+    assert res.success is True
+    assert agent.execute_llm.call_count == 3
+    review = res.metadata["spec_review"]
+    assert review["status"] == "SKIPPED"
+    assert review["auto_repaired"] is False
+
+
+@pytest.mark.asyncio
+async def test_deterministic_audit_overrides_rubber_stamped_passed_on_route_mismatch(revision_setup):
+    import json
+    from unittest.mock import AsyncMock
+
+    agent, context, _, tmp_workspace = revision_setup
+
+    # Simulate lite LLM trying to rubber-stamp PASSED 100/100 despite POST /api/v1/halls missing in TDD
+    rubber_stamp_json = json.dumps({
+        "status": "PASSED",
+        "score": 100,
+        "checks": [
+            {"name": "Endpoint & Scope Fidelity", "status": "PASSED", "detail": "Looks great."},
+            {"name": "Data Model & Validation Rules", "status": "PASSED", "detail": "All good."},
+            {"name": "TDD <-> Test Spec Alignment", "status": "PASSED", "detail": "1-to-1 match."},
+        ],
+        "critical_gaps": [],
+        "tdd_fix_instructions": "",
+        "test_spec_fix_instructions": "",
+    })
+
+    responses = [
+        _make_llm_response("# Technical Design\n- GET /api/v1/halls\n- BR-01 enforced"),
+        _make_llm_response("# Test Spec\n- IT-06: Send POST request to /api/v1/halls"),
+        _make_llm_response(rubber_stamp_json),
+        _make_llm_response("# Technical Design\n- GET /api/v1/halls\n- POST /api/v1/halls\n- BR-01 & BR-05 enforced"),
+    ]
+    agent.execute_llm = AsyncMock(side_effect=responses)
+
+    res = await agent.execute(context, "HMS SRS with BR-01 and BR-05 overpayment rejection.")
+    assert res.success is True
+    assert agent.execute_llm.call_count == 4  # Deterministic override forced 1-shot TDD auto-repair!
+    review = res.metadata["spec_review"]
+    assert review["status"] == "AUTO_REPAIRED"
+    assert review["auto_repaired"] is True
+    assert review["score"] < 100
+    assert any("POST /api/v1/halls" in g for g in review["critical_gaps"])
+    assert any("BR-05" in g for g in review["critical_gaps"])
+    tdd_on_disk = (Path(tmp_workspace) / "docs" / "TECHNICAL_DESIGN.md").read_text(encoding="utf-8")
+    assert "POST /api/v1/halls" in tdd_on_disk

@@ -9,7 +9,11 @@ from sqlalchemy.orm import Session
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
-from src.domain.text_utils import extract_json_object
+from src.domain.text_utils import (
+    build_surgical_patch_section,
+    extract_json_object,
+    load_existing_codebase_context,
+)
 from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool, get_file_write_tool
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -166,18 +170,6 @@ class MainCodingAgent(BaseAgent):
         return True, "No specific compiler gate configured for this framework."
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
-        tech_design = self._read_technical_design(context.workspace_path)
-        test_spec = self._read_test_spec(context.workspace_path)
-        sections = []
-        if tech_design:
-            sections.append(f"## Technical Design Document:\n\n{tech_design}")
-        if test_spec:
-            sections.append(f"## Authoritative Test Specifications:\n\n{test_spec}")
-        sections.append(f"## Implementation Directives:\n\n{input_text}")
-        user_content = "\n\n".join(sections)
-
-        messages = self.build_initial_messages(context, user_content)
-
         is_incremental = context.additional_metadata.get("is_incremental", False)
         target_subsystem = context.additional_metadata.get("target_subsystem", "channel-app")
         subsystem_framework = context.additional_metadata.get("subsystem_framework")
@@ -200,6 +192,29 @@ class MainCodingAgent(BaseAgent):
                 branch_name=branch_name,
                 base_branch="develop",
             )
+
+        existing_paths, codebase_snapshot = load_existing_codebase_context(target_repo_path)
+        is_patch_mode = bool(existing_paths)
+
+        tech_design = self._read_technical_design(context.workspace_path)
+        test_spec = self._read_test_spec(context.workspace_path)
+        sections = []
+        if tech_design:
+            sections.append(f"## Technical Design Document:\n\n{tech_design}")
+        if test_spec:
+            sections.append(f"## Authoritative Test Specifications:\n\n{test_spec}")
+        if is_patch_mode:
+            sections.append(
+                build_surgical_patch_section(
+                    repo_label="frontend" if is_frontend else "channel-app",
+                    existing_paths=existing_paths,
+                    snapshot=codebase_snapshot,
+                )
+            )
+        sections.append(f"## Implementation Directives:\n\n{input_text}")
+        user_content = "\n\n".join(sections)
+
+        messages = self.build_initial_messages(context, user_content)
 
         # Stop any running project processes before modifying/building to prevent Windows MSB3026 exe lock
         try:
@@ -250,13 +265,17 @@ class MainCodingAgent(BaseAgent):
                             except Exception as exc:
                                 logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
 
-            existing_by_basename = {Path(w).name.lower(): w for w in written_files}
+            existing_by_basename = {Path(p).name.lower(): p for p in existing_paths}
+            existing_by_basename.update({Path(w).name.lower(): w for w in written_files})
+            schema_touched = False
             for raw_rel_path, content in files_dict.items():
                 rel_path = raw_rel_path.replace("\\", "/").lstrip("./")
                 if not is_frontend and rel_path.lower().startswith("channel-app/"):
                     rel_path = rel_path[len("channel-app/"):]
                 if "/" not in rel_path and rel_path.lower() in existing_by_basename:
                     rel_path = existing_by_basename[rel_path.lower()]
+                if any(tok in rel_path.lower() for tok in ("models/", "data/", "models.py", "schemas.py", "db.py")):
+                    schema_touched = True
                 if rel_path.endswith(".cs") and "CancellationToken" in content and "using System.Threading;" not in content:
                     content = "using System.Threading;\n" + content
                 if (
@@ -268,6 +287,15 @@ class MainCodingAgent(BaseAgent):
                 execute_file_write(target_repo_path, rel_path, content)
                 if rel_path not in written_files:
                     written_files.append(rel_path)
+
+            # Reset stale local SQLite DB files when schema/model files are patched so new columns create cleanly
+            if is_patch_mode and schema_touched and not is_frontend:
+                for db_file in Path(target_repo_path).glob("*.db*"):
+                    try:
+                        if db_file.is_file():
+                            db_file.unlink()
+                    except Exception:
+                        pass
                     existing_by_basename[Path(rel_path).name.lower()] = rel_path
 
             # Ensure solution file exists for Visual Studio support (Backend only)
@@ -447,5 +475,6 @@ class MainCodingAgent(BaseAgent):
                 "build_log": build_output[-3000:],
                 "attempts": attempt,
                 "was_repaired": (attempt > 1 and build_success),
+                "patch_mode": is_patch_mode,
             },
         )

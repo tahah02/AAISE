@@ -194,20 +194,17 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
     if clean in ("3", "option3", "choice3", "typescript", "node", "nodejs", "next", "nextjs"):
         return "TYPESCRIPT_NEXTJS"
 
-    if any(k in lower for k in (".net", "dotnet", "c#", "csharp", "asp.net", "ef core", "entity framework", "xunit", "nunit")):
-        return "DOTNET_CSHARP"
-    if any(k in lower for k in ("fastapi", "pydantic", "sqlalchemy", "python", "pytest", "uvicorn")):
-        return "PYTHON_FASTAPI"
-    if any(k in lower for k in ("next.js", "nextjs", "react", "typescript", "tailwind", "express")):
-        return "TYPESCRIPT_NEXTJS"
-    if any(k in lower for k in ("rails", "ruby", "rspec")):
-        return "RUBY_RAILS"
+    # Also support leading choice numbers in multi-answer replies like "2, sqlite, layered"
+    leading_choice = re.match(r"^(?:option\s*|choice\s*)?([123])(?:\b|[\s,;:/\-])", lower)
+    if leading_choice:
+        choice_map = {"1": "DOTNET_CSHARP", "2": "PYTHON_FASTAPI", "3": "TYPESCRIPT_NEXTJS"}
+        return choice_map[leading_choice.group(1)]
 
     dotnet_patterns = [
         r"\basp\.net\b",
-        r"\bc#\b",
+        r"(?<![a-z0-9])c#(?![a-z0-9])",
         r"\bcsharp\b",
-        r"\b\.net\b",
+        r"(?<![a-z0-9])\.net\b",
         r"\bdotnet\b",
         r"\bef core\b",
         r"\bentity framework\b",
@@ -228,7 +225,7 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
     ]
     python_score = sum(len(re.findall(p, lower)) for p in python_patterns)
 
-    ruby_patterns = [r"\brails\b", r"\bruby\b", r"\brspec\b", r"\bgemfile\b"]
+    ruby_patterns = [r"\bruby on rails\b", r"\brails\b", r"\bruby\b", r"\brspec\b", r"\bgemfile\b"]
     ruby_score = sum(len(re.findall(p, lower)) for p in ruby_patterns)
 
     next_patterns = [
@@ -236,6 +233,8 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
         r"\bnextjs\b",
         r"\breact\b",
         r"\btypescript\b",
+        r"\bnode\.?js\b",
+        r"\bexpress(?:\.js)?\b",
         r"\btailwind\b",
         r"\blucide\b",
         r"\bfrontend portal\b",
@@ -265,6 +264,68 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
     if scores[best] > 0:
         return best
     return default
+
+
+def detect_database_engine(text: str) -> str | None:
+    lower = (text or "").lower()
+    if re.search(r"\bsqlite3?\b|\bsqllite\b", lower):
+        return "SQLite"
+    if re.search(r"\bpostgres(?:ql)?\b", lower):
+        return "PostgreSQL"
+    if re.search(r"\bsql\s*server\b|\bmssql\b", lower):
+        return "SQL Server"
+    if re.search(r"\bmysql\b|\bmariadb\b", lower):
+        return "MySQL"
+    if re.search(r"\bmongodb\b|\bmongo\b", lower):
+        return "MongoDB"
+    return None
+
+
+def detect_architecture_style(text: str) -> str | None:
+    lower = (text or "").lower()
+    if re.search(r"\bclean\s+arch|\bhexagonal\b|\bonion\s+arch", lower):
+        return "Clean / Hexagonal Architecture"
+    if re.search(r"\bmonolith(?:ic)?\b|\bn-?tier\b|\blayered\b|\bmvc\b", lower):
+        return "Monolithic / Layered Architecture"
+    if re.search(r"\bmicroservices?\b", lower):
+        return "Microservices Architecture"
+    return None
+
+
+def build_clarification_prompt(requirement_text: str, detected_framework: str | None) -> str:
+    missing_db = detect_database_engine(requirement_text) is None
+    missing_arch = detect_architecture_style(requirement_text) is None
+
+    lines = [
+        "#### Tech Stack Selection Required",
+        "",
+        "Before Agent 1 generates the Technical Design Document (TDD), please confirm the following missing technical choices:",
+        "",
+    ]
+    if detected_framework is None:
+        lines.extend([
+            "**1. Target Tech Stack / Framework:**",
+            "- **1. `.NET (C#)`** — ASP.NET Core Web API (EF Core & xUnit)",
+            "- **2. `Python (FastAPI)`** — Async REST API with SQLAlchemy & pytest *(Recommended for multi-module systems)*",
+            "- **3. `TypeScript / Node.js`** — Next.js / Express API",
+            "",
+        ])
+    if missing_db:
+        lines.extend([
+            "**2. Database Engine:**",
+            "- **`SQLite`** *(Recommended — zero-setup local file persistence)* | **`PostgreSQL`** | **`SQL Server`**",
+            "",
+        ])
+    if missing_arch:
+        lines.extend([
+            "**3. Architecture Style:**",
+            "- **`Monolithic / Layered`** *(Controller → Service → Repository)* | **`Clean / Hexagonal`**",
+            "",
+        ])
+    lines.append(
+        '> Reply with your choices — e.g. `Python, SQLite, Layered`, `.NET, SQLite`, or `2` to proceed (unspecified database/architecture defaults to SQLite & Layered).'
+    )
+    return "\n".join(lines)
 
 
 def is_client_extension_intent(text: str) -> bool:
@@ -459,6 +520,8 @@ def check_is_answering_clarification(
         return False, user_text, None
 
     ans_framework = detect_target_framework(user_text)
+    ans_db = detect_database_engine(user_text)
+    ans_arch = detect_architecture_style(user_text)
     if not ans_framework:
         return False, user_text, None
 
@@ -472,5 +535,22 @@ def check_is_answering_clarification(
         .first()
     )
     base_prompt = prev_user_msg.content if prev_user_msg else user_text
-    updated_req = f"{base_prompt}\n\n[Target Framework: {ans_framework}]"
+
+    # Re-attach persisted SRS document if user originally uploaded an SRS PDF before clarification
+    srs_path = Path("workspace") / str(project.id) / "docs" / "SRS.md"
+    if srs_path.exists():
+        try:
+            srs_text = srs_path.read_text(encoding="utf-8").strip()
+            if srs_text and srs_text[:120] not in base_prompt:
+                base_prompt = f"{base_prompt}\n\n## Attached Specifications:\n\n{srs_text}"
+        except Exception:
+            pass
+
+    tags = [f"[Target Framework: {ans_framework}]"]
+    if ans_db:
+        tags.append(f"[Database Engine: {ans_db}]")
+    if ans_arch:
+        tags.append(f"[Architecture Style: {ans_arch}]")
+
+    updated_req = f"{base_prompt}\n\n" + "\n".join(tags)
     return True, updated_req, ans_framework

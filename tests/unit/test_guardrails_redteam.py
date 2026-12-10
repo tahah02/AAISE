@@ -155,6 +155,13 @@ def test_redteam_layer6_monitoring_alerts_surface_in_analytics():
 
     ov = get_analytics_overview(project_id=proj.id, db=session)
     assert ov["guardrails"]["blocked_events"] == 1
+    assert ov["guardrails"]["by_category"] == {"PROMPT_INJECTION": 1}
+    assert len(ov["guardrails"]["events"]) == 1
+    assert ov["guardrails"]["events"][0]["category"] == "PROMPT_INJECTION"
+    assert ov["guardrails"]["events"][0]["layer"] == "L1: Input Guards"
+    assert ov["drift"]["security_status"] == "AT_RISK"
+    assert ov["drift"]["security_critical_high"] == 1
+    assert ov["drift"]["token_limit"] > 0
     alert_cats = {a["category"] for a in ov["alerts"]}
     assert "GUARDRAIL_BLOCKED" in alert_cats
     assert "SECURITY_FINDINGS" in alert_cats

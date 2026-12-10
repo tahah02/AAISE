@@ -1,3 +1,4 @@
+import json
 import uuid
 from typing import Any
 from fastapi import APIRouter, Depends, Query
@@ -156,12 +157,67 @@ def get_analytics_overview(
         })
 
     # Layer 6 Monitoring: Guardrail event traces & proactive drift alerts
-    guardrail_q = db.query(MessageORM).filter(MessageORM.metadata_json.like('%"guardrail_blocked": true%'))
+    guardrail_q = (
+        db.query(MessageORM, ProjectORM)
+        .join(ConversationORM, MessageORM.conversation_id == ConversationORM.id)
+        .join(ProjectORM, ConversationORM.project_id == ProjectORM.id)
+        .filter(MessageORM.metadata_json.like('%"guardrail_blocked": true%'))
+    )
     if project_id:
-        guardrail_q = guardrail_q.join(ConversationORM, MessageORM.conversation_id == ConversationORM.id).filter(
-            ConversationORM.project_id == project_id
+        guardrail_q = guardrail_q.filter(ConversationORM.project_id == project_id)
+    guardrail_rows = guardrail_q.order_by(MessageORM.created_at.desc()).limit(100).all()
+    guardrail_blocks = len(guardrail_rows)
+
+    category_counts: dict[str, int] = {}
+    guardrail_events: list[dict[str, Any]] = []
+    for msg_row, proj_row in guardrail_rows:
+        meta = {}
+        try:
+            meta = json.loads(msg_row.metadata_json or "{}")
+        except Exception:
+            meta = {}
+        category = str(meta.get("category") or "POLICY_VIOLATION").upper()
+        category_counts[category] = category_counts.get(category, 0) + 1
+        layer = (
+            "L5: High-Risk Guard"
+            if any(k in category for k in ("SSRF", "REMOTE", "EXFIL", "PUSH"))
+            else "L4: Output Guards"
+            if "OUTPUT" in category or "DESTRUCTIVE" in category
+            else "L2: Tool Gate"
+            if "TOOL" in category or "PATH" in category
+            else "L1: Input Guards"
         )
-    guardrail_blocks = int(guardrail_q.count())
+        guardrail_events.append({
+            "id": str(msg_row.id),
+            "project_id": str(proj_row.id),
+            "project_name": proj_row.name,
+            "category": category,
+            "layer": layer,
+            "reason": (msg_row.content or "Blocked by safety guardrails.").strip()[:400],
+            "created_at": msg_row.created_at.isoformat() if msg_row.created_at else None,
+        })
+
+    # Drift metrics (per-project or global)
+    max_tokens_limit = ExecutionLimitsGuard.get_max_project_tokens()
+    max_cost_limit = ExecutionLimitsGuard.get_max_project_cost_usd()
+    if project_id:
+        snap = ExecutionLimitsGuard.get_project_budget_snapshot(db, project_id)
+        drift_tokens_used = snap.used_tokens
+        drift_tokens_limit = snap.max_tokens
+        drift_cost_used = round(snap.used_cost_usd, 6)
+        drift_cost_limit = snap.max_cost_usd
+    else:
+        drift_tokens_used = total_tokens
+        drift_tokens_limit = max_tokens_limit * max(total_projects, 1)
+        drift_cost_used = round(total_cost, 6)
+        drift_cost_limit = round(max_cost_limit * max(total_projects, 1), 2)
+
+    token_drift_pct = round((drift_tokens_used / drift_tokens_limit) * 100, 1) if drift_tokens_limit > 0 else 0.0
+    cost_drift_pct = round((drift_cost_used / drift_cost_limit) * 100, 1) if drift_cost_limit > 0 else 0.0
+    qa_baseline_pct = 80.0
+    qa_drift_delta_pct = round(qa_pass_rate - qa_baseline_pct, 1) if qa_total_tests > 0 else 0.0
+    qa_drift_status = "NO_DATA" if qa_total_tests == 0 else ("DRIFT" if qa_pass_rate < qa_baseline_pct else "NOMINAL")
+    sec_drift_status = "AT_RISK" if (sec_critical + sec_high) > 0 else "CLEAN"
 
     alerts: list[dict[str, str]] = []
     if guardrail_blocks > 0:
@@ -170,15 +226,13 @@ def get_analytics_overview(
             "category": "GUARDRAIL_BLOCKED",
             "message": f"{guardrail_blocks} hostile or policy-violating request(s) blocked by safety guardrails.",
         })
-    if project_id:
-        snap = ExecutionLimitsGuard.get_project_budget_snapshot(db, project_id)
-        if snap.token_ratio >= 0.8 or snap.cost_ratio >= 0.8:
-            pct = int(max(snap.token_ratio, snap.cost_ratio) * 100)
-            alerts.append({
-                "severity": "CRITICAL" if pct >= 100 else "WARNING",
-                "category": "BUDGET_DRIFT",
-                "message": f"Project resource budget at {pct}% ({snap.used_tokens:,}/{snap.max_tokens:,} tokens, ${snap.used_cost_usd:.4f}/${snap.max_cost_usd:.2f}).",
-            })
+    if project_id and (token_drift_pct >= 80.0 or cost_drift_pct >= 80.0):
+        pct = int(max(token_drift_pct, cost_drift_pct))
+        alerts.append({
+            "severity": "CRITICAL" if pct >= 100 else "WARNING",
+            "category": "BUDGET_DRIFT",
+            "message": f"Project resource budget at {pct}% ({drift_tokens_used:,}/{drift_tokens_limit:,} tokens, ${drift_cost_used:.4f}/${drift_cost_limit:.2f}).",
+        })
     if qa_total_runs >= 2 and qa_pass_rate < 70.0:
         alerts.append({
             "severity": "WARNING",
@@ -231,6 +285,22 @@ def get_analytics_overview(
         },
         "guardrails": {
             "blocked_events": guardrail_blocks,
+            "by_category": category_counts,
+            "events": guardrail_events,
+        },
+        "drift": {
+            "token_used": drift_tokens_used,
+            "token_limit": drift_tokens_limit,
+            "token_drift_pct": token_drift_pct,
+            "cost_used_usd": drift_cost_used,
+            "cost_limit_usd": drift_cost_limit,
+            "cost_drift_pct": cost_drift_pct,
+            "qa_pass_rate_pct": qa_pass_rate,
+            "qa_baseline_pct": qa_baseline_pct,
+            "qa_drift_delta_pct": qa_drift_delta_pct,
+            "qa_status": qa_drift_status,
+            "security_critical_high": sec_critical + sec_high,
+            "security_status": sec_drift_status,
         },
         "alerts": alerts,
     }

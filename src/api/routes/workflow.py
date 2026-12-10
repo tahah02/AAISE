@@ -72,6 +72,7 @@ from src.application.routing.intent_classifier import (
     RUN_PROJECT_PATTERNS,
     STOP_PROJECT_PATTERNS,
     FRAMEWORK_CLARIFICATION_PROMPT,
+    build_clarification_prompt,
     clean_git_url,
     is_conversational_or_greeting,
     extract_text_from_file,
@@ -880,16 +881,17 @@ async def start_workflow_endpoint(
                 assistant_reply=reply,
             )
 
-        # 5. Check if Tech Stack Clarification is required
+        # 5. Check if Tech Stack / Architecture Clarification is required
         if is_clarification_required(project, detected_framework):
+            clarification_msg = build_clarification_prompt(req.user_requirement, detected_framework)
             save_chat_message(db, project.id, "user", req.user_requirement)
-            save_chat_message(db, project.id, "assistant", FRAMEWORK_CLARIFICATION_PROMPT)
+            save_chat_message(db, project.id, "assistant", clarification_msg)
             return StartWorkflowResponse(
                 project_id=project.id,
                 status="CLARIFICATION_REQUIRED",
-                message="Please choose your target tech stack.",
+                message="Please confirm your target tech stack and technical preferences.",
                 is_greeting=True,
-                assistant_reply=FRAMEWORK_CLARIFICATION_PROMPT,
+                assistant_reply=clarification_msg,
             )
 
     if detected_framework and detected_framework != project.target_framework:
@@ -1217,16 +1219,17 @@ async def start_workflow_multipart_endpoint(
                     assistant_reply=reply,
                 )
 
-        # Check if Tech Stack Clarification is required
+        # Check if Tech Stack / Architecture Clarification is required
         if is_clarification_required(project, detected_framework):
+            clarification_msg = build_clarification_prompt(full_requirement, detected_framework)
             save_chat_message(db, project.id, "user", user_prompt or full_requirement)
-            save_chat_message(db, project.id, "assistant", FRAMEWORK_CLARIFICATION_PROMPT)
+            save_chat_message(db, project.id, "assistant", clarification_msg)
             return StartWorkflowResponse(
                 project_id=project.id,
                 status="CLARIFICATION_REQUIRED",
-                message="Please choose your target tech stack.",
+                message="Please confirm your target tech stack and technical preferences.",
                 is_greeting=True,
-                assistant_reply=FRAMEWORK_CLARIFICATION_PROMPT,
+                assistant_reply=clarification_msg,
             )
 
     if detected_framework and detected_framework != project.target_framework:

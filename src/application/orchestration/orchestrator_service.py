@@ -52,6 +52,68 @@ from src.infrastructure.orchestration.graph_builder import WorkflowGraphBuilder
 from src.ports.agent import AgentContext
 
 
+def _classify_revision_gate(
+    cleaned_req: str,
+    current_phase: str | None = None,
+) -> tuple[bool, bool, bool, bool, bool]:
+    is_spec_revision = False
+    is_mock_revision = False
+    is_dev_revision = False
+    is_qa_revision = False
+    is_security_revision = False
+
+    explicit_prefixes = (
+        ("specification", ("requested changes for specification", "please revise specification")),
+        ("mock_development", ("requested changes for mock_development", "please revise mock_development")),
+        ("qa_verification", ("requested changes for qa_verification", "please revise qa_verification")),
+        ("security_audit", ("requested changes for security_audit", "please revise security_audit")),
+        ("development", ("requested changes for development", "please revise development")),
+    )
+    for gate, markers in explicit_prefixes:
+        if any(m in cleaned_req for m in markers):
+            if gate == "specification":
+                is_spec_revision = True
+            elif gate == "mock_development":
+                is_mock_revision = True
+            elif gate == "qa_verification":
+                is_qa_revision = True
+            elif gate == "security_audit":
+                is_security_revision = True
+            elif gate == "development":
+                is_dev_revision = True
+                if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
+                    is_mock_revision = True
+            return is_spec_revision, is_mock_revision, is_dev_revision, is_qa_revision, is_security_revision
+
+    if any(k in cleaned_req for k in ("qa_verification", "test it again", "retest", "test again", "qa again", "run qa")):
+        is_qa_revision = True
+    elif "mock_development" in cleaned_req:
+        is_mock_revision = True
+    elif "development" in cleaned_req:
+        is_dev_revision = True
+        if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
+            is_mock_revision = True
+    elif "mock vendor" in cleaned_req or "mock-vendor-api" in cleaned_req:
+        is_mock_revision = True
+    elif "security_audit" in cleaned_req or "security" in cleaned_req:
+        is_security_revision = True
+    elif "specification" in cleaned_req or "update spec" in cleaned_req or "change database" in cleaned_req:
+        is_spec_revision = True
+    else:
+        if current_phase == "QA_VERIFICATION":
+            is_qa_revision = True
+        elif current_phase == "DEVELOPMENT":
+            is_dev_revision = True
+        elif current_phase == "MOCK_DEVELOPMENT":
+            is_mock_revision = True
+        elif current_phase == "SECURITY_AUDIT":
+            is_security_revision = True
+        else:
+            is_spec_revision = True
+
+    return is_spec_revision, is_mock_revision, is_dev_revision, is_qa_revision, is_security_revision
+
+
 class OrchestratorService:
     def __init__(
         self,
@@ -243,31 +305,13 @@ class OrchestratorService:
         is_security_revision = False
 
         if is_revision_intent:
-            if any(k in cleaned_req for k in ("qa_verification", "test it again", "retest", "test again", "qa again", "run qa")):
-                is_qa_revision = True
-            elif "mock_development" in cleaned_req:
-                is_mock_revision = True
-            elif "development" in cleaned_req:
-                is_dev_revision = True
-                if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
-                    is_mock_revision = True
-            elif "mock vendor" in cleaned_req or "mock-vendor-api" in cleaned_req:
-                is_mock_revision = True
-            elif "security_audit" in cleaned_req or "security" in cleaned_req:
-                is_security_revision = True
-            elif "specification" in cleaned_req or "update spec" in cleaned_req or "change database" in cleaned_req:
-                is_spec_revision = True
-            else:
-                if run and run.current_phase == "QA_VERIFICATION":
-                    is_qa_revision = True
-                elif run and run.current_phase == "DEVELOPMENT":
-                    is_dev_revision = True
-                elif run and run.current_phase == "MOCK_DEVELOPMENT":
-                    is_mock_revision = True
-                elif run and run.current_phase == "SECURITY_AUDIT":
-                    is_security_revision = True
-                else:
-                    is_spec_revision = True
+            (
+                is_spec_revision,
+                is_mock_revision,
+                is_dev_revision,
+                is_qa_revision,
+                is_security_revision,
+            ) = _classify_revision_gate(cleaned_req, run.current_phase if run else None)
 
         existing_approvals = []
         if run:
@@ -557,18 +601,69 @@ class OrchestratorService:
 
                 telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
 
+                spec_review = res.metadata.get("spec_review") or {}
+                review_status = spec_review.get("status", "SKIPPED")
+                review_score = spec_review.get("score", 0)
+                review_checks = spec_review.get("checks") or []
+                critical_gaps = spec_review.get("critical_gaps") or []
+                repaired_targets = spec_review.get("repaired_targets") or []
+
+                checklist_items = [
+                    "Analyzed architecture boundaries & target framework",
+                    "Extracted functional requirements & API contracts",
+                    "Created test specifications",
+                    "Generated Technical Design Document (TDD)",
+                ]
+
+                review_lines = [
+                    "I have analyzed your software requirements and generated technical specifications."
+                ]
+                if review_status in ("PASSED", "AUTO_REPAIRED", "ISSUES_FOUND"):
+                    status_label = (
+                        f"AUTO-REPAIRED ({len(critical_gaps)} gap(s) fixed)"
+                        if review_status == "AUTO_REPAIRED"
+                        else review_status
+                    )
+                    review_lines.append("")
+                    review_lines.append(
+                        f"#### Automated Spec Cross-Check Review (`{status_label}` — Score: {review_score}/100)"
+                    )
+                    if review_checks:
+                        review_lines.append("| Audit Dimension | Status | Verification Summary |")
+                        review_lines.append("| :--- | :--- | :--- |")
+                        for chk in review_checks:
+                            cname = str(chk.get("name", "")).replace("|", "/")
+                            cstatus = str(chk.get("status", "PASSED"))
+                            cdetail = str(chk.get("detail", "")).replace("|", "/")
+                            review_lines.append(f"| {cname} | `{cstatus}` | {cdetail} |")
+                    if review_status == "AUTO_REPAIRED" and repaired_targets:
+                        targets_str = ", ".join(f"`{t}`" for t in repaired_targets)
+                        review_lines.append("")
+                        review_lines.append(
+                            f"> Auto-repaired {len(critical_gaps)} gap(s) in {targets_str} prior to human approval."
+                        )
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements (Auto-repaired {len(critical_gaps)} gap(s))"
+                        )
+                    elif review_status == "PASSED":
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements (PASSED — {review_score}/100)"
+                        )
+                    else:
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements ({len(critical_gaps)} issue(s) flagged)"
+                        )
+                else:
+                    checklist_items.append("Automated spec cross-check skipped (manual review recommended)")
+
                 save_chat_message(
                     self.db,
                     project_id,
                     "agent1",
-                    "I have analyzed your software requirements and generated technical specifications.",
+                    "\n".join(review_lines),
                     metadata={
-                        "checklist": [
-                            "Analyzed architecture boundaries & target framework",
-                            "Extracted functional requirements & API contracts",
-                            "Created test specifications",
-                            "Generated Technical Design Document (TDD)",
-                        ],
+                        "checklist": checklist_items,
+                        "spec_review": spec_review,
                         "telemetry": telemetry,
                     },
                 )

@@ -90,6 +90,25 @@ class PromptEngineWrapper:
     def get_doc_reviewer_test_system_prompt(self) -> str:
         return vault.DOC_REVIEWER_TEST_SYSTEM_PROMPT
 
+    def get_doc_reviewer_critic_system_prompt(self) -> str:
+        return vault.DOC_REVIEWER_CRITIC_SYSTEM_PROMPT
+
+    def build_doc_reviewer_critic_prompt(
+        self,
+        source_requirements: str,
+        tech_design: str,
+        test_spec: str,
+        framework: str,
+        deterministic_findings: list[str] | None = None,
+    ) -> str:
+        return vault.build_doc_reviewer_critic_prompt(
+            source_requirements=source_requirements,
+            tech_design=tech_design,
+            test_spec=test_spec,
+            framework=framework,
+            deterministic_findings=deterministic_findings,
+        )
+
     # ------------------------------------------------------------------------
     # Agent 2: Mock Developer Helpers
     # ------------------------------------------------------------------------

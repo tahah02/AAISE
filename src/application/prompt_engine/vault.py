@@ -132,6 +132,64 @@ def build_doc_reviewer_test_prompt(
     )
 
 
+DOC_REVIEWER_CRITIC_SYSTEM_PROMPT = (
+    "You are a Strict Principal Specification Auditor and Software Architect.\n"
+    "Your job is to adversarially cross-check a generated Technical Design Document (TDD) and Test Specification "
+    "against the original user requirements (which may be a full formal SRS or a concise feature prompt).\n"
+    "NEVER rubber-stamp 100/100 if any explicitly requested CRUD operation (create/view/update), business rule (BR-xx), "
+    "auth constraint, or route tested in XUNIT_TEST_SPEC.md is missing from TECHNICAL_DESIGN.md.\n"
+    "At the same time, distinguish strictly between EXPLICIT user constraints/missing required operations (which MUST be flagged as critical_gaps) "
+    "and sensible architectural elaboration on short prompts (e.g., standard HTTP 400/409/422 validation codes — do NOT flag sensible elaboration).\n"
+    "If Deterministic Pre-Audit Findings are provided, you MUST treat every single one as a verified critical gap and emit surgical fix instructions.\n"
+    "Respond ONLY with a valid JSON object matching the requested schema. No markdown fences or commentary."
+)
+
+
+def build_doc_reviewer_critic_prompt(
+    source_requirements: str,
+    tech_design: str,
+    test_spec: str,
+    framework: str,
+    deterministic_findings: list[str] | None = None,
+) -> str:
+    det_block = ""
+    if deterministic_findings:
+        joined = "\n".join(f"- {f}" for f in deterministic_findings)
+        det_block = (
+            f"### VERIFIED DETERMINISTIC PRE-AUDIT FINDINGS (MANDATORY CRITICAL GAPS — CANNOT BE IGNORED):\n"
+            f"{joined}\n\n"
+        )
+    return (
+        f"Adversarially audit the generated Technical Design Document and Test Specification for target framework `{framework}` "
+        f"against the Authoritative User Requirements below.\n\n"
+        f"{det_block}"
+        f"### Authoritative User Requirements (SRS or Prompt):\n{source_requirements[:16000]}\n\n"
+        f"### Generated docs/TECHNICAL_DESIGN.md:\n{tech_design[:18000]}\n\n"
+        f"### Generated docs/XUNIT_TEST_SPEC.md:\n{test_spec[:14000]}\n\n"
+        f"Evaluate these 5 audit dimensions strictly:\n"
+        f"1. Endpoint & Scope Fidelity: Verify EVERY explicitly requested module/operation (especially 'create, view and update' FRs) has matching POST/GET/PATCH endpoints in TDD Section 3, and no unrequested scope creep was invented.\n"
+        f"2. Data Model & Validation Rules: Verify all entities, persistence rules, and explicit Business Rules (BR-xx: e.g. overpayment rejection, no double-counting, history-preserving deletes) are documented in TDD.\n"
+        f"3. Auth / Security Scope: If the user explicitly required auth/JWT/RBAC/sign-out/admin user management, verify all of them are covered. If the user explicitly stated public/no authentication, verify zero JWT/Authorize was injected.\n"
+        f"4. TDD <-> Test Spec Alignment: Verify EVERY HTTP route/method tested in XUNIT_TEST_SPEC.md exists verbatim in TECHNICAL_DESIGN.md Section 3, and payload fields/status codes match 1-to-1.\n"
+        f"5. Completeness & No Truncation: Verify both documents are complete with no truncated sections, TODOs, TBDs, or placeholders, and Mock Vendor separation is honored when requested.\n\n"
+        f"Return STRICT JSON with this exact schema:\n"
+        f'{{\n'
+        f'  "status": "PASSED" | "ISSUES_FOUND",\n'
+        f'  "score": <integer 0-100; MUST be < 90 if ANY gap exists>,\n'
+        f'  "checks": [\n'
+        f'    {{"name": "Endpoint & Scope Fidelity", "status": "PASSED" | "FAILED", "detail": "<1 crisp sentence citing specific evidence or missing endpoints>"}},\n'
+        f'    {{"name": "Data Model & Validation Rules", "status": "PASSED" | "FAILED", "detail": "<1 crisp sentence citing specific evidence or missing rules>"}},\n'
+        f'    {{"name": "Auth / Security Scope", "status": "PASSED" | "FAILED", "detail": "<1 crisp sentence>"}},\n'
+        f'    {{"name": "TDD <-> Test Spec Alignment", "status": "PASSED" | "FAILED", "detail": "<1 crisp sentence citing any mismatched routes>"}},\n'
+        f'    {{"name": "Completeness & No Truncation", "status": "PASSED" | "FAILED", "detail": "<1 crisp sentence>"}}\n'
+        f'  ],\n'
+        f'  "critical_gaps": ["<concise actionable gap, or empty list if PASSED>"],\n'
+        f'  "tdd_fix_instructions": "<concise surgical fix instructions for TDD, or empty string if TDD needs no changes>",\n'
+        f'  "test_spec_fix_instructions": "<concise surgical fix instructions for Test Spec, or empty string if Test Spec needs no changes>"\n'
+        f'}}'
+    )
+
+
 # ============================================================================
 # AGENT 2: MOCK VENDOR API DEVELOPER PROMPTS
 # ============================================================================

@@ -31,6 +31,7 @@ import {
 import { ChatMessage } from "./types";
 import { FormattedMessageText } from "./FormattedMessageText";
 import { ApprovalCard } from "./ApprovalCard";
+import { ClarificationCard } from "./ClarificationCard";
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -62,6 +63,7 @@ interface ChatPanelProps {
   onApprove: (approvalId?: string) => void;
   onRequestChanges: (approvalId?: string, feedbackText?: string) => void;
   onQuickGitPush: (explicitUrl?: string, targetRepo?: "channel" | "mock") => void;
+  onSubmitClarification?: (answerText: string) => void;
 }
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({
@@ -90,6 +92,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onApprove,
   onRequestChanges,
   onQuickGitPush,
+  onSubmitClarification,
 }) => {
   const [expandedDocMessages, setExpandedDocMessages] = useState<Record<string, boolean>>({});
   const [showAgentMenu, setShowAgentMenu] = useState(false);
@@ -238,6 +241,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         if (cutIdx > 0) {
                           promptPart = promptPart.slice(0, cutIdx).trim();
                         }
+                      }
+
+                      const isClarificationCard =
+                        m.sender === "assistant" &&
+                        typeof m.text === "string" &&
+                        m.text.includes("Tech Stack Selection Required");
+
+                      if (isClarificationCard && onSubmitClarification) {
+                        const msgIndex = messages.findIndex((item) => item.id === m.id);
+                        const hasSubsequentUserReply =
+                          msgIndex >= 0 &&
+                          messages.slice(msgIndex + 1).some((later) => later.sender === "user");
+                        return (
+                          <ClarificationCard
+                            messageText={m.text}
+                            isAnswered={hasSubsequentUserReply}
+                            isSubmitting={isSubmitting}
+                            onSubmit={onSubmitClarification}
+                          />
+                        );
                       }
 
                       return (

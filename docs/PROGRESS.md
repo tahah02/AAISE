@@ -17,6 +17,127 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-10] Step 134: Intelligent Surgical Incremental Patch Mode (Channel App + Mock Vendor API) (Completed)
+- **Implemented Changes**:
+  - `src/domain/text_utils.py`: Added shared `load_existing_codebase_context()` (walks source tree while excluding `.git`, `bin`, `obj`, `node_modules`, `__pycache__`, `*.db*`, generated artifacts) and `build_surgical_patch_section()` instructing coding agents to return ONLY modified or newly created files while preserving all untouched code.
+  - `src/application/agents/main_coder.py`: Auto-detects existing source code in `channel-app/` (or `frontend/`), enables `is_patch_mode = True`, injects existing file tree & source snapshot into the initial LLM prompt, pre-seeds `existing_by_basename` so bare filenames resolve in-place (e.g., `Student.cs` → `Models/Student.cs`), resets stale local `*.db*` files whenever schema/model files are patched, and records `"patch_mode"` in `AgentResult.metadata`.
+  - `src/application/agents/mock_developer.py`: Wired the same `load_existing_codebase_context()` + `build_surgical_patch_section("mock-vendor-api", ...)` into Agent 2 so follow-up fixes or additions to `mock-vendor-api/` surgically patch only affected files.
+  - `tests/unit/test_main_coder_agent.py`: Added `test_main_coder_surgical_incremental_patch_preserves_untouched_files_and_cleans_stale_db` verifying prompt injection, in-place basename resolution, untouched file preservation, and stale SQLite DB cleanup.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_main_coder_agent.py -v`: **7 passed in 9.40s** (exit code 0).
+
+---
+
+### [2026-12-08] Step 133: Dedicated "Guardrails & Drift" Tab in Observability & Telemetry Portal (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/analytics.py`: Extended `GET /api/v1/analytics/overview` with:
+    - Detailed `guardrails.by_category` counts and `guardrails.events[]` list (project, category, defense layer `L1`–`L5`, reason/refusal message, timestamp) queried from persisted `MessageORM` guardrail blocks.
+    - Structured `drift` metrics (`token_used`/`token_limit`/`token_drift_pct`, `cost_used_usd`/`cost_limit_usd`/`cost_drift_pct`, `qa_pass_rate_pct`/`qa_baseline_pct`/`qa_drift_delta_pct`/`qa_status`, `security_critical_high`/`security_status`).
+  - `frontend/lib/api.ts`: Extended `AnalyticsOverview` TypeScript interface with `guardrails.by_category`, `guardrails.events`, and `drift`.
+  - `frontend/components/AnalyticsDashboardModal.tsx`: Added 6th tab **`Guardrails & Drift (N)`** right next to `Human Approvals Log`, rendering:
+    1. **Live Drift Detector** (Token Budget Drift bar, Cost Budget Drift bar, QA Quality Drift vs 80% baseline, Security Posture).
+    2. **6-Layer Defense-in-Depth Status Strip** (`L1` through `L6`).
+    3. **Guardrails Blocked Events Log** with per-category count pills, defense layer tags, timestamps, and refusal reasons (or calm emerald zero-violations state).
+  - `tests/unit/test_guardrails_redteam.py`: Extended `test_redteam_layer6_monitoring_alerts_surface_in_analytics` to assert exact `by_category`, `events[]` layer/category attribution, and `drift` payload fields.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_guardrails_redteam.py -v`: **6 passed in 0.85s** (exit code 0).
+
+---
+
+### [2026-12-08] Step 132: Add Gemini 2.5 GA Models (`gemini-2.5-flash` & `gemini-2.5-flash-lite`) to Config Dropdown (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`: Added `gemini-2.5-flash` and `gemini-2.5-flash-lite` to `providers.gemini.available_models` and `pricing` so users can select Google's stable GA 2.5 cluster whenever Gemini 3.x experiences 503 high-demand spikes.
+- **Verification Evidence**:
+  - `settings.llm_config.providers[LLMProvider.GEMINI].available_models` check: Verified both models load cleanly (exit code 0).
+
+---
+
+### [2026-12-08] Step 131: Balanced Gemini Rolling-Alias Agent Assignments (`gemini-flash-lite-latest` + `gemini-flash-latest`) (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`:
+    - Assigned **Agent 1 (Docs), Agent 4 (QA), Agent 5 (Security)** to `gemini-flash-lite-latest` (fallback: `gemini-flash-latest`) for high speed and generous free-tier daily quota.
+    - Assigned **Agent 2 (Mock API) & Agent 3 (Main Coder)** to `gemini-flash-latest` (fallback: `gemini-flash-lite-latest`) for stronger coding accuracy and fewer syntax/import typos.
+    - Added pricing entries for `gemini-flash-lite-latest` and `gemini-flash-latest` and updated provider defaults.
+  - `src/api/routes/projects.py`: Aligned `get_default_agent_specs()` fallback defaults to the same balanced combo.
+  - `data/aaise.db`: Updated existing Gemini `project_agent_configs` rows (60 Agent 1/4/5 rows → `gemini-flash-lite-latest`, 40 Agent 2/3 rows → `gemini-flash-latest`).
+- **Verification Evidence**:
+  - `settings.llm_config.agent_assignments` Python verification: Verified all 5 agents resolve cleanly to the balanced primary/fallback pairs (exit code 0).
+  - SQLite update verification: `Updated DB rows: 60 40` (exit code 0).
+
+---
+
+### [2026-12-08] Step 130: Interactive Pre-Design Clarification Form Card (Tech Stack, Database & Architecture Inputs) (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/ClarificationCard.tsx` *(new)*: Created interactive technical preferences form card rendering quick-pick chips + editable text input boxes below each missing section (`Target Tech Stack / Framework`, `Database Engine`, `Architecture Style`), plus a `Confirm & Start Design` submit action that transitions to a calm emerald `Technical Preferences Confirmed` banner once answered.
+  - `frontend/components/chat/ChatPanel.tsx`: Detected `Tech Stack Selection Required` assistant messages and rendered `<ClarificationCard />`, automatically marking historical cards as answered whenever a subsequent user reply exists in the conversation.
+  - `frontend/app/page.tsx`: Extended `handleSendMessage` with an optional `overrideText` argument and wired `onSubmitClarification` directly to `<ChatPanel />` so submitting the form immediately starts Agent 1 with the user's combined technical choices.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-08] Step 129: Word-Boundary Framework Detection & Smart Pre-Design Cross-Questioning (Completed)
+- **Problem**:
+  - `detect_target_framework()` used raw substring matching (`"rails" in lower`, `"react" in lower`, `"express" in lower`) before the regex scorer, causing words like `"audit trails"` or `"guardrails"` in an SRS PDF to falsely trigger `RUBY_RAILS` and silently bypass the clarification prompt.
+  - When an SRS deferred technical choices (Tech Stack, Database Engine, Architecture Style), the platform only asked a static Tech Stack prompt and did not re-attach the persisted `workspace/{project_id}/docs/SRS.md` after the user replied.
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`:
+    - Removed crude substring shortcuts in `detect_target_framework()` in favor of strict word-boundary regexes (`\brails\b`, `\breact\b`, `\bexpress\b`, `(?<![a-z0-9])c#(?![a-z0-9])`) plus leading multi-answer choice parsing (`"2, PostgreSQL, Layered"`).
+    - Added `detect_database_engine()`, `detect_architecture_style()`, and dynamic `build_clarification_prompt()` which asks ONLY for missing decisions (Tech Stack, Database Engine, Architecture Style) in a single compact card.
+    - Upgraded `check_is_answering_clarification()` to parse multi-part replies (`[Target Framework: ...]`, `[Database Engine: ...]`, `[Architecture Style: ...]`) and automatically re-attach persisted `workspace/{project_id}/docs/SRS.md` so uploaded SRS content is preserved seamlessly.
+  - `src/api/routes/workflow.py`: Wired `build_clarification_prompt()` into both JSON and multipart workflow start endpoints.
+  - `tests/unit/test_framework_clarification.py`: Added `test_word_boundary_framework_detection_prevents_trails_rails_false_positive` and `test_dynamic_clarification_prompt_asks_only_missing_decisions`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py -v`: **10 passed in 5.45s** (exit code 0).
+
+---
+
+### [2026-12-08] Step 128: Hybrid Deterministic Spec Linter & Strict Adversarial Critic Override (Completed)
+- **Problem**:
+  - Lightweight models (`gemini-3.5-flash-lite`) exhibited self-grading bias in Pass 3, rubber-stamping `PASSED — 100/100` even when `XUNIT_TEST_SPEC.md` tested routes missing from `TECHNICAL_DESIGN.md` (e.g., `POST /api/v1/halls` in `IT-06`) or when explicit SRS Business Rules (`BR-05`, `BR-06`, `BR-08`) were omitted.
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`:
+    - Added zero-token deterministic pre-audit (`_normalize_route_path`, `_extract_http_routes`, `_run_deterministic_spec_audit`) detecting: (1) any HTTP `/api/...` route tested in `XUNIT_TEST_SPEC.md` missing from `TECHNICAL_DESIGN.md`, (2) missing explicit SRS `BR-xx` Business Rule IDs in `TECHNICAL_DESIGN.md`, and (3) `TODO`/`TBD`/`FIXME`/`[insert ...]` placeholders.
+    - Enforced a hard deterministic override in `_review_and_repair_specs()`: verified deterministic findings are injected into the Critic prompt AND forcibly override any rubber-stamped `PASSED`/`100/100` response to `ISSUES_FOUND` (capping score `< 100`, marking affected check rows `FAILED`, and triggering 1-shot targeted auto-repair).
+  - `src/application/prompt_engine/vault.py` & `wrapper.py` (+ recompiled `vault.pyc`):
+    - Upgraded `DOC_REVIEWER_CRITIC_SYSTEM_PROMPT` and `build_doc_reviewer_critic_prompt()` to accept `deterministic_findings`, strictly audit explicit CRUD verbs and `BR-xx` rules, and forbid lazy `100/100` scores while preserving sensible elaboration on short prompts.
+  - `tests/unit/test_doc_reviewer_revision.py`:
+    - Added `test_deterministic_audit_overrides_rubber_stamped_passed_on_route_mismatch` verifying that a mock LLM returning `PASSED 100/100` is overridden when `POST /api/v1/halls` and `BR-05` are missing, forcing `AUTO_REPAIRED` and updating `TECHNICAL_DESIGN.md` on disk.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: Compiled `vault.pyc` (Optimization level 2) & verified wrapper load (exit code 0).
+  - `pytest tests/unit/test_doc_reviewer_revision.py tests/unit/test_prompt_engine.py -v`: **17 passed in 4.30s** (exit code 0).
+
+---
+
+### [2026-12-08] Step 127: Explicit Revision Gate Header Priority Fix (Completed)
+- **Problem**:
+  - Submitting a `SPECIFICATION` revision request whose body contained phrases like `"Mock Vendor API Required: NO"`, `"security"`, or `"development"` matched the generic keyword branch (`elif "mock vendor" in cleaned_req:`) before `elif "specification" in cleaned_req:`, hijacking the revision to `MOCK_DEVELOPMENT` and skipping Agent 1 completely.
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Extracted `_classify_revision_gate()` which prioritizes explicit gate headers (`"requested changes for <gate>"` / `"please revise <gate>"` for `SPECIFICATION`, `MOCK_DEVELOPMENT`, `QA_VERIFICATION`, `SECURITY_AUDIT`, and `DEVELOPMENT`) before falling back to generic keyword heuristics.
+  - `tests/unit/test_approval_routing.py`: Added `test_explicit_spec_revision_header_overrides_body_keywords` verifying that `SPECIFICATION` revisions mentioning `"Mock Vendor API Required: NO"`, `"security"`, and `"development"` route exclusively to Agent 1 (`is_spec_revision=True`, all others `False`), while explicit `MOCK_DEVELOPMENT` and `SECURITY_AUDIT` headers continue routing accurately.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_approval_routing.py -v`: **4 passed in 5.01s** (exit code 0).
+
+---
+
+### [2026-12-08] Step 126: Automated Spec Critic & Conditional Auto-Repair Pass (Agent 1 Pass 3) (Completed)
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py`, `wrapper.py`, `__init__.py` (+ recompiled `vault.pyc`):
+    - Added `DOC_REVIEWER_CRITIC_SYSTEM_PROMPT` and `build_doc_reviewer_critic_prompt()` auditing 5 dimensions (`Endpoint & Scope Fidelity`, `Data Model & Validation Rules`, `Auth / Security Scope`, `TDD <-> Test Spec Alignment`, `Completeness & No Truncation`) while distinguishing explicit user constraints/contradictions from sensible architectural elaboration on short prompts.
+  - `src/application/agents/doc_reviewer.py`:
+    - Added Pydantic v2 `SpecReviewCheck` and `SpecReviewReport` models plus `_review_and_repair_specs()` Pass 3 after TDD and Test Spec generation and before writing artifacts to disk.
+    - Executes 1 strict-JSON critic call (`temperature=0.0`); skips repair when `PASSED`, runs at most 1 targeted repair pass on the affected document(s) when `ISSUES_FOUND`, and degrades honestly to `SKIPPED` if the critic response fails or is malformed.
+  - `src/application/orchestration/orchestrator_service.py`:
+    - Upgraded Agent 1's completion chat card in `doc_node()` to render a structured `Automated Spec Cross-Check Review` table (`PASSED` / `AUTO-REPAIRED` / `SKIPPED`, score, 5-row check matrix, and auto-repair callout) directly before the Human Approval Gate.
+  - `tests/unit/test_doc_reviewer_revision.py`:
+    - Added 3 async unit tests covering `PASSED` (0 repair calls), `ISSUES_FOUND` → targeted TDD auto-repair, and malformed JSON → honest `SKIPPED` fallback.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: Compiled `vault.pyc` (Optimization level 2) & verified wrapper load (exit code 0).
+  - `pytest tests/unit/test_doc_reviewer_revision.py tests/unit/test_prompt_engine.py -v`: **16 passed in 4.46s** (exit code 0).
+
+---
+
 ### [2026-12-08] Step 125: Polite Question-Mark Build Requests Routed to Orchestrator Workflow (Completed)
 - **Problem**:
   - Polite build directives ending with `?` — such as `"This is the requirement document can you start working on this?"` (with attached SRS) and `"okay now can you build this for me?"` — were hijacked into conversational Q&A (`handle_qa_explanation_intent`) instead of starting the LangGraph orchestrator.

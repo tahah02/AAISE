@@ -721,24 +721,27 @@ export default function WorkspacePage() {
 
   // Handle User Message / Workflow Trigger
 
-  const handleSendMessage = async (e?: React.FormEvent) => {
+  const handleSendMessage = async (e?: React.FormEvent, overrideText?: string) => {
 
     if (e) e.preventDefault();
 
-    if ((!inputMessage.trim() && attachedFiles.length === 0) || isSubmitting) return;
+    const effectiveText = overrideText !== undefined ? overrideText.trim() : inputMessage.trim();
+
+    if ((!effectiveText && attachedFiles.length === 0) || isSubmitting) return;
 
 
 
-    const userText = inputMessage.trim();
+    const userText = effectiveText;
 
-    const filesToSend = [...attachedFiles];
+    const filesToSend = overrideText !== undefined ? [] : [...attachedFiles];
 
-    setInputMessage("");
-    if (chatInputRef.current) {
-      chatInputRef.current.style.height = "auto";
+    if (overrideText === undefined) {
+      setInputMessage("");
+      if (chatInputRef.current) {
+        chatInputRef.current.style.height = "auto";
+      }
+      setAttachedFiles([]);
     }
-
-    setAttachedFiles([]);
 
     setIsSubmitting(true);
 
@@ -1153,6 +1156,7 @@ export default function WorkspacePage() {
             onApprove={handleApprove}
             onRequestChanges={handleRequestChanges}
             onQuickGitPush={handleQuickGitPush}
+            onSubmitClarification={(answer) => handleSendMessage(undefined, answer)}
           />
 
           {/* COLUMN 3: RIGHT PANEL */}

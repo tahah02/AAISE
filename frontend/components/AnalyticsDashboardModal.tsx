@@ -17,6 +17,7 @@ import {
   FileCheck2,
   ChevronDown,
   AlertTriangle,
+  ShieldAlert,
 } from "lucide-react";
 import {
   AnalyticsOverview,
@@ -45,7 +46,7 @@ export function AnalyticsDashboardModal({
   projects,
   selectedProjectId,
 }: AnalyticsDashboardModalProps) {
-  const [activeTab, setActiveTab] = useState<"overview" | "tokens" | "qa" | "security" | "approvals">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "tokens" | "qa" | "security" | "approvals" | "guardrails">("overview");
   const [filterProjectId, setFilterProjectId] = useState<string>(selectedProjectId || "all");
   const [isLoading, setIsLoading] = useState(false);
 
@@ -263,6 +264,17 @@ export function AnalyticsDashboardModal({
           >
             <FileCheck2 className="h-4 w-4" />
             Human Approvals Log ({overview?.approvals?.total ?? appData?.approvals?.length ?? 0})
+          </button>
+          <button
+            onClick={() => setActiveTab("guardrails")}
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+              activeTab === "guardrails"
+                ? "border-rose-400 text-rose-300 font-semibold"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <ShieldAlert className="h-4 w-4" />
+            Guardrails &amp; Drift ({overview?.guardrails?.blocked_events ?? 0})
           </button>
         </div>
 
@@ -805,6 +817,208 @@ export function AnalyticsDashboardModal({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* TAB 6: GUARDRAILS & DRIFT DETECTOR */}
+              {activeTab === "guardrails" && overview && (
+                <div className="space-y-6">
+                  {/* Section 1: Drift Detector Gauges */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                        <Activity className="h-4 w-4 text-cyan-400" />
+                        Live Drift Detector
+                      </h4>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {filterProjectId === "all" ? "Global Workspace Scope" : "Selected Project Scope"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                      {/* Token Budget Drift */}
+                      {(() => {
+                        const pct = overview.drift?.token_drift_pct ?? 0;
+                        const barColor = pct >= 80 ? "bg-rose-500" : pct >= 60 ? "bg-amber-400" : "bg-emerald-400";
+                        const textColor = pct >= 80 ? "text-rose-300" : pct >= 60 ? "text-amber-300" : "text-emerald-300";
+                        return (
+                          <div className="p-4 rounded-lg bg-[#0e1424] border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="uppercase tracking-wider text-slate-400 font-semibold">Token Budget Drift</span>
+                              <span className={`font-mono font-bold ${textColor}`}>{pct}%</span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                              <div className={`h-full rounded-full ${barColor} transition-all`} style={{ width: `${Math.min(100, pct)}%` }} />
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {(overview.drift?.token_used ?? 0).toLocaleString()} / {(overview.drift?.token_limit ?? 500000).toLocaleString()} toks
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Cost Budget Drift */}
+                      {(() => {
+                        const pct = overview.drift?.cost_drift_pct ?? 0;
+                        const barColor = pct >= 80 ? "bg-rose-500" : pct >= 60 ? "bg-amber-400" : "bg-cyan-400";
+                        const textColor = pct >= 80 ? "text-rose-300" : pct >= 60 ? "text-amber-300" : "text-cyan-300";
+                        return (
+                          <div className="p-4 rounded-lg bg-[#0e1424] border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="uppercase tracking-wider text-slate-400 font-semibold">Cost Budget Drift</span>
+                              <span className={`font-mono font-bold ${textColor}`}>{pct}%</span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                              <div className={`h-full rounded-full ${barColor} transition-all`} style={{ width: `${Math.min(100, pct)}%` }} />
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              ${(overview.drift?.cost_used_usd ?? 0).toFixed(4)} / ${(overview.drift?.cost_limit_usd ?? 5).toFixed(2)} USD
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* QA Quality Drift */}
+                      {(() => {
+                        const status = overview.drift?.qa_status ?? "NO_DATA";
+                        const delta = overview.drift?.qa_drift_delta_pct ?? 0;
+                        const passRate = overview.drift?.qa_pass_rate_pct ?? 0;
+                        const badgeCls =
+                          status === "DRIFT"
+                            ? "text-rose-300 bg-rose-500/15 border-rose-500/30"
+                            : status === "NOMINAL"
+                            ? "text-emerald-300 bg-emerald-500/15 border-emerald-500/30"
+                            : "text-slate-400 bg-slate-800 border-slate-700";
+                        return (
+                          <div className="p-4 rounded-lg bg-[#0e1424] border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="uppercase tracking-wider text-slate-400 font-semibold">QA Quality Drift</span>
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${badgeCls}`}>{status}</span>
+                            </div>
+                            <div className="text-lg font-bold font-mono text-slate-100">
+                              {status === "NO_DATA" ? "—" : `${delta >= 0 ? "+" : ""}${delta}%`}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {passRate}% pass vs {overview.drift?.qa_baseline_pct ?? 80}% baseline
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Security Risk Drift */}
+                      {(() => {
+                        const secStatus = overview.drift?.security_status ?? "CLEAN";
+                        const count = overview.drift?.security_critical_high ?? 0;
+                        const badgeCls =
+                          secStatus === "AT_RISK"
+                            ? "text-rose-300 bg-rose-500/15 border-rose-500/30"
+                            : "text-emerald-300 bg-emerald-500/15 border-emerald-500/30";
+                        return (
+                          <div className="p-4 rounded-lg bg-[#0e1424] border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="uppercase tracking-wider text-slate-400 font-semibold">Security Posture</span>
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${badgeCls}`}>{secStatus}</span>
+                            </div>
+                            <div className="text-lg font-bold font-mono text-slate-100">
+                              {count} <span className="text-xs font-normal text-slate-400">Critical/High</span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {overview.security.total_scans} SAST scan(s) recorded
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Section 2: 6-Layer Guardrails Status Strip */}
+                  <div className="p-4 rounded-lg bg-[#0e1424] border border-slate-800 space-y-2.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      6-Layer Defense-in-Depth Status
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
+                      {[
+                        { id: "L1", name: "Input Guards" },
+                        { id: "L2", name: "Tool Gate" },
+                        { id: "L3", name: "Limits" },
+                        { id: "L4", name: "Output Guards" },
+                        { id: "L5", name: "Human Approval" },
+                        { id: "L6", name: "Evals & Alerts" },
+                      ].map((layer) => (
+                        <div
+                          key={layer.id}
+                          className="px-2.5 py-2 rounded-md bg-[#12192c] border border-emerald-500/20 flex items-center justify-between text-[11px]"
+                        >
+                          <span className="text-slate-200 font-medium truncate">
+                            <span className="font-mono text-emerald-400 mr-1">{layer.id}</span>
+                            {layer.name}
+                          </span>
+                          <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Section 3: Guardrails Blocked Events Log */}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                        <ShieldAlert className="h-4 w-4 text-rose-400" />
+                        Guardrails Blocked Events ({overview.guardrails?.blocked_events ?? 0})
+                      </h4>
+                      {overview.guardrails?.by_category && Object.keys(overview.guardrails.by_category).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {Object.entries(overview.guardrails.by_category).map(([cat, cnt]) => (
+                            <span
+                              key={cat}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                            >
+                              {cat}: {cnt}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {!overview.guardrails?.events || overview.guardrails.events.length === 0 ? (
+                      <div className="p-8 text-center rounded-lg border border-emerald-500/20 bg-emerald-950/10 text-emerald-300/90">
+                        <CheckCircle2 className="h-7 w-7 mx-auto mb-2 text-emerald-400" />
+                        <p className="text-xs font-semibold">Zero guardrail violations recorded</p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          All 6 safety layers are actively guarding prompts, tools, outputs, and external actions.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {overview.guardrails.events.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="p-3.5 rounded-lg border border-rose-500/25 bg-rose-950/15 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                                  {ev.category}
+                                </span>
+                                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
+                                  {ev.layer}
+                                </span>
+                                <span className="text-[11px] font-mono text-slate-400">
+                                  ({ev.project_name})
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {ev.created_at ? new Date(ev.created_at).toLocaleString() : ""}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                              {ev.reason}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </>

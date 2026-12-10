@@ -354,3 +354,71 @@ async def test_main_coder_multi_stage_self_healing_resolves_app_then_test_projec
     repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
     assert "EnsureCreatedAsync" in (repo_dir / "channel-app.Tests" / "UnitTests.cs").read_text(encoding="utf-8")
 
+
+@pytest.mark.asyncio
+async def test_main_coder_surgical_incremental_patch_preserves_untouched_files_and_cleans_stale_db(coder_agent_setup, monkeypatch):
+    session, project, task, execution, tmp_workspace, git_service = coder_agent_setup
+    channel_repo_path = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+
+    # Pre-seed an existing working codebase + stale SQLite DB
+    (channel_repo_path / "Models").mkdir(parents=True, exist_ok=True)
+    (channel_repo_path / "Services").mkdir(parents=True, exist_ok=True)
+    (channel_repo_path / "Models" / "Student.cs").write_text(
+        "public class Student { public string Name { get; set; } = \"\"; }", encoding="utf-8"
+    )
+    (channel_repo_path / "Services" / "UnrelatedService.cs").write_text(
+        "public class UnrelatedService { public int Ping() => 200; }", encoding="utf-8"
+    )
+    stale_db = channel_repo_path / "app.db"
+    stale_db.write_bytes(b"stale-sqlite-bytes")
+
+    captured_prompt = ""
+
+    class SurgicalPatchAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            nonlocal captured_prompt
+            captured_prompt = request.messages[-1].content
+            # Return ONLY the patched file (using bare basename to verify basename->path resolution too)
+            payload = {
+                "files": {
+                    "Student.cs": "public class Student { public string Name { get; set; } = \"\"; public int Age { get; set; } }"
+                }
+            }
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-patch",
+                finish_reason="stop",
+                content=json.dumps(payload),
+                usage=TokenUsage(prompt_tokens=40, completion_tokens=30, total_tokens=70),
+                latency_ms=15,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-patch"]
+
+    agent = MainCodingAgent(resolver=LLMProviderResolver(litellm_adapter=SurgicalPatchAdapter()), git_service=git_service, db=session)
+    monkeypatch.setattr(agent, "_execute_build_verification", lambda repo, fw: (True, "Build succeeded."))
+
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp_workspace,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(ctx, "Add Age property to Student model.")
+
+    assert res.success is True
+    assert res.metadata["patch_mode"] is True
+    assert "SURGICAL INCREMENTAL PATCH MODE" in captured_prompt
+    assert "Models/Student.cs" in captured_prompt
+    assert "Services/UnrelatedService.cs" in captured_prompt
+
+    # Patched file updated in-place under Models/ (not duplicated at root)
+    assert not (channel_repo_path / "Student.cs").exists()
+    assert "public int Age" in (channel_repo_path / "Models" / "Student.cs").read_text(encoding="utf-8")
+    # Untouched file completely preserved
+    assert (channel_repo_path / "Services" / "UnrelatedService.cs").read_text(encoding="utf-8") == "public class UnrelatedService { public int Ping() => 200; }"
+    # Stale SQLite DB removed so new Age column creates cleanly
+    assert not stale_db.exists()
+

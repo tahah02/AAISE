@@ -164,3 +164,32 @@ def test_spec_rejection_routes_to_specification_for_agent1(routing_setup):
     existing_approvals = session.query(HumanApprovalORM).filter_by(workflow_run_id=run.id).all()
     is_spec_approved = False if is_spec_revision else True
     assert is_spec_approved is False
+
+
+def test_explicit_spec_revision_header_overrides_body_keywords():
+    from src.application.orchestration.orchestrator_service import _classify_revision_gate
+
+    req = (
+        "Requested Changes for SPECIFICATION:\n"
+        "Please revise docs/TECHNICAL_DESIGN.md while preserving Mock Vendor API Required: NO "
+        "and security RBAC roles and development endpoints."
+    ).strip().lower()
+
+    is_spec, is_mock, is_dev, is_qa, is_sec = _classify_revision_gate(req, "SPECIFICATION")
+    assert is_spec is True
+    assert is_mock is False
+    assert is_dev is False
+    assert is_qa is False
+    assert is_sec is False
+
+    # Explicit MOCK_DEVELOPMENT header still routes to mock
+    mock_req = "requested changes for mock_development:\nfix sample accounts in specification"
+    is_spec, is_mock, is_dev, is_qa, is_sec = _classify_revision_gate(mock_req, "MOCK_DEVELOPMENT")
+    assert is_mock is True
+    assert is_spec is False
+
+    # Explicit SECURITY_AUDIT header still routes to security
+    sec_req = "requested changes for security_audit:\nre-scan after specification update"
+    is_spec, is_mock, is_dev, is_qa, is_sec = _classify_revision_gate(sec_req, "SECURITY_AUDIT")
+    assert is_sec is True
+    assert is_spec is False

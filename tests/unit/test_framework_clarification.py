@@ -118,3 +118,45 @@ def test_natural_start_working_build_commands_route_to_workflow():
         assert is_qa_explanation_query(q), f"Should be Q&A: {q}"
         assert not is_explicit_build_command(q), f"Should not be build command: {q}"
 
+
+def test_word_boundary_framework_detection_prevents_trails_rails_false_positive():
+    # "trails" / "guardrails" / "expression" / "reaction" must NOT trigger RUBY_RAILS or TYPESCRIPT_NEXTJS
+    hms_srs_excerpt = (
+        "Wedding & Banquet Hall Management System SRS. Technology stack, schema and API design are deferred "
+        "to the design phase. Financial records must preserve audit trails and guardrails. "
+        "No user reaction or regular expression engine is specified."
+    )
+    assert detect_target_framework(hms_srs_excerpt) is None
+    assert detect_target_framework("Build this using Ruby on Rails and RSpec") == "RUBY_RAILS"
+
+
+def test_dynamic_clarification_prompt_asks_only_missing_decisions():
+    from src.application.routing.intent_classifier import (
+        build_clarification_prompt,
+        detect_database_engine,
+        detect_architecture_style,
+    )
+
+    # All 3 missing (like HMS SRS)
+    srs_missing_all = "Hall management system. Technology stack and schema are deferred to design phase."
+    prompt_all = build_clarification_prompt(srs_missing_all, None)
+    assert "Tech Stack Selection Required" in prompt_all
+    assert "Target Tech Stack" in prompt_all
+    assert "Database Engine" in prompt_all
+    assert "Architecture Style" in prompt_all
+
+    # DB and Architecture already specified — should ONLY ask for Tech Stack
+    prompt_only_stack = build_clarification_prompt(
+        "Create a monolithic API to add beneficiary using SQLite DB.",
+        None,
+    )
+    assert "Target Tech Stack" in prompt_only_stack
+    assert "Database Engine" not in prompt_only_stack
+    assert "Architecture Style" not in prompt_only_stack
+
+    # Multi-answer parsing
+    assert detect_target_framework("Python, SQLite, Clean Architecture") == "PYTHON_FASTAPI"
+    assert detect_target_framework("2, PostgreSQL, Layered") == "PYTHON_FASTAPI"
+    assert detect_database_engine("2, PostgreSQL, Layered") == "PostgreSQL"
+    assert detect_architecture_style("Python, SQLite, Clean Architecture") == "Clean / Hexagonal Architecture"
+
