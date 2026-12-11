@@ -10,9 +10,33 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
 )
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship, synonym
+
+
+class UTCDateTime(TypeDecorator):
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    def process_result_value(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
+LONG_TEXT = Text().with_variant(mysql.LONGTEXT(), "mysql")
 
 
 def utc_now() -> datetime:
@@ -24,9 +48,9 @@ class Base(DeclarativeBase):
 
 
 class AuditModelMixin:
-    created_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_date: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     created_by: Mapped[str] = mapped_column(String(100), default="system", nullable=False)
-    updated_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    updated_date: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False)
     updated_by: Mapped[str] = mapped_column(String(100), default="system", nullable=False)
 
     @declared_attr
@@ -43,7 +67,7 @@ class ProjectORM(AuditModelMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
     target_framework: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="ACTIVE")
     git_remote_url: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
@@ -93,7 +117,7 @@ class ProjectAgentConfigORM(AuditModelMixin, Base):
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    custom_system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    custom_system_prompt: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="agent_configs")
 
@@ -131,8 +155,8 @@ class MessageORM(AuditModelMixin, Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True, nullable=False)
     sender_type: Mapped[str] = mapped_column(String(50), nullable=False)
     agent_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
+    metadata_json: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
 
     conversation: Mapped["ConversationORM"] = relationship(back_populates="messages")
 
@@ -145,7 +169,7 @@ class WorkflowRunORM(AuditModelMixin, Base):
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PENDING")
     current_phase: Mapped[str] = mapped_column(String(100), nullable=False)
     iteration_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="workflow_runs")
     events: Mapped[list["WorkflowEventORM"]] = relationship(
@@ -165,7 +189,7 @@ class WorkflowEventORM(AuditModelMixin, Base):
     id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
     workflow_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True, nullable=False)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    event_payload: Mapped[str] = mapped_column(Text, nullable=False)
+    event_payload: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
 
     workflow_run: Mapped["WorkflowRunORM"] = relationship(back_populates="events")
 
@@ -179,7 +203,7 @@ class WorkflowCheckpointORM(AuditModelMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     workflow_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True, nullable=False)
     checkpoint_key: Mapped[str] = mapped_column(String(200), nullable=False)
-    state_data: Mapped[str] = mapped_column(Text, nullable=False)
+    state_data: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
     workflow_run: Mapped["WorkflowRunORM"] = relationship(back_populates="checkpoints")
@@ -192,10 +216,10 @@ class HumanApprovalORM(AuditModelMixin, Base):
     workflow_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), nullable=False)
     gate_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PENDING")
-    prompt_text: Mapped[str] = mapped_column(Text, nullable=False)
-    reviewer_comments: Mapped[str | None] = mapped_column(Text, nullable=True)
-    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    prompt_text: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
+    reviewer_comments: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     workflow_run: Mapped["WorkflowRunORM"] = relationship(back_populates="approvals")
 
@@ -221,8 +245,8 @@ class AgentExecutionORM(AuditModelMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     agent_task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PENDING")
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     agent_task: Mapped["AgentTaskORM"] = relationship(back_populates="executions")
     llm_invocations: Mapped[list["LLMInvocationORM"]] = relationship(
@@ -242,8 +266,8 @@ class LLMInvocationORM(AuditModelMixin, Base):
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    invoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
+    invoked_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     agent_execution: Mapped["AgentExecutionORM"] = relationship(back_populates="llm_invocations")
     token_usage: Mapped["TokenUsageORM"] = relationship(
@@ -270,10 +294,10 @@ class ToolExecutionORM(AuditModelMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     agent_execution_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_executions.id", ondelete="CASCADE"), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    input_arguments: Mapped[str] = mapped_column(Text, nullable=False)
-    output_result: Mapped[str] = mapped_column(Text, nullable=False)
+    input_arguments: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
+    output_result: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
     exit_code: Mapped[int] = mapped_column(Integer, nullable=False)
-    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    executed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     agent_execution: Mapped["AgentExecutionORM"] = relationship(back_populates="tool_executions")
 
@@ -329,7 +353,7 @@ class TestRunORM(AuditModelMixin, Base):
     passed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PASSED")
-    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    executed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="test_runs")
     results: Mapped[list["TestResultORM"]] = relationship(
@@ -345,7 +369,7 @@ class TestResultORM(AuditModelMixin, Base):
     test_case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     actual_status_code: Mapped[int] = mapped_column(Integer, nullable=False)
-    response_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    response_body: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
 
     test_run: Mapped["TestRunORM"] = relationship(back_populates="results")
     test_case: Mapped["TestCaseORM"] = relationship(back_populates="results")
@@ -358,7 +382,7 @@ class DefectORM(AuditModelMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     assigned_agent: Mapped[str] = mapped_column(String(100), nullable=False)
     severity: Mapped[str] = mapped_column(String(50), nullable=False)
-    description: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="OPEN", nullable=False)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="defects")
@@ -371,7 +395,7 @@ class SecurityScanORM(AuditModelMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
     scanner_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PASSED")
-    scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    scanned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="security_scans")
     findings: Mapped[list["SecurityFindingORM"]] = relationship(
@@ -389,9 +413,9 @@ class SecurityFindingORM(AuditModelMixin, Base):
     target_repo: Mapped[str] = mapped_column(String(50), nullable=False)
     file_path: Mapped[str] = mapped_column(String(1000), nullable=False)
     line_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    description: Mapped[str] = mapped_column(Text, nullable=False)
-    remediation_advice: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
+    remediation_advice: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="OPEN", nullable=False)
-    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    discovered_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     security_scan: Mapped["SecurityScanORM"] = relationship(back_populates="findings")

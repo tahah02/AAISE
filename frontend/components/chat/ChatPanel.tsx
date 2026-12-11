@@ -57,6 +57,7 @@ interface ChatPanelProps {
   setMockGitPushUrl: React.Dispatch<React.SetStateAction<string>>;
   isPushingMockGit: boolean;
   hasMockRepo: boolean;
+  hasTddOrArtifacts?: boolean;
   onSendMessage: (e?: React.FormEvent) => void;
   onCancelWorkflow: () => void;
   onClearMessages: () => void;
@@ -86,6 +87,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   setMockGitPushUrl,
   isPushingMockGit,
   hasMockRepo,
+  hasTddOrArtifacts = false,
   onSendMessage,
   onCancelWorkflow,
   onClearMessages,
@@ -103,6 +105,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  const soloAgentMeta: Record<string, { id: string; name: string; color: string; pillCls: string }> = {
+    agent1: { id: "agent1", name: "Agent 1: Doc Reviewer", color: "text-emerald-400", pillCls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20" },
+    agent2: { id: "agent2", name: "Agent 2: Mock Vendor", color: "text-cyan-400", pillCls: "border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20" },
+    agent3: { id: "agent3", name: "Agent 3: Main Coder", color: "text-blue-400", pillCls: "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20" },
+    agent4: { id: "agent4", name: "Agent 4: QA Engineer", color: "text-purple-400", pillCls: "border-purple-500/40 bg-purple-500/10 text-purple-200 hover:bg-purple-500/20" },
+    agent5: { id: "agent5", name: "Agent 5: Security Reviewer", color: "text-amber-400", pillCls: "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20" },
+    auto: { id: "auto", name: "Auto (All Agents)", color: "text-cyan-400", pillCls: "border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20" },
+  };
 
   const toggleDocExpanded = (msgId: string) => {
     setExpandedDocMessages((prev) => ({
@@ -329,12 +340,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             </div>
                           )}
 
-                          {!hasAttachedDoc && !m.attachedFiles?.length && (hasInteractiveQaTable ? m.text.length > promptPart.length + 100 : m.text.length > 2200) && (
+                          {!hasAttachedDoc && !m.attachedFiles?.length && hasInteractiveQaTable && m.text.length > promptPart.length + 100 && (
                             <div className="space-y-2">
                               <div className="flex items-center justify-between text-[11px] text-slate-300 font-medium bg-slate-900/70 px-3 py-1.5 rounded-lg border border-slate-800">
                                 <span className="flex items-center gap-1.5">
                                   <Terminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                                  <span>{hasInteractiveQaTable ? "Raw Test Runner Logs" : `Full Report Text (${m.text.length.toLocaleString()} characters)`}</span>
+                                  <span>Raw Test Runner Logs</span>
                                 </span>
                                 <button
                                   type="button"
@@ -716,6 +727,37 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         </div>
                       );
                     })()}
+
+                    {/* Clickable Next-Agent Suggestions (Modular Mode & Boundary Switch) */}
+                    {m.nextAgentSuggestions && m.nextAgentSuggestions.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+                        {m.nextAgentSuggestions.map((sug, sIdx) => {
+                          const targetMeta = soloAgentMeta[sug.agentId] || soloAgentMeta.agent1;
+                          return (
+                            <button
+                              key={`${sug.agentId}-${sIdx}`}
+                              type="button"
+                              title={sug.reason || sug.label}
+                              onClick={() => {
+                                setSelectedAgent({
+                                  id: targetMeta.id,
+                                  name: targetMeta.name,
+                                  color: targetMeta.color,
+                                });
+                                if (sug.prompt) {
+                                  setInputMessage(sug.prompt);
+                                }
+                                setTimeout(() => chatInputRef.current?.focus(), 0);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer ${targetMeta.pillCls}`}
+                            >
+                              <Play className="h-2.5 w-2.5 fill-current" />
+                              <span>{sug.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -765,7 +807,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.doc,.docx,.md,.txt,.json,.csv"
+          accept=".pdf,.doc,.docx,.md,.txt,.json,.csv,.zip,.py,.cs,.ts,.tsx,.js"
           className="hidden"
           onChange={(e) => {
             if (e.target.files) {
@@ -780,6 +822,38 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           onSubmit={onSendMessage}
           className="border border-slate-800 bg-[#101420] focus-within:border-cyan-500/60 shadow-md shadow-cyan-950/20 rounded-xl p-2 transition-all duration-300"
         >
+          {/* Modular Solo-Agent Strip (visible when Modular mode is active) */}
+          {currentActiveAgent.id !== "auto" && (
+            <div className="flex flex-wrap items-center gap-1.5 px-1.5 pb-2 mb-1.5 border-b border-slate-800/70">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                Solo Agent:
+              </span>
+              {[
+                { id: "agent1", short: "A1 Docs", name: "Agent 1: Doc Reviewer", color: "text-emerald-400", activeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/60", enabled: true },
+                { id: "agent2", short: "A2 Mock", name: "Agent 2: Mock Vendor", color: "text-cyan-400", activeCls: "bg-cyan-500/20 text-cyan-200 border-cyan-400/60", enabled: true },
+                { id: "agent3", short: "A3 Coder", name: "Agent 3: Main Coder", color: "text-blue-400", activeCls: "bg-blue-500/20 text-blue-200 border-blue-400/60", enabled: true },
+                { id: "agent4", short: "A4 QA", name: "Agent 4: QA Engineer", color: "text-purple-400", activeCls: "bg-purple-500/20 text-purple-200 border-purple-400/60", enabled: true },
+                { id: "agent5", short: "A5 Security", name: "Agent 5: Security Reviewer", color: "text-amber-400", activeCls: "bg-amber-500/20 text-amber-200 border-amber-400/60", enabled: true },
+              ].map((ag) => {
+                const isSelected = currentActiveAgent.id === ag.id;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => setSelectedAgent({ id: ag.id, name: ag.name, color: ag.color })}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition cursor-pointer ${
+                      isSelected
+                        ? ag.activeCls
+                        : "bg-[#0a0f1c] text-slate-400 border-slate-800 hover:border-slate-600 hover:text-slate-200"
+                    }`}
+                  >
+                    {ag.short}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <textarea
             ref={chatInputRef}
             value={inputMessage}
@@ -805,8 +879,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             }}
             rows={1}
             placeholder={
-              attachedFiles.length > 0
-                ? "Describe how to build this specification, or ask questions about it..."
+              currentActiveAgent.id === "agent1"
+                ? "Ask Agent 1 (Docs) to generate or revise TDD & Test Specifications..."
+                : currentActiveAgent.id === "agent2"
+                ? "Ask Agent 2 (Mock API) to build or patch mock-vendor-api..."
+                : currentActiveAgent.id === "agent3"
+                ? "Ask Agent 3 (Main Coder) to write code or surgically patch files..."
+                : currentActiveAgent.id === "agent4"
+                ? "Ask Agent 4 (QA) to run live black-box contract & unit tests..."
+                : currentActiveAgent.id === "agent5"
+                ? "Ask Agent 5 (Security) to run a read-only SAST CWE vulnerability audit..."
+                : attachedFiles.length > 0
+                ? "Describe how to build this specification or project, or ask questions..."
                 : "Describe your software project, ask a question, or say 'Hi'..."
             }
             disabled={isSubmitting}
@@ -819,7 +903,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title="Attach requirements document (Word, PDF, Markdown, Text)"
+                title="Attach SRS document (PDF, DOCX, MD, TXT) or Project ZIP (.zip)"
                 className="text-slate-500 p-1.5 rounded-lg hover:bg-slate-800/70 hover:text-cyan-400 transition"
               >
                 <Paperclip className="h-4 w-4" />
@@ -838,56 +922,43 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 <AtSign className="h-4 w-4" />
               </button>
 
-              {/* Agent Selector Dropdown Pill */}
-              <div className="relative">
+              {/* Unified Pipeline vs. Modular Solo-Agent Mode Switcher */}
+              <div className="inline-flex items-center rounded-lg bg-[#090d17] border border-slate-800 p-0.5 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setShowAgentMenu((prev) => !prev)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700/80 text-[11px] text-slate-200 border border-slate-700 transition"
+                  onClick={() => {
+                    setSelectedAgent({ id: "auto", name: "Auto (All Agents)", color: "text-cyan-400" });
+                    setShowAgentMenu(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                    currentActiveAgent.id === "auto"
+                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
                 >
-                  <Code2 className={`h-3.5 w-3.5 ${currentActiveAgent.color}`} />
-                  <span>{currentActiveAgent.name}</span>
-                  <ChevronDown className="h-3 w-3 text-slate-400 ml-0.5" />
+                  Unified Pipeline
                 </button>
-
-                {/* Dropdown Menu */}
-                {showAgentMenu && (
-                  <div className="absolute bottom-full left-0 mb-2 w-64 bg-[#0e121d] border border-slate-700 rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 animate-in fade-in duration-150">
-                    <div className="px-2 py-1 text-[10px] uppercase font-semibold tracking-wider text-slate-500">
-                      Direct message to Agent
-                    </div>
-                    {[
-                      { id: "auto", name: "Auto (All Agents)", role: "Standard multi-agent topology", color: "text-cyan-400", enabled: true },
-                      { id: "agent1", name: "Agent 1: Doc Reviewer", role: "Requirements & Specifications", color: "text-emerald-400", enabled: true },
-                      { id: "agent2", name: "Agent 2: Mock Vendor", role: "Mock third-party APIs", color: "text-cyan-400", enabled: agentToggles.agent2 },
-                      { id: "agent3", name: "Agent 3: Main Coder", role: "Channel code implementation", color: "text-blue-400", enabled: true },
-                      { id: "agent4", name: "Agent 4: QA Engineer", role: "Contract & black-box testing", color: "text-purple-400", enabled: agentToggles.agent4 },
-                      { id: "agent5", name: "Agent 5: Security Reviewer", role: "SAST & vulnerability audit", color: "text-amber-400", enabled: agentToggles.agent5 },
-                    ]
-                      .filter((ag) => ag.enabled)
-                      .map((ag) => (
-                        <button
-                          key={ag.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedAgent({ id: ag.id, name: ag.name, color: ag.color });
-                            setShowAgentMenu(false);
-                          }}
-                          className={`w-full flex items-start gap-2 p-2 rounded-lg text-left transition ${
-                            currentActiveAgent.id === ag.id
-                              ? "bg-blue-600/20 text-white border border-blue-500/30"
-                              : "hover:bg-slate-800/60 text-slate-300"
-                          }`}
-                        >
-                          <Code2 className={`h-3.5 w-3.5 mt-0.5 shrink-0 ${ag.color}`} />
-                          <div>
-                            <div className="text-[11.5px] font-medium leading-none mb-1">{ag.name}</div>
-                            <div className="text-[10px] text-slate-500">{ag.role}</div>
-                          </div>
-                        </button>
-                      ))}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (currentActiveAgent.id === "auto") {
+                      const defaultSolo = hasTddOrArtifacts ? soloAgentMeta.agent3 : soloAgentMeta.agent1;
+                      setSelectedAgent({
+                        id: defaultSolo.id,
+                        name: defaultSolo.name,
+                        color: defaultSolo.color,
+                      });
+                    }
+                    setShowAgentMenu(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                    currentActiveAgent.id !== "auto"
+                      ? "bg-blue-500/20 text-blue-200 border border-blue-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  Modular Agent
+                </button>
               </div>
             </div>
 

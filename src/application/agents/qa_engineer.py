@@ -524,12 +524,27 @@ class QAEngineerAgent(BaseAgent):
                         "curl_command": curl_cmd,
                     })
 
-            all_passed = all(r.get("status") == "PASSED" for r in live_results)
+            all_passed = bool(live_results) and all(r.get("status") == "PASSED" for r in live_results)
             return all_passed, live_results, execution_log
 
         except Exception as e:
             logger.warning(f"Live HTTP execution encountered an issue: {e}")
-            return False, test_cases, f"Live HTTP execution failed: {e}"
+            startup_failure = [
+                {
+                    "test_key": "STARTUP-FAIL",
+                    "test_name": "Application Server Startup & Live HTTP Runner",
+                    "category": "STARTUP",
+                    "http_method": "HTTP",
+                    "endpoint": "/",
+                    "expected_status": 200,
+                    "actual_status": 0,
+                    "status": "FAILED",
+                    "duration": "0ms",
+                    "duration_ms": 0,
+                    "details": f"Startup failed · 0 live HTTP tests executed: {e}",
+                }
+            ]
+            return False, startup_failure, f"Live HTTP execution failed: {e}"
 
         finally:
             should_stop = stop_after_testing if stop_after_testing is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
@@ -739,7 +754,12 @@ class QAEngineerAgent(BaseAgent):
                 results_list = unit_part + live_results + it_part
                 passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
                 failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
-                overall_status = "PASSED" if (failed_count == 0 and passed_count > 0) else "FAILED"
+                has_startup_failure = any(r.get("test_key") == "STARTUP-FAIL" for r in live_results)
+                overall_status = (
+                    "PASSED"
+                    if (live_success and not has_startup_failure and failed_count == 0 and passed_count > 0)
+                    else "FAILED"
+                )
 
                 expected_spec_ids = [
                     sid for sid, _ in spec_cases if not (sid.startswith("MT-") and not has_mock_on_disk)
@@ -751,7 +771,10 @@ class QAEngineerAgent(BaseAgent):
                     if missing_ids
                     else ""
                 )
-                summary = f"Live API Contract & Unit Testing completed: {passed_count} passed, {failed_count} failed.{coverage_note}"
+                if has_startup_failure:
+                    summary = f"Startup failed · 0 live HTTP tests executed ({passed_count} passed, {failed_count} failed). {live_log}"
+                else:
+                    summary = f"Live API Contract & Unit Testing completed: {passed_count} passed, {failed_count} failed.{coverage_note}"
                 cli_output = f"{live_log}\n{unit_log}".strip()
                 live_executed = True
 

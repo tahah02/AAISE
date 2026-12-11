@@ -642,5 +642,57 @@ def test_failed_build_never_advances_to_qa_even_if_code_approved_true():
     assert route_after_code_approval(state_failed_build) == END
 
 
+@pytest.mark.parametrize(
+    "solo_key,expected_node",
+    [
+        ("agent1", "doc_reviewer"),
+        ("agent2", "mock_developer"),
+        ("agent3", "main_coder"),
+        ("agent4", "qa_engineer"),
+        ("agent5", "security_reviewer"),
+    ],
+)
+def test_solo_agent_mode_runs_only_selected_agent_and_stops(solo_key, expected_node):
+    called: list[str] = []
+
+    def _rec(name: str):
+        def _fn(state):
+            called.append(name)
+            return {**state, "current_phase": name}
+        return _fn
+
+    builder = WorkflowGraphBuilder(
+        doc_reviewer_fn=_rec("doc_reviewer"),
+        mock_developer_fn=_rec("mock_developer"),
+        main_coder_fn=_rec("main_coder"),
+        qa_engineer_fn=_rec("qa_engineer"),
+        security_reviewer_fn=_rec("security_reviewer"),
+        release_gate_fn=_rec("release_gate"),
+    )
+    graph = builder.build_graph()
+
+    state: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": f"Solo test for {solo_key}",
+        "solo_agent": solo_key,
+        "spec_approved": True,
+        "mock_approved": True,
+        "code_approved": True,
+        "qa_approved": True,
+        "security_approved": True,
+        "requires_mock_vendor": True,
+        "enabled_agents": {
+            "AGENT_1": True,
+            "AGENT_2": True,
+            "AGENT_3": True,
+            "AGENT_4": True,
+            "AGENT_5": True,
+        },
+    }
+    graph.invoke(state)
+    assert called == [expected_node]
+
+
 
 

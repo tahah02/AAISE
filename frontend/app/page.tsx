@@ -571,15 +571,20 @@ export default function WorkspacePage() {
   // Auto-sync real-time status, messages & artifacts from backend
   useEffect(() => {
     if (!selectedProject?.id) return;
+    let isCancelled = false;
+    const activeProjectId = selectedProject.id;
 
     const interval = setInterval(() => {
-      fetchAnalyticsOverview(selectedProject.id).then((ov) => {
-        if (ov) setQuickTelemetry(ov);
+      fetchAnalyticsOverview(activeProjectId).then((ov) => {
+        if (!isCancelled && ov) setQuickTelemetry(ov);
       });
-      fetchProjectMessages(selectedProject.id).then((data) => {
+      fetchProjectMessages(activeProjectId).then((data) => {
+        if (isCancelled) return;
         if (data) {
           if (data.run_id) {
             setCurrentRunId(data.run_id);
+          } else {
+            setCurrentRunId(null);
           }
           if (data.run_status === "RUNNING") {
             setIsWorkflowRunning(true);
@@ -610,16 +615,23 @@ export default function WorkspacePage() {
               setActiveApprovalId(pendingApproval.approvalId);
             }
           } else if (!isSubmitting) {
-            setMessages((prev) => (prev.length > 0 ? prev : []));
+            setMessages([]);
             setActiveApprovalId(null);
           }
         }
       });
-      fetchProjectArtifacts(selectedProject.id).then((arts) => setArtifacts(arts));
-      fetchProjectDiff(selectedProject.id).then((d) => setCodeDiff(d));
+      fetchProjectArtifacts(activeProjectId).then((arts) => {
+        if (!isCancelled) setArtifacts(arts);
+      });
+      fetchProjectDiff(activeProjectId).then((d) => {
+        if (!isCancelled) setCodeDiff(d);
+      });
     }, 2500);
 
-    return () => clearInterval(interval);
+    return () => {
+      isCancelled = true;
+      clearInterval(interval);
+    };
 
   }, [selectedProject?.id, isSubmitting]);
 
@@ -629,6 +641,7 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     if (!currentRunId) return;
+    let isClosed = false;
 
     if (activeEventSourceRef.current) {
       activeEventSourceRef.current.close();
@@ -639,6 +652,7 @@ export default function WorkspacePage() {
       currentRunId,
 
       (eventData) => {
+        if (isClosed) return;
 
         if (eventData.event === "approval_requested") {
 
@@ -712,6 +726,7 @@ export default function WorkspacePage() {
     activeEventSourceRef.current = es;
 
     return () => {
+      isClosed = true;
       es.close();
       activeEventSourceRef.current = null;
     };
@@ -782,6 +797,8 @@ export default function WorkspacePage() {
           project_name: selectedProject ? undefined : (filesToSend[0]?.name.replace(/\.[^/.]+$/, "") || userText.slice(0, 24)),
 
           user_requirement: userText || "Please implement the attached software requirements document.",
+
+          target_agent: selectedAgent.id,
 
         },
 
@@ -1150,6 +1167,7 @@ export default function WorkspacePage() {
             setMockGitPushUrl={setMockGitPushUrl}
             isPushingMockGit={isPushingMockGit}
             hasMockRepo={artifacts.some((a) => a.file_type === "MOCK_CODE" || (a.file_path || "").startsWith("mock-vendor-api/"))}
+            hasTddOrArtifacts={artifacts.length > 0}
             onSendMessage={handleSendMessage}
             onCancelWorkflow={handleCancelWorkflow}
             onClearMessages={() => setMessages([])}

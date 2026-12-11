@@ -78,3 +78,67 @@ def test_tools_reject_path_traversal():
 
         with pytest.raises(PermissionError):
             execute_file_read(tmp_dir, "../../secret.txt")
+
+
+@pytest.mark.asyncio
+async def test_base_agent_applies_custom_system_prompt():
+    import uuid
+    from types import SimpleNamespace
+    from src.domain.agent_base import BaseAgent
+    from src.domain.enums import AgentType, LLMProvider
+    from src.ports.agent import AgentContext, AgentResult
+    from src.ports.llm_gateway import LLMMessage, LLMResponse, TokenUsage
+
+    captured_requests = []
+
+    class CapturingAdapter:
+        async def complete(self, request):
+            captured_requests.append(request)
+            return LLMResponse(
+                provider=request.provider,
+                model=request.model,
+                content="ok",
+                usage=TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                latency_ms=10,
+                finish_reason="stop",
+            )
+
+    class StubResolver:
+        def resolve_agent_config(self, session, project_id, agent):
+            return SimpleNamespace(
+                provider=LLMProvider.GEMINI,
+                model="gemini-flash-latest",
+                fallback_provider=None,
+                fallback_model=None,
+                adapter=CapturingAdapter(),
+                custom_system_prompt="Always enforce strict RFC 7807 ProblemDetails.",
+            )
+
+    class DummyAgent(BaseAgent):
+        def get_system_prompt(self, context):
+            return "Base system prompt"
+
+        def get_tools(self):
+            return []
+
+        async def execute(self, context, input_text):
+            return AgentResult(success=True, summary="ok")
+
+    agent = DummyAgent(AgentType.MAIN_CODING, StubResolver())
+    ctx = AgentContext(
+        project_id=uuid.uuid4(),
+        task_id=uuid.uuid4(),
+        agent_execution_id=uuid.uuid4(),
+        workspace_path=".",
+    )
+    msgs = [
+        LLMMessage(role="system", content="Base system prompt"),
+        LLMMessage(role="user", content="Build API"),
+    ]
+    await agent.execute_llm(ctx, msgs)
+
+    assert len(captured_requests) == 1
+    sys_msg = captured_requests[0].messages[0]
+    assert sys_msg.role == "system"
+    assert "Base system prompt" in sys_msg.content
+    assert "Always enforce strict RFC 7807 ProblemDetails." in sys_msg.content

@@ -11,6 +11,7 @@ from src.infrastructure.db.models import (
     ProjectORM,
     WorkflowRunORM,
     TokenUsageORM,
+    ToolExecutionORM,
     LLMInvocationORM,
     AgentExecutionORM,
     AgentTaskORM,
@@ -285,6 +286,13 @@ def get_analytics_overview(
         },
         "guardrails": {
             "blocked_events": guardrail_blocks,
+            "tool_executions": db.query(ToolExecutionORM).count() if not project_id else (
+                db.query(ToolExecutionORM)
+                .join(AgentExecutionORM, ToolExecutionORM.agent_execution_id == AgentExecutionORM.id)
+                .join(AgentTaskORM, AgentExecutionORM.agent_task_id == AgentTaskORM.id)
+                .filter(AgentTaskORM.project_id == project_id)
+                .count()
+            ),
             "by_category": category_counts,
             "events": guardrail_events,
         },

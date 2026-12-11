@@ -183,8 +183,22 @@ def extract_text_from_file(filename: str, content: bytes) -> str:
             return content.decode("latin-1", errors="replace")
 
 
+def detect_frontend_framework(text: str) -> str | None:
+    if not text:
+        return None
+    m = re.search(r"frontend\s*:\s*([^,\n]+)", text, re.IGNORECASE)
+    if m:
+        val = m.group(1).strip()
+        if val and not val.lower().startswith("none"):
+            return val
+    return None
+
+
 def detect_target_framework(text: str, default: str | None = None) -> str | None:
-    lower = text.lower().strip()
+    # If the user explicitly labeled "Backend: ... , Frontend: ...", strip the Frontend segment
+    # so backend detection never gets confused by "Frontend: Next.js (React)"
+    backend_only_text = re.sub(r",?\s*frontend\s*:\s*[^,\n]+", "", text or "", flags=re.IGNORECASE)
+    lower = backend_only_text.lower().strip()
 
     clean = re.sub(r"[\s\(\)\/]+", "", lower).rstrip(".!?,")
     if clean in ("1", "option1", "choice1", ".net", "dotnet", "c#", "csharp", "asp.net", ".netc#", "c#.net", ".net(c#)"):
@@ -492,7 +506,9 @@ def is_clarification_required(
         return False
     if not project:
         return True
-    proj_channel_app = Path("workspace") / str(project.id) / "channel-app"
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    proj_channel_app = resolve_project_workspace(project.id, project_name=project.name) / "channel-app"
     code_exists = proj_channel_app.exists() and any(proj_channel_app.iterdir())
     return not code_exists
 
@@ -520,6 +536,7 @@ def check_is_answering_clarification(
         return False, user_text, None
 
     ans_framework = detect_target_framework(user_text)
+    ans_frontend = detect_frontend_framework(user_text)
     ans_db = detect_database_engine(user_text)
     ans_arch = detect_architecture_style(user_text)
     if not ans_framework:
@@ -537,7 +554,9 @@ def check_is_answering_clarification(
     base_prompt = prev_user_msg.content if prev_user_msg else user_text
 
     # Re-attach persisted SRS document if user originally uploaded an SRS PDF before clarification
-    srs_path = Path("workspace") / str(project.id) / "docs" / "SRS.md"
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    srs_path = resolve_project_workspace(project.id, project_name=project.name) / "docs" / "SRS.md"
     if srs_path.exists():
         try:
             srs_text = srs_path.read_text(encoding="utf-8").strip()
@@ -547,6 +566,8 @@ def check_is_answering_clarification(
             pass
 
     tags = [f"[Target Framework: {ans_framework}]"]
+    if ans_frontend:
+        tags.append(f"[Frontend Stack: {ans_frontend}]")
     if ans_db:
         tags.append(f"[Database Engine: {ans_db}]")
     if ans_arch:
@@ -554,3 +575,104 @@ def check_is_answering_clarification(
 
     updated_req = f"{base_prompt}\n\n" + "\n".join(tags)
     return True, updated_req, ans_framework
+
+
+async def classify_user_intent_semantic(
+    user_text: str,
+    has_attached_files: bool = False,
+    db: Session | None = None,
+    project_id: uuid.UUID | None = None,
+    resolver: object | None = None,
+    target_agent: str | None = None,
+) -> str:
+    """
+    Hybrid intent router returning 'GREETING', 'QA_REVIEW', or 'BUILD_WORKFLOW'.
+    Uses zero-token shortcuts for greetings and explicit workflow commands, then a
+    compact (~120-token) LLM semantic check for natural-language messages (English/Roman Urdu)
+    with automatic fallback to deterministic heuristics if the LLM is unavailable.
+    """
+    text = (user_text or "").strip()
+    if not text:
+        return "BUILD_WORKFLOW"
+
+    if not has_attached_files and is_conversational_or_greeting(text):
+        return "GREETING"
+
+    lower = text.lower().rstrip("!.,? \t\n")
+    deterministic_build_markers = (
+        "requested changes for",
+        "please revise",
+        "human revision request",
+        "retest",
+        "run qa",
+        "run security",
+        "push channel",
+        "push mock",
+    )
+    if lower in CONTINUATION_WORDS or any(m in lower for m in deterministic_build_markers):
+        return "BUILD_WORKFLOW"
+
+    def _heuristic_fallback() -> str:
+        is_qa = is_qa_explanation_query(text)
+        is_build = is_explicit_build_command(text)
+        if is_qa or (has_attached_files and not is_build):
+            return "QA_REVIEW"
+        return "BUILD_WORKFLOW"
+
+    try:
+        from src.domain.enums import AgentType
+        from src.infrastructure.llm.provider_resolver import LLMProviderResolver
+        from src.ports.llm_gateway import LLMMessage, LLMRequest
+
+        active_resolver = resolver or LLMProviderResolver()
+        resolved = active_resolver.resolve_agent_config(
+            session=db,
+            project_id=project_id,
+            agent=AgentType.DOC_REVIEWER,
+        )
+        system_prompt = (
+            "You are the top-level Semantic Intent Router for the Autonomous AI Software Engineer (AAISE) platform.\n"
+            "You understand English, Urdu, and Roman Urdu naturally.\n"
+            "Classify the user's message into EXACTLY ONE token:\n\n"
+            "- QA_REVIEW: The user is ONLY asking a conversational, capability, explanation, or document-review question "
+            "(e.g. 'Can you code?', 'What security checks do you perform?', 'How do you test APIs?', "
+            "'Is this proposal good to go?', 'Explain section 3', 'Kaun se frameworks support karte ho?') "
+            "WITHOUT commanding the agent to write code, generate TDD/specs, patch files, run QA, or run a security scan right now.\n\n"
+            "- BUILD_WORKFLOW: The user is giving ANY actionable or imperative request (even short or casual, in English or Roman Urdu) "
+            "to write/generate/build/implement code, create TDD/specs, fix/patch a bug, add a feature/field, "
+            "run QA tests, or run a security scan "
+            "(e.g. 'Write me the code', 'Chalo code kr k dedo', 'Student app bana do', 'Age field add kardo', "
+            "'Start working on this', 'Run QA', 'Scan this repo').\n\n"
+            "Respond with ONLY one word: QA_REVIEW or BUILD_WORKFLOW."
+        )
+        mode_label = target_agent if target_agent else "Unified Pipeline (All Agents)"
+        user_payload = (
+            f"Active Agent Mode: {mode_label}\n"
+            f"Has attached file(s): {has_attached_files}\n"
+            f"User message: {text[:500]}"
+        )
+        req = LLMRequest(
+            provider=resolved.provider,
+            model=resolved.model,
+            fallback_provider=resolved.fallback_provider,
+            fallback_model=resolved.fallback_model,
+            messages=[
+                LLMMessage(role="system", content=system_prompt),
+                LLMMessage(role="user", content=user_payload),
+            ],
+            temperature=0.0,
+            max_tokens=16,
+        )
+        resp = await resolved.adapter.complete(req)
+        verdict = (resp.content or "").strip().upper()
+        if "QA_REVIEW" in verdict:
+            return "QA_REVIEW"
+        if "BUILD_WORKFLOW" in verdict:
+            return "BUILD_WORKFLOW"
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            f"Semantic intent router failed, falling back to heuristics: {exc}"
+        )
+
+    return _heuristic_fallback()

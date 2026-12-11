@@ -239,7 +239,18 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_200_OK)
-def delete_project(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def delete_project(
+    project_id: uuid.UUID,
+    confirm: bool = False,
+    db: Session = Depends(get_db),
+):
+    strict_delete = os.getenv("AAISE_STRICT_DELETE_APPROVAL", "false").strip().lower() == "true"
+    if strict_delete and not confirm:
+        raise HTTPException(
+            status_code=403,
+            detail="Explicit human confirmation required for irreversible project deletion (pass ?confirm=true).",
+        )
+
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -331,13 +342,19 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 
     git_service = GitService(db=db)
 
-    workspace_path = Path(git_service.base_workspace_dir) / str(project.id)
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    workspace_path = resolve_project_workspace(
+        project.id, project_name=project.name, db=db, base_dir=git_service.base_workspace_dir
+    )
     channel_path = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
 
     if not channel_path.exists() and not workspace_path.exists():
         raise HTTPException(status_code=404, detail="Project repository files not found on disk.")
 
     base_to_walk = workspace_path if workspace_path.exists() else channel_path
+
+    from src.application.guardrails.high_risk_guard import HighRiskGuard
 
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
@@ -350,6 +367,10 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
             for file in files:
                 full_path = Path(root) / file
                 archive_name = full_path.relative_to(base_to_walk)
+                try:
+                    HighRiskGuard.validate_sensitive_file_access(base_to_walk, str(archive_name))
+                except PermissionError:
+                    continue
                 zip_file.write(full_path, arcname=str(archive_name))
 
     zip_buffer.seek(0)
@@ -368,8 +389,12 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 @router.get("/{project_id}/file")
 def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Depends(get_db)):
     from src.application.guardrails.high_risk_guard import HighRiskGuard
+    from src.domain.workspace_utils import resolve_project_workspace
 
-    workspace_dir = Path("./workspace") / str(project_id)
+    project = db.query(ProjectORM).filter_by(id=project_id).first()
+    workspace_dir = resolve_project_workspace(
+        project_id, project_name=project.name if project else None, db=db
+    )
     clean_path = path.lstrip("/\\")
 
     try:
@@ -599,7 +624,9 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
         .all()
     )
 
-    workspace_dir = Path("./workspace") / str(project_id)
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    workspace_dir = resolve_project_workspace(project.id, project_name=project.name, db=db)
 
     tdd_file = workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
 
@@ -932,7 +959,11 @@ def run_project(
         if subsystem not in ("all", "channel-app"):
             return mgr.start_project(project.id, project.target_framework, subsystem=subsystem)
 
-        proj_dir = mgr.base_workspace_dir / str(project.id)
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_dir = resolve_project_workspace(
+            project.id, project_name=project.name, db=db, base_dir=mgr.base_workspace_dir
+        )
         mock_dir = proj_dir / "mock-vendor-api"
         channel_dir = proj_dir / "channel-app"
         has_mock = _dir_has_runnable_code(mock_dir)

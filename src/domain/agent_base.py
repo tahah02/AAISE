@@ -62,12 +62,35 @@ class BaseAgent(ABC, IAgent):
         ExecutionLimitsGuard.check_token_budget(self.db, context.project_id)
         allowed_tools = ToolGatePolicy.filter_allowed_tools(self.agent_type, tools or [])
         adapter = resolved_config.adapter
+
+        effective_messages = list(messages)
+        custom_prompt = (resolved_config.custom_system_prompt or "").strip()
+        if custom_prompt:
+            applied = False
+            for idx, msg in enumerate(effective_messages):
+                if isinstance(msg, LLMMessage) and msg.role == "system":
+                    effective_messages[idx] = msg.model_copy(
+                        update={"content": f"{msg.content}\n\n[Project Custom Instructions]:\n{custom_prompt}"}
+                    )
+                    applied = True
+                    break
+            if not applied:
+                effective_messages.insert(0, LLMMessage(role="system", content=custom_prompt))
+
+        agent_key_map = {
+            AgentType.DOC_REVIEWER: "AGENT_1",
+            AgentType.MOCK_DEVELOPER: "AGENT_2",
+            AgentType.MAIN_CODING: "AGENT_3",
+            AgentType.QA_ENGINEER: "AGENT_4",
+            AgentType.SECURITY_REVIEWER: "AGENT_5",
+        }
         request = LLMRequest(
             provider=resolved_config.provider,
             model=resolved_config.model,
             fallback_provider=resolved_config.fallback_provider,
             fallback_model=resolved_config.fallback_model,
-            messages=messages,
+            agent_key=agent_key_map.get(self.agent_type),
+            messages=effective_messages,
             temperature=temperature,
             max_tokens=max_tokens,
             tools=allowed_tools,

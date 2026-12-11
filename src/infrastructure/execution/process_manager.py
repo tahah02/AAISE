@@ -88,7 +88,9 @@ class ProjectProcessManager:
         subsystem: str = "channel-app",
     ) -> tuple[list[str], Path, int, str]:
         p_id = str(project_id)
-        proj_dir = self.base_workspace_dir / p_id
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_dir = resolve_project_workspace(project_id=p_id, base_dir=self.base_workspace_dir)
         if not proj_dir.exists() and (self.base_workspace_dir / "channel-app").exists():
             proj_dir = self.base_workspace_dir
         framework_lower = (target_framework or "").lower()

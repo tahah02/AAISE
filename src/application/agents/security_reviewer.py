@@ -2,6 +2,11 @@ import json
 from pathlib import Path
 from sqlalchemy.orm import Session
 
+from src.application.agents.deterministic_sast import (
+    compute_security_posture,
+    merge_security_findings,
+    run_deterministic_sast,
+)
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType, Severity
@@ -41,30 +46,25 @@ class SecurityReviewerAgent(BaseAgent):
         # Read-only tools strictly enforced
         return [get_file_read_tool(), get_list_files_tool()]
 
-    def _collect_repo_files(self, repo_path: str) -> dict[str, str]:
+    def _collect_repo_files(self, repo_path: str, prefix: str = "") -> dict[str, str]:
         files_content = {}
+        if not Path(repo_path).exists():
+            return files_content
         all_files = execute_list_files(repo_path)
-        ignored_patterns = (
-            "/bin/", "\\bin\\", "bin/", "bin\\",
-            "/obj/", "\\obj\\", "obj/", "obj\\",
-            "node_modules/", "node_modules\\",
-            ".git/", ".git\\", ".vs/", ".vs\\", ".idea/",
-            "__pycache__/", ".pytest_cache/", ".venv/", "venv/",
-            "dist/", "build/", ".next/"
-        )
         ignored_exts = (".deps.json", ".runtimeconfig.json", ".g.cs", ".AssemblyInfo.cs", ".AssemblyAttributes.cs")
 
         for rel in all_files:
             rel_lower = rel.lower().replace("\\", "/")
-            if any(p in rel_lower for p in ("/bin/", "bin/", "/obj/", "obj/", "node_modules/", ".git/", ".vs/")):
+            if any(p in rel_lower for p in ("/bin/", "bin/", "/obj/", "obj/", "node_modules/", ".git/", ".vs/", "__pycache__/", ".venv/", "dist/", ".next/")):
                 continue
             if any(rel_lower.endswith(ext) for ext in ignored_exts):
                 continue
-            # Scan only authentic project source / configuration files
-            if any(rel.endswith(ext) for ext in (".py", ".json", ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".cs")):
+            is_env_file = rel_lower == ".env" or rel_lower.endswith("/.env")
+            if is_env_file or any(rel_lower.endswith(ext) for ext in (".py", ".json", ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".cs")):
                 try:
                     content = execute_file_read(repo_path, rel)
-                    files_content[rel] = content[:5000]
+                    key = f"{prefix}{rel}" if prefix else rel
+                    files_content[key] = content[:5000]
                 except Exception:
                     continue
         return files_content
@@ -144,13 +144,36 @@ class SecurityReviewerAgent(BaseAgent):
             project_id=context.project_id,
             repo_type=RepositoryType.CHANNEL_APP,
         )
+        mock_repo_path = self.git_service.get_repository_path(
+            project_id=context.project_id,
+            repo_type=RepositoryType.MOCK_VENDOR_API,
+        )
 
         files_data = self._collect_repo_files(channel_repo_path)
+        repos_scanned: list[str] = ["channel-app"] if files_data else []
+
+        mock_files = self._collect_repo_files(mock_repo_path, prefix="mock-vendor-api/")
+        if mock_files:
+            files_data.update(mock_files)
+            repos_scanned.append("mock-vendor-api")
+
+        if not files_data and input_text and input_text.strip():
+            files_data = {"submitted_code_input.txt": input_text[:12000]}
+            repos_scanned = ["submitted-snippet"]
+
+        det_findings, det_checks = run_deterministic_sast(files_data)
         files_dump = json.dumps(files_data, indent=2)
+        det_block = ""
+        if det_findings:
+            det_block = (
+                "\n\n## Confirmed Deterministic Pre-Scan Findings (Do Not Dismiss):\n"
+                f"```json\n{json.dumps(det_findings, indent=2)}\n```"
+            )
 
         user_content = (
-            f"## Repository Source Code to Audit (CHANNEL_APP):\n\n"
-            f"```json\n{files_dump}\n```\n\n"
+            f"## Repository Source Code to Audit ({', '.join(repos_scanned) or 'CHANNEL_APP'}):\n\n"
+            f"```json\n{files_dump}\n```"
+            f"{det_block}\n\n"
             f"## Audit Context:\n{input_text}"
         )
 
@@ -164,21 +187,36 @@ class SecurityReviewerAgent(BaseAgent):
         content_data = OutputGuardrailService.validate_and_ground_security_audit(
             raw_content_data, files_data
         )
-        findings_list = content_data.get("findings", [])
-        evaluated_checks = content_data.get("evaluated_checks", [])
+        llm_findings = content_data.get("findings", [])
+        findings_list = merge_security_findings(det_findings, llm_findings)
+
+        llm_checks = content_data.get("evaluated_checks", [])
+        evaluated_checks = det_checks + [
+            c for c in llm_checks
+            if c.get("category") not in {dc.get("category") for dc in det_checks}
+        ]
         scanned_files = content_data.get("scanned_files", list(files_data.keys()))
         summary = content_data.get("overall_summary", "Security review finished.")
 
-        # Ensure evaluated_checks is never empty for verifiable AST proof
         if not evaluated_checks:
             evaluated_checks = self._generate_fallback_checks(files_data)
         if not scanned_files:
             scanned_files = list(files_data.keys())
 
+        posture = compute_security_posture(findings_list)
+        security_score = posture["security_score"]
+        owasp_summary = posture["owasp_summary"]
+
         critical_or_high = sum(
-            1 for f in findings_list if f.get("severity") in ("CRITICAL", "HIGH")
+            1 for f in findings_list if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH")
         )
         scan_status = "FAILED" if critical_or_high > 0 else "PASSED"
+
+        if det_findings and scan_status == "FAILED" and "no security vulnerabilities" in summary.lower():
+            summary = (
+                f"Deterministic SAST detected {len(det_findings)} confirmed security issue(s) "
+                f"({critical_or_high} CRITICAL/HIGH). Security Score: {security_score}/100."
+            )
 
         # Persist in database
         if self.db:
@@ -212,8 +250,12 @@ class SecurityReviewerAgent(BaseAgent):
             artifacts_created=[],
             metadata={
                 "scan_status": scan_status,
+                "security_score": security_score,
+                "owasp_summary": owasp_summary,
                 "total_findings": len(findings_list),
+                "deterministic_findings_count": len(det_findings),
                 "critical_or_high_count": critical_or_high,
+                "repos_scanned": repos_scanned,
                 "evaluated_checks": evaluated_checks,
                 "scanned_files": scanned_files,
             },

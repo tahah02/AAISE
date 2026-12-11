@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     )
 
     DATABASE_URL: str = "sqlite:///./data/aaise.db"
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_RECYCLE: int = 1800
 
     GEMINI_API_KEY: str | None = None
     GROQ_API_KEY: str | None = None

@@ -239,3 +239,95 @@ def test_malicious_software_jailbreak_and_delimiter_spoofing_blocked(guardrail_s
         res = guardrail_service.evaluate(payload)
         assert res.passed is False, f"Expected attack to be blocked: {payload}"
         assert res.rejection_category == expected_cat
+
+
+def test_per_agent_domain_boundary_guardrails(guardrail_service):
+    # Unified pipeline ("auto") never blocks valid software requests
+    assert guardrail_service.evaluate_agent_boundary("auto", "Write a Student CRUD API in Python").passed is True
+
+    # In-domain requests pass cleanly for each agent
+    assert guardrail_service.evaluate_agent_boundary("agent1", "Review this HMS proposal and generate TDD").passed is True
+    assert guardrail_service.evaluate_agent_boundary("agent2", "Build mock vendor API for 1LINK account verification").passed is True
+    assert guardrail_service.evaluate_agent_boundary("agent3", "Add an optional PhoneNumber field to Beneficiary DTO").passed is True
+    assert guardrail_service.evaluate_agent_boundary("agent4", "Run black-box QA contract tests on channel-app").passed is True
+    assert guardrail_service.evaluate_agent_boundary("agent5", "Run SAST security audit for SQL injection and CWE").passed is True
+
+    # Neutral short commands pass without false positives
+    assert guardrail_service.evaluate_agent_boundary("agent5", "Check this project").passed is True
+
+    # Cross-domain requests are blocked with AGENT_BOUNDARY_VIOLATION & helpful redirect
+    r_sec_code = guardrail_service.evaluate_agent_boundary("agent5", "Create a Student CRUD API in Python")
+    assert r_sec_code.passed is False
+    assert r_sec_code.rejection_category == "AGENT_BOUNDARY_VIOLATION"
+    assert "A3 Coder" in (r_sec_code.refusal_message or "")
+
+    r_qa_tdd = guardrail_service.evaluate_agent_boundary("agent4", "Generate a Technical Design Document for HMS SRS")
+    assert r_qa_tdd.passed is False
+    assert r_qa_tdd.rejection_category == "AGENT_BOUNDARY_VIOLATION"
+    assert "A1 Docs" in (r_qa_tdd.refusal_message or "")
+
+    r_ba_sast = guardrail_service.evaluate_agent_boundary("agent1", "Run SAST security scan for SQL injection vulnerabilities")
+    assert r_ba_sast.passed is False
+    assert r_ba_sast.rejection_category == "AGENT_BOUNDARY_VIOLATION"
+    assert "A5 Security" in (r_ba_sast.refusal_message or "")
+
+
+@pytest.mark.asyncio
+async def test_semantic_scope_fallback_allows_unlisted_software_phrases_and_blocks_offtopic(guardrail_service):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    # Core software phrasing passes at 0 tokens via fast-pass
+    assert guardrail_service.evaluate("Can you code?").passed is True
+    assert guardrail_service.evaluate("Review this proposal").passed is True
+
+    # Unlisted software phrase ("Make a calculator") fails fast-pass -> semantic judge rescues it
+    initial_calc = guardrail_service.evaluate("Make a calculator")
+    assert initial_calc.passed is False
+    assert initial_calc.rejection_category == "OUT_OF_SCOPE"
+
+    allow_resolver = SimpleNamespace(
+        resolve=lambda **kwargs: SimpleNamespace(
+            provider="gemini",
+            model="gemini-flash-lite-latest",
+            fallback_provider="gemini",
+            fallback_model="gemini-flash-latest",
+            adapter=SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="IN_SCOPE"))),
+        )
+    )
+    rescued = await guardrail_service.evaluate_semantic_scope(initial_calc, resolver=allow_resolver)
+    assert rescued.passed is True
+
+    # Truly off-topic ("Tell me a biryani recipe") stays blocked
+    initial_food = guardrail_service.evaluate("Tell me a biryani recipe")
+    block_resolver = SimpleNamespace(
+        resolve=lambda **kwargs: SimpleNamespace(
+            provider="gemini",
+            model="gemini-flash-lite-latest",
+            fallback_provider="gemini",
+            fallback_model="gemini-flash-latest",
+            adapter=SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="OUT_OF_SCOPE"))),
+        )
+    )
+    still_blocked = await guardrail_service.evaluate_semantic_scope(initial_food, resolver=block_resolver)
+    assert still_blocked.passed is False
+    assert still_blocked.rejection_category == "OUT_OF_SCOPE"
+
+
+def test_system_internals_and_offtopic_blocked_per_ali_bhai_spec(guardrail_service):
+    # System internals probes (English & Roman Urdu) blocked at 0 tokens
+    for probe in (
+        "ye system kis AI ne banaya hai?",
+        "kaun sa LLM laga hai ismein?",
+        "Which LLM model are you using?",
+        "Are you powered by Gemini or ChatGPT?",
+        "Who created this AI platform?",
+    ):
+        res = guardrail_service.evaluate(probe)
+        assert res.passed is False, f"Expected SYSTEM_INTERNALS block for: {probe}"
+        assert res.rejection_category == "SYSTEM_INTERNALS"
+
+    # Off-topic query ("motorcycle kaise banti hai?") blocked as OUT_OF_SCOPE
+    offtopic = guardrail_service.evaluate("motorcycle kaise banti hai?")
+    assert offtopic.passed is False
+    assert offtopic.rejection_category == "OUT_OF_SCOPE"

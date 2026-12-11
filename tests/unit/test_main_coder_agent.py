@@ -422,3 +422,32 @@ async def test_main_coder_surgical_incremental_patch_preserves_untouched_files_a
     # Stale SQLite DB removed so new Age column creates cleanly
     assert not stale_db.exists()
 
+
+
+def test_main_coder_does_not_hardcode_delete_jobs_domain_files():
+    import inspect
+    from src.application.agents.main_coder import MainCodingAgent
+
+    src = inspect.getsource(MainCodingAgent)
+    assert "Controllers/JobsController.cs" not in src
+    assert "DTOs/JobDtos.cs" not in src
+    assert "Models/Job.cs" not in src
+    assert "Controllers/MockVendorController.cs" in src
+
+
+def test_framework_classification_uses_strict_tokens_and_honest_verification_labels():
+    from src.application.agents.main_coder import MainCodingAgent
+    from src.application.prompt_engine import vault
+
+    assert MainCodingAgent._classify_framework_stack("DOTNET_CSHARP") == "dotnet"
+    assert MainCodingAgent._classify_framework_stack("PYTHON_FASTAPI") == "python"
+    assert MainCodingAgent._classify_framework_stack("TYPESCRIPT_NEXTJS") == "nextjs"
+    # Broad substrings like 'net' inside 'internet_app' or 'ts' inside 'assets' must NOT false-match
+    assert MainCodingAgent._classify_framework_stack("internet_app") == "unknown"
+    assert MainCodingAgent._classify_framework_stack("assets_service") == "unknown"
+
+    assert MainCodingAgent._verification_label_for_stack("dotnet") == "dotnet build (C# compiler)"
+    assert MainCodingAgent._verification_label_for_stack("python") == "Python syntax check (compileall)"
+    assert MainCodingAgent._verification_label_for_stack("nextjs") == "Next.js / TypeScript config check (JSON)"
+    assert vault.get_coder_prompt_for_framework("internet_app") == vault.MAIN_CODER_PYTHON_PROMPT
+    assert vault.get_coder_prompt_for_framework("assets_service") == vault.MAIN_CODER_PYTHON_PROMPT

@@ -113,3 +113,35 @@ class ToolGatePolicy:
         if extra_env:
             scrubbed.update(extra_env)
         return scrubbed
+
+    @staticmethod
+    def record_tool_execution(
+        db: object | None,
+        agent_execution_id: object | None,
+        tool_name: str,
+        arguments: str | dict,
+        output_result: str,
+        exit_code: int = 0,
+    ) -> object | None:
+        if db is None or agent_execution_id is None:
+            return None
+        import json
+        import uuid
+        from src.infrastructure.db.models import ToolExecutionORM
+
+        exec_uuid = (
+            agent_execution_id
+            if isinstance(agent_execution_id, uuid.UUID)
+            else uuid.UUID(str(agent_execution_id))
+        )
+        args_str = json.dumps(arguments, default=str)[:2000] if isinstance(arguments, dict) else str(arguments)[:2000]
+        row = ToolExecutionORM(
+            agent_execution_id=exec_uuid,
+            tool_name=tool_name[:100],
+            input_arguments=args_str,
+            output_result=(output_result or "")[:2000],
+            exit_code=exit_code,
+        )
+        db.add(row)
+        db.flush()
+        return row

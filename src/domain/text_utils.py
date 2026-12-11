@@ -1,6 +1,8 @@
+import io
 import json
 import logging
 import re
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +88,78 @@ def build_surgical_patch_section(
         f"4. Use exact existing relative file paths (e.g. `Models/Student.cs`, `DTOs/CreateStudentRequest.cs`).\n\n"
         f"{snapshot}"
     )
+
+
+_ZIP_FORBIDDEN_EXTS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".so", ".dylib", ".msi"}
+
+
+def extract_project_zip_safely(
+    zip_bytes: bytes,
+    target_dir: Path,
+    max_files: int = 200,
+    max_total_bytes: int = 20 * 1024 * 1024,
+) -> tuple[list[str], str | None]:
+    target_root = target_dir.resolve()
+    target_root.mkdir(parents=True, exist_ok=True)
+
+    extracted_paths: list[str] = []
+    total_bytes = 0
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        valid_infos = [info for info in zf.infolist() if not info.is_dir()]
+        if not valid_infos:
+            return [], None
+
+        # Detect single top-level wrapper folder (e.g., MyShopAPI/Program.cs -> Program.cs)
+        top_segments = {
+            info.filename.replace("\\", "/").lstrip("/").split("/")[0]
+            for info in valid_infos
+            if "/" in info.filename.replace("\\", "/").lstrip("/")
+        }
+        all_nested = all("/" in info.filename.replace("\\", "/").lstrip("/") for info in valid_infos)
+        strip_prefix = f"{next(iter(top_segments))}/" if (all_nested and len(top_segments) == 1) else ""
+
+        for info in valid_infos:
+            if len(extracted_paths) >= max_files:
+                break
+            raw_name = info.filename.replace("\\", "/").lstrip("/")
+            if strip_prefix and raw_name.startswith(strip_prefix):
+                raw_name = raw_name[len(strip_prefix):]
+            if not raw_name or ".." in Path(raw_name).parts:
+                continue
+
+            parts = Path(raw_name).parts
+            if any(p in _CODE_SKIP_DIRS or p.startswith(".") for p in parts):
+                continue
+
+            fname_lower = Path(raw_name).name.lower()
+            suffix_lower = Path(raw_name).suffix.lower()
+            if fname_lower == ".env" or fname_lower.startswith(".env.") or suffix_lower in _ZIP_FORBIDDEN_EXTS:
+                continue
+
+            dest = (target_root / raw_name).resolve()
+            if not dest.is_relative_to(target_root):
+                continue
+
+            data = zf.read(info)
+            if total_bytes + len(data) > max_total_bytes:
+                break
+            total_bytes += len(data)
+
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            extracted_paths.append(raw_name)
+
+    detected_framework: str | None = None
+    lower_set = {p.lower() for p in extracted_paths}
+    if any(p.endswith(".csproj") or p.endswith(".cs") for p in lower_set):
+        detected_framework = "DOTNET_CSHARP"
+    elif any(p.endswith(".py") for p in lower_set):
+        detected_framework = "PYTHON_FASTAPI"
+    elif any(p.endswith((".ts", ".tsx", ".js", ".jsx")) for p in lower_set):
+        detected_framework = "TYPESCRIPT_NEXTJS"
+
+    return extracted_paths, detected_framework
 
 
 def clean_markdown_fence(text: str) -> str:

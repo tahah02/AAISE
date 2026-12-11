@@ -1,23 +1,37 @@
 from collections.abc import Generator
+from typing import Any
 from sqlalchemy import create_engine, text, event
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
+from sqlalchemy.orm import sessionmaker, Session
 
 from src.infrastructure.config import settings
+from src.infrastructure.db.models import Base
 
 
-class Base(DeclarativeBase):
-    pass
+def is_sqlite_url(database_url: str) -> bool:
+    return database_url.strip().lower().startswith("sqlite")
 
 
-is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+def build_engine_kwargs(database_url: str) -> dict[str, Any]:
+    if is_sqlite_url(database_url):
+        return {
+            "connect_args": {"check_same_thread": False, "timeout": 30.0},
+            "echo": settings.DEBUG,
+        }
+    return {
+        "pool_pre_ping": True,
+        "pool_size": settings.DB_POOL_SIZE,
+        "max_overflow": settings.DB_MAX_OVERFLOW,
+        "pool_recycle": settings.DB_POOL_RECYCLE,
+        "echo": settings.DEBUG,
+    }
 
-connect_args = {"check_same_thread": False, "timeout": 30.0} if is_sqlite else {}
+
+is_sqlite = is_sqlite_url(settings.DATABASE_URL)
 
 engine = create_engine(
     settings.DATABASE_URL,
-    connect_args=connect_args,
-    echo=settings.DEBUG,
+    **build_engine_kwargs(settings.DATABASE_URL),
 )
 
 

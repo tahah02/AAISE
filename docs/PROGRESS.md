@@ -17,6 +17,346 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-11] Step 163: Close Remaining 3 Enterprise Guardrail Gaps (Scoped Keys, Safe Export/Delete & Tool Tracing) (Completed)
+- **Implemented Changes**:
+  - `src/ports/llm_gateway.py`, `src/domain/agent_base.py`, & `src/infrastructure/llm/litellm_adapter.py`: Added optional `agent_key` (`AGENT_1`..`AGENT_5`) on `LLMRequest`; `LiteLLMAdapter._get_api_key()` now checks per-agent scoped env keys (e.g., `AGENT_3_GEMINI_API_KEY`) before falling back to shared provider keys, and `_redact_secrets()` masks all `*_API_KEY` env values.
+  - `src/api/routes/projects.py`: Filtered out sensitive files (`.env*`, `.pem`, `.key`, `id_rsa`, `.git/`) during `GET /api/v1/projects/{id}/download` ZIP export via `HighRiskGuard.validate_sensitive_file_access`, and added `confirm: bool = False` + `AAISE_STRICT_DELETE_APPROVAL` guard (`403` without `?confirm=true` in strict mode) on `DELETE /api/v1/projects/{id}`.
+  - `src/application/guardrails/tool_gate.py` & `src/api/routes/analytics.py`: Added `ToolGatePolicy.record_tool_execution()` persisting sanitized tool traces to `ToolExecutionORM` and exposed `guardrails.tool_executions` count in `GET /api/v1/analytics/overview`.
+  - `tests/unit/test_guardrails_redteam.py`: Added Red-Team unit tests for Layer 2 scoped keys, Layer 5 strict delete + secret-free ZIP export, and Layer 6 tool execution tracing.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_guardrails_redteam.py tests/unit/test_tool_gate.py tests/unit/test_analytics.py -v`: **15 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 162: Fix Live LLM Semantic Intent Router (`resolve_agent_config` Typo & Silent Exception) (Completed)
+- **Root Cause**:
+  - `classify_user_intent_semantic()` in `src/application/routing/intent_classifier.py` called `active_resolver.resolve(...)` instead of `active_resolver.resolve_agent_config(...)`, causing an `AttributeError` that `except Exception: pass` silently swallowed on every chat message—disabling the LLM router in production and forcing every message onto the regex fallback.
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Fixed `active_resolver.resolve_agent_config(...)` and added `logger.warning(...)` on real fallback exceptions (zero extra regex hacks).
+  - `tests/unit/test_framework_clarification.py`: Updated test stub resolvers from `resolve=` to `resolve_agent_config=` to match the real `LLMProviderResolver` contract.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_framework_clarification.py tests/unit/test_pre_llm_guardrail.py -v`: **27 passed in 5.25s** (exit code 0).
+  - Verified `"How do you write TDD and Unit Test Spec doc"` boundary: `A1: True` (routes to LLM `QA_REVIEW`), `A3: False (recommends agent1)`, `A5: False (recommends agent1)`.
+
+---
+
+### [2026-12-11] Step 161: Audit Fix Step 4 — Strict Framework Token Matching & Honest Stack-Specific Verification Labels (Completed)
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py`: Replaced loose substring matching in `get_coder_prompt_for_framework()` with strict regex token matching (`[a-z0-9]+`) so unrelated names (`internet_app`, `assets_service`) do not false-match `"net"` or `"ts"`; recompiled `vault.pyc` via `scripts/lock_prompts.py --compile`.
+  - `src/application/agents/main_coder.py`: Added `_classify_framework_stack()` and `_verification_label_for_stack()` exposing authentic stack-specific verification labels (`dotnet build (C# compiler)`, `Python syntax check (compileall)`, `Next.js / TypeScript config check (JSON)`) in `AgentResult.metadata["verification_label"]` and summary.
+  - `src/application/orchestration/orchestrator_service.py`: Surfaced `verification_label` in Agent 3's chat summary and checklist instead of a single generic `"Build verification: PASSED"` label.
+  - `tests/unit/test_main_coder_agent.py`: Added `test_framework_classification_uses_strict_tokens_and_honest_verification_labels`.
+- **Verification Evidence**:
+  - `python scripts/lock_prompts.py --compile`: Compiled `vault.pyc` (Optimization level 2) & verified load.
+  - `.venv\Scripts\pytest tests/unit/test_prompt_engine.py tests/unit/test_main_coder_agent.py -v`: **19 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 160: Audit Fix Step 3 — Remove Hardcoded `Jobs*.cs` Cleanup, Wire `custom_system_prompt` & Externalize Git Path (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`: Removed `Controllers/JobsController.cs`, `DTOs/JobDtos.cs`, and `Models/Job.cs` from `stray_candidates` (retaining only `Controllers/MockVendorController.cs`) so valid Job domain files are never deleted.
+  - `src/domain/agent_base.py`: Applied `resolved_config.custom_system_prompt` onto the system message in `BaseAgent.execute_llm()` when configured per project/agent.
+  - `src/api/main.py`: Replaced the hardcoded Windows WinGet MinGit path with optional `AAISE_GIT_BIN_DIR` env var guarded by `Path.exists()`.
+  - `tests/unit/test_agent_base.py` & `tests/unit/test_main_coder_agent.py`: Added regression tests for `custom_system_prompt` injection and preserving `Jobs*.cs` domain files.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_agent_base.py tests/unit/test_main_coder_agent.py -v`: **13 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 159: Audit Fix Step 2 — Enforce Strict Specification Approval Gate (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Removed `or (tdd_check.exists() and not is_spec_revision)` from `is_spec_approved` so the mere presence of `docs/TECHNICAL_DESIGN.md` on disk no longer bypasses human approval; coding authorization now strictly requires an `APPROVED` `HumanApprovalORM(gate_type="SPECIFICATION")` record or explicit approval intent.
+  - `tests/unit/test_approval_routing.py`: Added `test_tdd_file_existence_alone_does_not_auto_approve_spec` regression test.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_approval_routing.py tests/unit/test_graph_builder.py -v`: **26 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 158: Audit Fix Step 1 — Eliminate QA False Pass on Server Startup Failure (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`:
+    - Replaced the `except` fallback that returned unexecuted LLM-planned `test_cases` with an explicit `STARTUP-FAIL` (`FAILED`, `0 live HTTP tests executed`) record; guarded `all_passed` with `bool(live_results)` so empty results never evaluate to `True`.
+    - Updated `execute()` verdict calculation to require `live_success` and `not has_startup_failure`, surfacing `"Startup failed · 0 live HTTP tests executed"` clearly in the summary.
+  - `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_startup_failure_never_reports_false_pass` regression test.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_qa_engineer_agent.py -v`: **11 passed in 5.94s** (exit code 0).
+
+---
+
+### [2026-12-11] Step 157: Modular Mode Step 4 — Frontend Clickable Next-Agent Suggestions, Boundary Switch & Smart Default (Bugs #7, #8, #11) (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/types.ts`: Added `NextAgentSuggestion` interface (`agentId`, `label`, `prompt?`, `reason?`) and optional `nextAgentSuggestions` field on `ChatMessage`.
+  - `frontend/components/chat/ChatPanel.tsx`: Rendered clickable **Next Agent Suggestion** pills below solo completion, prerequisite guidance, and boundary refusal messages (switching `selectedAgent`, pre-filling the suggested prompt, and focusing chat input); updated Modular Mode toggle default to select `Agent 1 (Doc Reviewer)` when no artifacts/TDD exist yet and `Agent 3 (Main Coder)` when artifacts exist (`#11`).
+  - `frontend/app/page.tsx`: Passed `hasTddOrArtifacts={artifacts.length > 0}` into `ChatPanel`.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 TypeScript errors** (exit code 0).
+
+---
+
+### [2026-12-11] Step 156: Modular Mode Step 3 — Backend Next-Agent Suggestions & Boundary Switch Metadata (Bugs #7, #8) (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Added `build_solo_next_agent_suggestions()` and emitted a structured `Recommended Next Step (Modular Mode)` message with `metadata.nextAgentSuggestions` upon completion of every solo agent run (`A1`..`A5`).
+  - `src/application/guardrails/pre_llm_guardrail.py` & `src/api/routes/workflow.py`: Added `recommended_agent` and `recommended_label` to `GuardrailResult` and attached structured `nextAgentSuggestions` metadata to boundary refusal messages in both `/start` and `/start-multipart`.
+  - Verified `GET /api/v1/projects/{project_id}/messages` (`projects.py`) already unpacks `**meta`, preserving `nextAgentSuggestions` across page reloads.
+  - `tests/unit/test_modular_mode.py`: Added unit tests verifying all 5 agent suggestion paths and boundary refusal recommendations.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_pre_llm_guardrail.py -v`: **23 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 155: Modular Mode Step 2 — Greetings, Clarification Skips & Prerequisite Guards (Bugs #4, #5, #6, #10) (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Added `_build_solo_greeting_reply()` so greetings in Modular Mode return an agent-specific reply across both `/start` and `/start-multipart` instead of triggering execution (`#5`).
+    - Fixed `/start-multipart` clarification guard to skip `solo_agent in ("agent4", "agent5")`, `uploaded_zips`, and `agent2`/`agent3` when `docs/TECHNICAL_DESIGN.md` exists (`#4`, `#10`); applied the same existing-TDD skip to `/start`.
+    - Added `_check_solo_prerequisites()` returning clean guidance and structured `nextAgentSuggestions` metadata when `A2`/`A3` lack a TDD or `A4` lacks runnable code (`#6`).
+  - `tests/unit/test_modular_mode.py`: Added unit tests covering modular greetings, multipart guards, and prerequisite transitions.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_framework_clarification.py -v`: **16 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 154: Modular Mode Step 1 — Backend Solo Execution Stability (Bugs #1, #2, #3, #9) (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Auto-enabled explicitly invoked `solo_agent` in `ProjectAgentConfigORM` before graph execution so disabled agents (including Agent 2 auto-disabled by `doc_node`) never crash with `ValidationError` in Modular Mode; suppressed the misleading `"Initiating Agent 3 Autonomous QA Defect Remediation..."` message in `qa_node` when running in solo mode.
+  - `src/api/routes/workflow.py`: Added missing `ensure_project_agent_configs(project.id, db)` call inside `start_workflow_multipart_endpoint` (`/start-multipart`).
+  - `tests/unit/test_modular_mode.py`: Added unit tests verifying solo config auto-enablement, honest solo-QA defect reporting, and `/start-multipart` config seeding.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_graph_builder.py -v`: **24 passed** (exit code 0).
+
+---
+
+### [2026-12-11] Step 153: DB-Agnostic Persistence Layer (SQLite / PostgreSQL / MySQL / SQL Server Plug-and-Play) (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/db/models.py`: Added dialect-agnostic `UTCDateTime(TypeDecorator)` (consistent UTC-aware datetimes across SQLite, PostgreSQL, MySQL, and SQL Server) and `LONG_TEXT` (`Text().with_variant(mysql.LONGTEXT(), "mysql")`) across all large text columns so MySQL does not truncate >64 KB chat/checkpoint payloads.
+  - `src/infrastructure/db/session.py` & `src/infrastructure/config.py`: Unified `Base` export from `models.py`, added `is_sqlite_url()` and `build_engine_kwargs()` applying `pool_pre_ping=True`, `DB_POOL_SIZE` (`10`), `DB_MAX_OVERFLOW` (`20`), and `DB_POOL_RECYCLE` (`1800`) automatically for non-SQLite server databases while keeping SQLite WAL + `PRAGMA` hooks isolated.
+  - `alembic/env.py`: Scoped `render_as_batch=url.strip().lower().startswith("sqlite")` so PostgreSQL/MySQL/SQL Server migrations run native `ALTER` statements instead of SQLite batch table copies.
+  - `alembic/versions/c2a9f1d48e11_add_git_remote_url_to_projects.py`: Added missing idempotent migration for `projects.git_remote_url` (which previously broke fresh DB creation via `alembic upgrade head`).
+  - `.env.example`: Added ready-to-uncomment `DATABASE_URL` templates for PostgreSQL (`psycopg`), MySQL (`pymysql` + `charset=utf8mb4`), and SQL Server (`pyodbc`) plus pool settings.
+  - `tests/unit/test_db_portability.py` & `tests/integration/test_crud_operations.py`: Added portability tests for unified `Base`, `LONG_TEXT` dialect compilation, `UTCDateTime`, and dialect-aware engine kwargs; updated Alembic head assertion to `c2a9f1d48e11`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_db_portability.py tests/unit/test_orm_models.py tests/integration/test_db_connection.py tests/integration/test_crud_operations.py -v`: **23 passed in 1.1s** (exit code 0).
+
+---
+
+### [2026-12-11] Step 152: Enterprise Documentation Suite — Step 5 (Docs 11–15) & Full 15-Document Audit (Completed)
+- **Implemented Changes**:
+  - `docs/enterprise/11_SOFTWARE_TEST_PLAN_AND_TEST_CASES.md`: Authored Software Test Plan & Test Cases (`DOC-STP-011`) cataloging all 52 automated test modules (41 unit, 11 integration), canonical `TC-001`..`TC-015`, full `BR -> FR/NFR -> TC` Requirements Traceability Matrix, and UAT criteria.
+  - `docs/enterprise/12_AI_EVALUATION_AND_PERFORMANCE_BENCHMARKING.md`: Authored AI Evaluation & Performance Benchmarking spec (`DOC-EVAL-012`) documenting implemented quality/grounding controls, telemetry schema, and `EVAL-001`..`EVAL-005` benchmark definitions (explicitly marked `Not Verified` with zero fabricated numbers).
+  - `docs/enterprise/13_DEPLOYMENT_AND_DEVOPS_GUIDE.md`: Authored Deployment & DevOps Guide (`DOC-OPS-013`) with Deployment Architecture Diagram (`flowchart TB`), local POC runbook (`start_all.ps1`, `run_backend.py`, Alembic), observability, and rollback/DR procedures.
+  - `docs/enterprise/14_USER_AND_ADMINISTRATOR_MANUAL.md`: Authored User & Administrator Manual (`DOC-MAN-014`) covering IDE workflows, Unified vs. Modular modes, `.env`/JSON configs, prompt locking, budget caps, and drift alerts.
+  - `docs/enterprise/15_PROJECT_ROADMAP_AND_KNOWN_LIMITATIONS.md`: Authored Project Roadmap & Known Limitations (`DOC-RMP-015`) with `LIM-001`..`LIM-009`, legacy variance ledger, and Phase A/B roadmap.
+  - `docs/enterprise/README.md`: Updated documentation checklist to **15 of 15 Completed (100%)**.
+- **Full Suite Documentation-Audit Evidence (`docs/enterprise/*.md`)**:
+  - Coverage: **16/16 files** (`README.md` + Docs `01`–`15`), **16/16 Git baselines** (`Independent-Agents @ f52a594`).
+  - Source path verification: **146/146** unique platform source paths verified on disk.
+  - Mermaid diagrams: **10/10** diagrams authored and syntax-hygiene verified (**0** raw HTML tags; `mmdc` CLI rendering pending local install).
+  - Secret scan: **0** exposed keys, tokens, or credentials.
+  - `markdownlint-cli2`: **0** structural Markdown errors across all 16 files after fixing `MD029` code-block indentation in `13_DEPLOYMENT_AND_DEVOPS_GUIDE.md`.
+
+---
+
+### [2026-12-11] Step 151: Enterprise Documentation Suite — Step 4 (Governance/Security, Database & API/Integration) (Completed)
+- **Implemented Changes**:
+  - `docs/enterprise/08_AI_GOVERNANCE_GUARDRAILS_AND_SECURITY.md`: Authored as-built Governance, Guardrails & Security spec (`DOC-SEC-008`) with 6-layer guardrail catalog (`SEC-001`..`SEC-010`), Threat Model (`THR-001`..`THR-008`), deterministic SAST + Agent 5 OWASP posture, and 2 Mermaid diagrams (Human-in-the-Loop Workflow `flowchart TD`, Security Trust Boundary `flowchart TB`).
+  - `docs/enterprise/09_DATABASE_DESIGN.md`: Authored as-built Database Design Document (`DOC-DB-009`) covering all 22 SQLAlchemy 2.x ORM tables, full `erDiagram` ERD, all 3 Alembic migrations (`fff15a5af7f9`, `3d72e7ac452c`, `b10e66e27a04`), and SQLite POC vs. PostgreSQL/SQL Server migration notes.
+  - `docs/enterprise/10_API_AND_INTEGRATION_SPECIFICATION.md`: Authored as-built API & Integration Specification (`DOC-API-010`) cataloging all `/api/v1` REST and SSE endpoints across `health`, `projects`, `workflow`, and `analytics` routers plus external system integrations.
+  - `docs/enterprise/README.md`: Updated documentation checklist to 10 of 15 completed.
+- **Verification Evidence**:
+  - Source path verification: **34/34** cited platform paths verified on disk.
+  - Mermaid syntax hygiene: **3/3** diagrams verified, **0** raw HTML tags.
+  - Secret scan: **0** exposed credentials.
+  - `markdownlint-cli2`: **0** structural Markdown errors.
+
+---
+
+### [2026-12-11] Step 150: Enterprise Documentation Suite — Step 3 (Multi-Agent, LLM Gateway & Prompt/Rules/Skills) (Completed)
+- **Implemented Changes**:
+  - `docs/enterprise/05_MULTI_AGENT_ARCHITECTURE_AND_ORCHESTRATION.md`: Authored as-built Multi-Agent & Orchestration spec (`DOC-MAO-005`) with 3 codebase-verified Mermaid diagrams (Multi-Agent Workflow `flowchart TD`, State Machine `stateDiagram-v2`, Error Handling & Retry `flowchart TD`), 13-node LangGraph topology, solo-agent routing, honest skip semantics, and 2-cycle QA remediation cap documentation.
+  - `docs/enterprise/06_LLM_GATEWAY_AND_MODEL_MANAGEMENT.md`: Authored as-built LLM Gateway spec (`DOC-LLM-006`) covering `LLMProviderResolver`, `LiteLLMAdapter`, `OllamaAdapter`, `TokenTrackerService`, live `config/llm_config.json` assignments (plus explicit variance note vs. `AGENTS.md`/`ADR-006`), retry/fallback/redaction mechanics, and `ExecutionLimitsGuard` caps.
+  - `docs/enterprise/07_PROMPT_ENGINEERING_RULES_AND_SKILLS.md`: Authored as-built Prompt Engineering, Rules & Skills spec (`DOC-PRS-007`) covering `PromptEngineWrapper`, `vault.py`, `scripts/lock_prompts.py` bytecode compilation, structured output validation, all 6 `.agents/rules/` governance files, and all 16 `.agents/skills/` capabilities.
+  - `docs/enterprise/README.md`: Updated documentation checklist to 7 of 15 completed.
+- **Verification Evidence**:
+  - Source path verification: **58/58** cited platform paths verified on disk.
+  - Mermaid syntax hygiene: **3/3** diagrams verified, **0** raw HTML tags.
+  - Secret scan: **0** exposed credentials.
+  - `markdownlint-cli2`: **0** structural Markdown errors.
+
+---
+
+### [2026-12-11] Step 149: Enterprise Documentation Suite — Step 2 (HLD & LLD/TDD) (Completed)
+- **Implemented Changes**:
+  - `docs/enterprise/03_HLD.md`: Authored as-built High-Level Design (`DOC-HLD-003`) with 2 codebase-verified Mermaid diagrams (System Architecture Diagram `flowchart TD` and Level-1 Data Flow Diagram `flowchart LR`), layer boundary audit, and `ADR-001`..`ADR-008` as-built reconciliation table.
+  - `docs/enterprise/04_LLD_TDD.md`: Authored as-built Low-Level & Technical Design (`DOC-LLD-004`) with End-to-End Execution Sequence Diagram (`sequenceDiagram`), `IAgent`/`ILLMGateway`/`IGitService` port contracts, `BaseAgent` execution pipeline, `WorkflowState` schema, domain enums/exceptions, frontend component architecture, and documented architectural debt.
+  - `docs/enterprise/README.md`: Updated documentation checklist to 4 of 15 completed.
+- **Verification Evidence**:
+  - Source path verification: **57/57** cited platform paths verified on disk (`Missing: []`).
+  - Mermaid syntax hygiene: **3** diagrams verified (quoted labels, zero raw HTML tags after replacing `<Slug>_<id>` with `{Slug}_{id}`).
+  - Secret scan: **0** exposed credentials.
+  - `markdownlint-cli2`: **0** structural Markdown errors.
+
+---
+
+### [2026-12-11] Step 148: Enterprise Documentation Suite — Step 1 (Index, BRD & SRS) (Completed)
+- **Implemented Changes**:
+  - `docs/enterprise/README.md`: Created master index, 15-document checklist, canonical 5-state status taxonomy (`Implemented`, `Partial`, `Planned`, `Not Implemented`, `Not Verified`), canonical ID conventions (`BR-*`, `FR-*`, `NFR-*`, `ADR-*`, `SEC-*`, `THR-*`, `TC-*`), and 10-diagram registry.
+  - `docs/enterprise/01_BRD.md`: Authored as-built Business Requirements Document (`DOC-BRD-001`, Git baseline `Independent-Agents @ f52a594`) covering business objectives (`BO-001`..`BO-006`), stakeholder personas, business requirements (`BR-001`..`BR-010`), POC scope vs. out-of-scope boundaries, and success criteria.
+  - `docs/enterprise/02_SRS.md`: Authored as-built Software Requirements Specification (`DOC-SRS-002`) covering verified technology baseline, functional requirements (`FR-001`..`FR-012`), non-functional requirements (`NFR-001`..`NFR-008`), external interfaces, `BR -> FR/NFR` traceability, and explicit variance notes against legacy `docs/` (SQLite POC vs. SQL Server target, `ProcessManager` subprocess vs. Docker sandbox, `Recharts` not in `frontend/package.json`).
+- **Verification Evidence**:
+  - Path verification script: **60/60 platform source file citations verified** on disk (zero broken paths).
+  - Secret scan: **0 exposed secrets/keys** across `docs/enterprise/*.md`.
+  - `markdownlint-cli2`: **0 structural Markdown errors** (`MD022`/`MD032` clean; only default line-length `MD013` / table-spacing `MD060` info).
+
+---
+
+### [2026-12-11] Step 147: Deterministic Pre-LLM SAST Engine, Dual-Repo Scanning & OWASP Top 10 Security Score (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/deterministic_sast.py`: Added zero-token deterministic SAST scanner (`run_deterministic_sast`, `merge_security_findings`, `compute_security_posture`) covering leaked secrets/keys & `.env` files (`CWE-798`), SQL/Command/Code Injection & XSS (`CWE-89`, `CWE-78`, `CWE-94`, `CWE-79`), insecure deserialization (`CWE-502`), TLS bypass (`CWE-295`), weak hashes (`CWE-327`), wildcard CORS + credentials (`CWE-942`), hardcoded `DEBUG=True` (`CWE-489`), defensive security header checks (`CWE-693`), 0–100 Security Score calculation, and OWASP Top 10 posture matrix.
+  - `src/application/agents/security_reviewer.py`: Upgraded Agent 5 to scan both `channel-app/` and `mock-vendor-api/` (when present) plus accidentally committed `.env` files, run deterministic SAST before the LLM call, preserve confirmed deterministic findings even if the LLM misses them, and return `security_score`, `owasp_summary`, `repos_scanned`, and `deterministic_findings_count` in metadata.
+  - `src/application/orchestration/orchestrator_service.py`: Updated `sec_node` chat report to render **Security Score (`XX/100`)**, **Repositories Scanned**, and the **OWASP Top 10 Posture Table** alongside verifiable AST/code evidence.
+  - `tests/unit/test_security_reviewer_agent.py`: Added tests verifying clean-code 100/100 score, deterministic secret detection when LLM misses it, dual-repo `MOCK_VENDOR_API` scanning, and multi-language deterministic SAST rules + OWASP posture mapping.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest.exe tests\unit\test_security_reviewer_agent.py -v`: **5 passed in 4.44s** (exit code 0).
+
+---
+
+### [2026-12-11] Step 146: Separate Backend & Frontend Stack Inputs in Technical Preferences Card (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/ClarificationCard.tsx`: Split the single Tech Stack field into two clean, dedicated inputs: **Backend Stack / Language** (`Python (FastAPI)`, `.NET (C#)`, `Node.js (Express)`) and **Frontend Stack / UI** (`None (API Only)`, `Next.js (React)`, `React (Vite)`, `Vue / Angular`), each with quick-pick chips and an editable text box. Formats submitted answers as `Backend: <backend>, Frontend: <frontend>, <db>, <arch>` (omitting `Frontend:` when `None (API Only)`).
+  - `src/application/routing/intent_classifier.py`: Added `detect_frontend_framework()`, updated `detect_target_framework()` to strip the `Frontend: ...` segment before backend detection so choosing a JS/TS frontend (e.g. `Next.js (React)`) never overwrites a Python or `.NET` backend choice, and appended `[Frontend Stack: ...]` inside `check_is_answering_clarification()`.
+  - `tests/unit/test_framework_clarification.py`: Added unit assertions verifying `"Backend: Python (FastAPI), Frontend: Next.js (React), SQLite, Monolithic / Layered"` resolves to `PYTHON_FASTAPI` (not `TYPESCRIPT_NODEJS`) and `"Backend: .NET (C#), Frontend: None (API Only), SQLite"` resolves to `DOTNET_CSHARP`.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+  - `.venv\Scripts\pytest.exe tests\unit\test_framework_clarification.py -v`: **11 passed in 4.79s** (exit code 0).
+
+---
+
+### [2026-12-11] Step 145: Bilingual (English + Roman Urdu) Top-Layer LLM Semantic Intent Router with `target_agent` Context (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Upgraded `classify_user_intent_semantic()` with a crisp bilingual (English, Urdu, Roman Urdu) system prompt and `target_agent` context (zero new regexes added), ensuring short casual action commands like `"Chalo code kr k dedo"` or `"Write me the code"` on `A3 Coder` route to `BUILD_WORKFLOW` (real file generation & Technical Preferences card) while pure questions (`"Can you code?"`, `"Kaun se security checks use karte ho?"`) stay in conversational `QA_REVIEW`.
+  - `src/api/routes/workflow.py`: Passed `target_agent=solo_agent` into both `/start` and `/start-multipart` semantic intent router calls.
+  - `tests/unit/test_framework_clarification.py`: Extended `test_hybrid_semantic_intent_router_shortcuts_llm_and_fallback` to verify Roman Urdu guidance and `Active Agent Mode: agent3` context in the LLM router payload.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py -v`: **11 passed in 5.91s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 144: Remove Redundant "Full Report Text" Box from Standard Chat Cards (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/ChatPanel.tsx`: Restricted the bottom raw-text collapsible drawer to QA cards with stripped test runner logs (`hasInteractiveQaTable && m.text.length > promptPart.length + 100`), removing the redundant `Full Report Text (N characters)` duplicate drawer from standard chat responses.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-10] Step 143: Eliminate Cross-Project Ghost Approval Card & Stale Poller/SSE Race Condition (Completed)
+- **Problem**:
+  - Switching to or creating a brand-new empty project while the 2.5s poller for the previous project had an in-flight `fetchProjectMessages` request allowed the stale response to set the old project's `currentRunId`, opening an SSE stream that injected a ghost `Human Approval Required` card into the new empty project. Furthermore, the empty-messages branch (`setMessages((prev) => (prev.length > 0 ? prev : []))`) refused to clear ghost cards.
+- **Implemented Changes**:
+  - `frontend/app/page.tsx`: Added `isCancelled` cleanup guards to every async callback in the 2.5s project poller `useEffect`, reset `currentRunId` to `null` when `data.run_id` is absent, replaced the broken `prev.length > 0 ? prev : []` no-op with `setMessages([])`, and added an `isClosed` guard to the SSE `EventSource` listener cleanup.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-10] Step 142: System-Internals Guardrail & Per-Agent Conversational Q&A for All 5 Agents (A1–A5) (Completed)
+- **Implemented Changes**:
+  - `config/guardrails_config.json` & `src/application/guardrails/pre_llm_guardrail.py`: Added `system_internals_patterns` blocking English and Roman Urdu probes asking which LLM/model/AI created or powers the platform (`"ye system kis AI ne banaya hai?"`, `"kaun sa LLM laga hai?"`, `"Which LLM model are you using?"`, `"Are you powered by Gemini or ChatGPT?"`) at 0 tokens with `category: "SYSTEM_INTERNALS"`.
+  - `src/application/routing/intent_classifier.py`: Clarified `classify_user_intent_semantic()` so conversational capability questions (`"Can you code?"`, `"What security measures do you use?"`, `"How do you test APIs?"`) classify as `QA_REVIEW` instead of triggering the Tech Stack form or a build run.
+  - `src/api/routes/workflow.py`: Upgraded `handle_qa_explanation_intent()` with dedicated strict-domain personas for ALL 5 agents (`agent1` BA/Docs, `agent2` Mock Vendor, `agent3` Main Coder/Dev, `agent4` Independent QA, `agent5` Security SAST), replying under the chosen agent's `sender_type` with strict confidentiality against internal model disclosure, and wired semantic Q&A routing for all 5 Modular Agents + Unified Pipeline.
+  - `tests/unit/test_pre_llm_guardrail.py`: Added `test_system_internals_and_offtopic_blocked_per_ali_bhai_spec`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_framework_clarification.py -v`: **27 passed in 5.28s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 141: Hybrid Semantic Scope Guardrail Fallback (Zero Keyword Whack-a-Mole) (Completed)
+- **Problem**:
+  - Valid software queries not explicitly listed in `config/guardrails_config.json` (such as `"Can you code?"` or `"Make a calculator"`) were falsely blocked as `OUT_OF_SCOPE` by the static keyword allowlist.
+- **Implemented Changes**:
+  - `config/guardrails_config.json`: Added core software fast-pass terms (`code`, `coding`, `coder`, `program`, `programming`, `software`, `develop`, `developer`, `development`, `app`, `application`, `proposal`, `review`, `refactor`, `patch`, `mock`, `swagger`, `openapi`, `implement`) so common software prompts pass at 0 tokens.
+  - `src/application/guardrails/pre_llm_guardrail.py`: Added async `evaluate_semantic_scope()` secondary judge (~80 tokens, `max_tokens=16`, `temperature=0.0`) invoked ONLY when static fast-pass keywords return `OUT_OF_SCOPE` (rescuing unlisted valid software requests like `"Make a calculator"` while still blocking genuine off-topic queries like `"Tell me a biryani recipe"`, with safe offline/503 fallback).
+  - `src/api/routes/workflow.py`: Wired `evaluate_semantic_scope()` into both `/start` and `/start-multipart` before rejecting `OUT_OF_SCOPE`.
+  - `tests/unit/test_pre_llm_guardrail.py`: Added `test_semantic_scope_fallback_allows_unlisted_software_phrases_and_blocks_offtopic`.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_pre_llm_guardrail.py -v`: **15 passed in 4.76s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 140: Per-Agent Domain Boundary Guardrails for Modular / Solo Agent Mode (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/pre_llm_guardrail.py`: Added zero-token `evaluate_agent_boundary(target_agent, user_text)` enforcing strict per-agent domain scoping in Modular Solo Mode (`agent1` BA/Docs, `agent2` Mock Vendor, `agent3` Main Coder/Dev, `agent4` Independent QA, `agent5` Security SAST), blocking clear cross-role mismatches with `AGENT_BOUNDARY_VIOLATION` and recommending the exact target agent chip (`A1 Docs`..`A5 Security`), while allowing in-domain requests, neutral commands, and `Unified Pipeline` (`auto`) without false positives.
+  - `src/api/routes/workflow.py`: Wired `guardrail.evaluate_agent_boundary()` into both `/start` and `/start-multipart` endpoints when `solo_agent` is selected, persisting blocked events (`guardrail_blocked: true, category: "AGENT_BOUNDARY_VIOLATION"`) so they surface live in the `Guardrails & Drift` observability tab.
+  - `tests/unit/test_pre_llm_guardrail.py`: Added `test_per_agent_domain_boundary_guardrails` covering `auto`, in-domain passes for all 5 agents, neutral commands, and cross-domain refusals with exact agent redirects.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_pre_llm_guardrail.py tests/unit/test_guardrails_redteam.py -v`: **20 passed in 5.43s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 139: Hybrid Semantic Intent Router for Unified Pipeline & Modular Agent 1 Docs (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Added `classify_user_intent_semantic()` returning `'GREETING'`, `'QA_REVIEW'`, or `'BUILD_WORKFLOW'`:
+    - Zero-token fast shortcuts for greetings, approvals, revisions, and explicit workflow commands (0 LLM calls).
+    - Compact (~120-token, `max_tokens=16`, `temperature=0.0`) LLM semantic classifier for natural-language messages (only sends the short user prompt, never attached PDFs), eliminating regex whack-a-mole across English and Roman Urdu phrasing.
+    - Graceful automatic fallback to deterministic heuristics if the LLM is unavailable or returns 503.
+  - `src/api/routes/workflow.py`: Wired `classify_user_intent_semantic()` into both `/start` and `/start-multipart` for `Unified Pipeline` and `Modular -> A1 Docs` (`solo_agent in (None, "agent1")`), added `force_qa` to `handle_qa_explanation_intent()`, and resolved readable `workspace/<Project_Name>/docs/` paths for Q&A context loading.
+  - `tests/unit/test_framework_clarification.py`: Added `test_hybrid_semantic_intent_router_shortcuts_llm_and_fallback` verifying 0-token shortcuts, LLM `QA_REVIEW` classification on `"This is the proposal can you let me know if this is good to go?"`, and 503 heuristic fallback.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_framework_clarification.py -v`: **11 passed in 4.61s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 138: Unified Pipeline vs. Modular Solo-Agent Mode Switcher & Solo Approval Suppression (Completed)
+- **Problem**:
+  - In solo agent mode (`solo_agent` set), `doc_node`, `mock_node`, `code_node`, `qa_node`, and `sec_node` still emitted downstream `Human Approval Required` cards; clicking `Approve & Continue` resumed the full pipeline into the next agent (e.g., Agent 4 QA after Solo Agent 3).
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Added `not solo_agent` guards to `create_approval_request(...)` across all 5 agent nodes so solo runs complete cleanly (`run.status = "COMPLETED"`) without emitting downstream approval cards or triggering subsequent agents.
+  - `frontend/components/chat/ChatPanel.tsx`: Replaced the hidden dropdown with a clean 2-mode segmented toggle (**`Unified Pipeline`** vs. **`Modular Agent`**); selecting **`Modular Agent`** displays 5 color-coded direct-click solo chips (`A1 Docs`, `A2 Mock`, `A3 Coder`, `A4 QA`, `A5 Security`) and agent-specific composer placeholders.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_graph_builder.py tests/unit/test_approval_routing.py -v`: **25 passed in 5.08s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 137: Human-Readable Project Folder Names on Disk (`workspace/<Project_Name>/`) (Completed)
+- **Implemented Changes**:
+  - `src/domain/workspace_utils.py` *(new)*: Added `slugify_project_name()`, `resolve_project_workspace()`, and `ensure_project_workspace()`:
+    - New projects save under sanitized portal names (e.g., `"Project 21"` → `workspace/Project_21/`, `"Wedding Hall HMS"` → `workspace/Wedding_Hall_HMS/`) with a `.aaise_project_id` marker file for DB-free lookup.
+    - Existing legacy UUID workspaces (`workspace/<uuid>/`) remain 100% backward compatible with zero data loss.
+    - Duplicate project names safely disambiguate with a short 6-character suffix (`Student_API_<short6>`).
+  - Wired `resolve_project_workspace()` / `ensure_project_workspace()` across `git_service.py`, `process_manager.py`, `orchestrator_service.py`, `workflow.py`, `projects.py`, and `intent_classifier.py`.
+  - `tests/unit/test_workspace_naming.py` *(new)*: Added 4 unit tests covering slugification, readable folder resolution, legacy UUID backward compatibility, and duplicate-name collision handling.
+- **Verification Evidence**:
+  - `pytest tests/unit/test_workspace_naming.py tests/unit/test_approval_routing.py tests/unit/test_git_push_dual_repo.py -v`: **15 passed in 5.71s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 136: Safe External Project ZIP Upload & Auto-Extraction into `channel-app/` (Completed)
+- **Implemented Changes**:
+  - `src/domain/text_utils.py`: Added `extract_project_zip_safely()` with Zip-Slip path traversal protection (`dest.is_relative_to(target_root)`), automatic single-root wrapper folder unwrapping (`MyShopAPI/Program.cs` → `Program.cs`), exclusion of `.git/`, `bin/`, `obj/`, `node_modules/`, `__pycache__/`, `.env`, and binary/executable files (`.exe`, `.dll`, `.bat`, `.ps1`, `.sh`), file/size caps (200 files / 20MB), and automatic target framework detection (`DOTNET_CSHARP`, `PYTHON_FASTAPI`, `TYPESCRIPT_NEXTJS`).
+  - `src/api/routes/workflow.py`: Updated `/api/v1/workflow/start-multipart` to detect `.zip` attachments, extract them safely into `workspace/{project_id}/channel-app/`, update `project.target_framework`, and dispatch directly to the selected agent (e.g., Solo Agent 3 Surgical Patch, Agent 4 QA, or Agent 5 SAST Security Audit).
+  - `frontend/components/chat/ChatPanel.tsx`: Extended the paperclip file input `accept` attribute to include `.zip`, `.py`, `.cs`, `.ts`, `.tsx`, `.js` and updated the attach tooltip.
+  - `tests/unit/test_zip_project_import.py` *(new)*: Added unit tests covering single-root unwrapping, `.env`/`.git`/`.exe`/`bin/` filtering, Zip-Slip `../` traversal blocking, and framework auto-detection.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_zip_project_import.py tests/unit/test_framework_clarification.py -v`: **12 passed in 5.58s** (exit code 0).
+
+---
+
+### [2026-12-10] Step 135: True Independent Single-Agent Execution (`target_agent` Solo Mode for All 5 Agents) (Completed)
+- **Implemented Changes**:
+  - `frontend/lib/api.ts` & `frontend/app/page.tsx`: Added `target_agent` to `WorkflowStartRequest` (JSON + multipart FormData) and wired `selectedAgent.id` from the chat dropdown pill (`Auto (All Agents)` / `agent1`..`agent5`) into `startWorkflow()`.
+  - `src/domain/workflow_state.py` & `src/infrastructure/orchestration/graph_builder.py`: Added `solo_agent` state field; `route_entry()` routes directly to the chosen agent node (`doc_reviewer`, `mock_developer`, `main_coder`, `qa_engineer`, or `check_security`), and all `route_after_*` guards immediately return `END` when `solo_agent` is set (zero downstream cascade).
+  - `src/application/orchestration/orchestrator_service.py`: Added `target_agent` parameter to `start_workflow()` with in-memory `enabled_agents` isolation (preserving persisted DB toggles), forced `requires_mock=True` when `agent2` runs solo, bypassed the `doc_node` fast-path when `agent1` runs solo, and marked solo runs `COMPLETED` cleanly on exit.
+  - `src/api/routes/workflow.py`: Added `target_agent` to `/start`, `/start-multipart`, and `_run_orchestrator_job`; skipped Q&A/greeting hijack for explicit solo agent runs, skipped framework clarification for `agent4`/`agent5`, and emitted agent-specific solo startup messages.
+  - `src/application/agents/security_reviewer.py`: Added fallback to audit attached/pasted code input (`submitted_code_input.txt`) when `channel-app/` has no files on disk.
+  - `tests/unit/test_graph_builder.py`: Added parameterized `test_solo_agent_mode_runs_only_selected_agent_and_stops` covering all 5 agents (`agent1`..`agent5`).
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+  - `pytest tests/unit/test_graph_builder.py -v`: **21 passed in 0.77s** (exit code 0).
+
+---
+
 ### [2026-12-10] Step 134: Intelligent Surgical Incremental Patch Mode (Channel App + Mock Vendor API) (Completed)
 - **Implemented Changes**:
   - `src/domain/text_utils.py`: Added shared `load_existing_codebase_context()` (walks source tree while excluding `.git`, `bin`, `obj`, `node_modules`, `__pycache__`, `*.db*`, generated artifacts) and `build_surgical_patch_section()` instructing coding agents to return ONLY modified or newly created files while preserving all untouched code.

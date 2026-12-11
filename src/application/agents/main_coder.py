@@ -86,9 +86,33 @@ class MainCodingAgent(BaseAgent):
         logger.warning("Could not parse JSON files from LLM response.")
         return {}
 
+    @staticmethod
+    def _classify_framework_stack(target_framework: str) -> str:
+        import re
+
+        raw = (target_framework or "").lower()
+        tokens = set(re.findall(r"[a-z0-9]+", raw))
+        if "c#" in raw or (tokens & {"cs", "csharp", "dotnet", "net", "aspnet", "aspnetcore"}):
+            return "dotnet"
+        if tokens & {"py", "python", "fastapi", "flask", "django"}:
+            return "python"
+        if tokens & {"next", "nextjs", "react", "typescript", "ts", "node", "nodejs", "js", "javascript", "frontend"}:
+            return "nextjs"
+        return "unknown"
+
+    @staticmethod
+    def _verification_label_for_stack(stack: str) -> str:
+        labels = {
+            "dotnet": "dotnet build (C# compiler)",
+            "python": "Python syntax check (compileall)",
+            "nextjs": "Next.js / TypeScript config check (JSON)",
+            "unknown": "No stack compiler gate configured",
+        }
+        return labels.get(stack, "No stack compiler gate configured")
+
     def _execute_build_verification(self, repo_path: str, target_framework: str) -> tuple[bool, str]:
-        framework_lower = (target_framework or "").lower()
-        if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
+        stack = self._classify_framework_stack(target_framework)
+        if stack == "dotnet":
             repo_p = Path(repo_path)
             csproj_files = list(repo_p.glob("*.csproj")) + list(repo_p.glob("*/*.csproj"))
             if not csproj_files and not (repo_p / "channel-app.csproj").exists():
@@ -140,7 +164,7 @@ class MainCodingAgent(BaseAgent):
             except Exception as e:
                 return False, f"Build execution failed: {e}"
 
-        if any(k in framework_lower for k in ("py", "python", "fastapi", "flask", "django")):
+        if stack == "python":
             try:
                 res = subprocess.run(
                     [sys.executable, "-m", "compileall", "-q", repo_path],
@@ -154,7 +178,7 @@ class MainCodingAgent(BaseAgent):
             except Exception as e:
                 return False, f"Python syntax verification failed: {e}"
 
-        if any(k in framework_lower for k in ("next", "react", "type", "ts", "node", "js")):
+        if stack == "nextjs":
             try:
                 pkg_json = Path(repo_path) / "package.json"
                 if pkg_json.exists():
@@ -319,12 +343,9 @@ class MainCodingAgent(BaseAgent):
                         except Exception as e:
                             logger.warning(f"Could not register test project in solution: {e}")
 
-                # Clean up residual orphaned files or forbidden duplicate mock controllers
+                # Clean up forbidden duplicate mock vendor controllers only (never delete valid domain entities)
                 stray_candidates = [
                     "Controllers/MockVendorController.cs",
-                    "Controllers/JobsController.cs",
-                    "DTOs/JobDtos.cs",
-                    "Models/Job.cs",
                 ]
                 for stray in stray_candidates:
                     stray_path = Path(target_repo_path) / stray
@@ -457,11 +478,13 @@ class MainCodingAgent(BaseAgent):
                 logger.warning(f"Could not merge {branch_name} into develop: {e}")
 
         subsystem_title = "Frontend client interface" if is_frontend else "Channel application"
+        stack_key = self._classify_framework_stack(effective_framework)
+        verification_label = self._verification_label_for_stack(stack_key)
         return AgentResult(
             success=build_success,
             summary=(
                 f"{subsystem_title} implemented across {len(written_files)} files. "
-                f"Build verification: {'PASSED (0 Errors)' if build_success else 'FAILED'}."
+                f"{verification_label}: {'PASSED' if build_success else 'FAILED'}."
             ),
             artifacts_created=written_files,
             metadata={
@@ -470,6 +493,7 @@ class MainCodingAgent(BaseAgent):
                 "repo": "frontend" if is_frontend else "channel-app",
                 "target_subsystem": "frontend" if is_frontend else "channel-app",
                 "effective_framework": effective_framework,
+                "verification_label": verification_label,
                 "files_count": len(written_files),
                 "build_success": build_success,
                 "build_log": build_output[-3000:],

@@ -851,7 +851,7 @@ export function AnalyticsDashboardModal({
                               <div className={`h-full rounded-full ${barColor} transition-all`} style={{ width: `${Math.min(100, pct)}%` }} />
                             </div>
                             <div className="text-[11px] font-mono text-slate-400">
-                              {(overview.drift?.token_used ?? 0).toLocaleString()} / {(overview.drift?.token_limit ?? 500000).toLocaleString()} toks
+                              {(overview.drift?.token_used ?? 0).toLocaleString()} / {(overview.drift?.token_limit ?? 10000000).toLocaleString()} toks
                             </div>
                           </div>
                         );

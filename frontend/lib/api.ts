@@ -23,6 +23,7 @@ export interface WorkflowStartRequest {
   project_id?: string;
   project_name?: string;
   user_requirement: string;
+  target_agent?: string;
 }
 
 export interface WorkflowStartResponse {
@@ -241,6 +242,7 @@ export async function startWorkflow(
       const formData = new FormData();
       if (req.project_id) formData.append("project_id", req.project_id);
       if (req.project_name) formData.append("project_name", req.project_name);
+      if (req.target_agent) formData.append("target_agent", req.target_agent);
       formData.append("user_requirement", req.user_requirement);
       files.forEach((file) => formData.append("files", file));
 

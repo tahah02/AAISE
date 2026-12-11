@@ -893,3 +893,49 @@ async def test_qa_fails_honestly_on_unit_test_compile_failure_and_chains_created
     assert res.success is False
     assert res.metadata["overall_status"] == "FAILED"
     assert any(r["test_key"] == "UT-BUILD" and r["status"] == "FAILED" for r in res.metadata["test_results"])
+
+
+@pytest.mark.asyncio
+async def test_qa_startup_failure_never_reports_false_pass(qa_setup, monkeypatch):
+    from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+    session, project, task, execution, tmp = qa_setup
+
+    class FailingPM:
+        def start_project(self, project_id, target_framework, subsystem="channel-app"):
+            raise RuntimeError("Simulated port binding / startup crash")
+
+        def stop_project(self, project_id, subsystem=None):
+            return {"status": "STOPPED"}
+
+    monkeypatch.setattr(
+        ProjectProcessManager,
+        "get_instance",
+        lambda *args, **kwargs: FailingPM(),
+    )
+
+    # Even if LLM-planned test cases carry status=PASSED, startup failure MUST fail honestly
+    planned_cases = [
+        {
+            "test_key": "IT-01",
+            "test_name": "Planned Happy Path",
+            "http_method": "GET",
+            "endpoint": "/health",
+            "expected_status": 200,
+            "status": "PASSED",
+        }
+    ]
+    agent = QAEngineerAgent(resolver=None, db=session)
+    live_success, live_results, live_log = await agent._execute_live_http_tests(
+        project_id=project.id,
+        target_framework="python",
+        test_cases=planned_cases,
+        workspace_path=str(tmp),
+    )
+
+    assert live_success is False
+    assert len(live_results) == 1
+    assert live_results[0]["test_key"] == "STARTUP-FAIL"
+    assert live_results[0]["status"] == "FAILED"
+    assert "0 live HTTP tests executed" in live_results[0]["details"]
+    assert "Simulated port binding" in live_log

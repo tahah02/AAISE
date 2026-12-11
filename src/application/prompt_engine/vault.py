@@ -543,10 +543,13 @@ Respond ONLY with a valid JSON object containing relative paths and file content
 
 
 def get_coder_prompt_for_framework(target_framework: str) -> str:
-    framework_lower = (target_framework or "").lower()
-    if any(k in framework_lower for k in ("next", "react", "type", "ts", "front", "portal")):
+    import re
+
+    raw = (target_framework or "").lower()
+    tokens = set(re.findall(r"[a-z0-9]+", raw))
+    if tokens & {"next", "nextjs", "react", "typescript", "ts", "frontend", "portal"}:
         return MAIN_CODER_NEXTJS_PROMPT
-    if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
+    if "c#" in raw or (tokens & {"cs", "csharp", "dotnet", "net", "aspnet", "aspnetcore"}):
         return MAIN_CODER_CSHARP_PROMPT
     return MAIN_CODER_PYTHON_PROMPT
 

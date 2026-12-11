@@ -154,9 +154,95 @@ def test_dynamic_clarification_prompt_asks_only_missing_decisions():
     assert "Database Engine" not in prompt_only_stack
     assert "Architecture Style" not in prompt_only_stack
 
-    # Multi-answer parsing
+    # Multi-answer parsing (including separate Backend + Frontend stack choices)
+    from src.application.routing.intent_classifier import detect_frontend_framework
+
     assert detect_target_framework("Python, SQLite, Clean Architecture") == "PYTHON_FASTAPI"
     assert detect_target_framework("2, PostgreSQL, Layered") == "PYTHON_FASTAPI"
+    assert detect_target_framework("Backend: Python (FastAPI), Frontend: Next.js (React), SQLite, Monolithic / Layered") == "PYTHON_FASTAPI"
+    assert detect_frontend_framework("Backend: Python (FastAPI), Frontend: Next.js (React), SQLite, Monolithic / Layered") == "Next.js (React)"
+    assert detect_frontend_framework("Backend: .NET (C#), Frontend: None (API Only), SQLite") is None
     assert detect_database_engine("2, PostgreSQL, Layered") == "PostgreSQL"
     assert detect_architecture_style("Python, SQLite, Clean Architecture") == "Clean / Hexagonal Architecture"
+
+
+@pytest.mark.asyncio
+async def test_hybrid_semantic_intent_router_shortcuts_llm_and_fallback():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.application.routing.intent_classifier import classify_user_intent_semantic
+
+    fake_adapter = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="QA_REVIEW")))
+    fake_resolver = SimpleNamespace(
+        resolve_agent_config=lambda **kwargs: SimpleNamespace(
+            provider="gemini",
+            model="gemini-flash-lite-latest",
+            fallback_provider="gemini",
+            fallback_model="gemini-flash-latest",
+            adapter=fake_adapter,
+        )
+    )
+
+    # 1. Zero-token shortcuts never call LLM
+    assert await classify_user_intent_semantic("Hi", has_attached_files=False, resolver=fake_resolver) == "GREETING"
+    assert await classify_user_intent_semantic("approve", has_attached_files=False, resolver=fake_resolver) == "BUILD_WORKFLOW"
+    assert fake_adapter.complete.call_count == 0
+
+    # 2. Natural-language proposal review routes to QA_REVIEW via tiny LLM call
+    verdict = await classify_user_intent_semantic(
+        "This is the proposal can you let me know if this is good to go?",
+        has_attached_files=True,
+        resolver=fake_resolver,
+    )
+    assert verdict == "QA_REVIEW"
+    assert fake_adapter.complete.call_count == 1
+
+    # 3. LLM error gracefully falls back to deterministic heuristics without crashing
+    failing_adapter = SimpleNamespace(complete=AsyncMock(side_effect=RuntimeError("503 unavailable")))
+    failing_resolver = SimpleNamespace(
+        resolve_agent_config=lambda **kwargs: SimpleNamespace(
+            provider="gemini",
+            model="gemini-flash-lite-latest",
+            fallback_provider="gemini",
+            fallback_model="gemini-flash-latest",
+            adapter=failing_adapter,
+        )
+    )
+    assert await classify_user_intent_semantic(
+        "This is the proposal can you let me know if this is good to go?",
+        has_attached_files=True,
+        resolver=failing_resolver,
+    ) == "QA_REVIEW"
+    assert await classify_user_intent_semantic(
+        "start working on this SRS",
+        has_attached_files=True,
+        resolver=failing_resolver,
+    ) == "BUILD_WORKFLOW"
+
+    # 4. Verify target_agent & Roman Urdu action guidance are passed cleanly to the LLM router
+    captured_reqs = []
+
+    async def _capture_complete(req):
+        captured_reqs.append(req)
+        return SimpleNamespace(content="BUILD_WORKFLOW")
+
+    capturing_resolver = SimpleNamespace(
+        resolve_agent_config=lambda **kwargs: SimpleNamespace(
+            provider="gemini",
+            model="gemini-flash-lite-latest",
+            fallback_provider="gemini",
+            fallback_model="gemini-flash-latest",
+            adapter=SimpleNamespace(complete=_capture_complete),
+        )
+    )
+    verdict_urdu = await classify_user_intent_semantic(
+        "Chalo code kr k dedo",
+        has_attached_files=False,
+        resolver=capturing_resolver,
+        target_agent="agent3",
+    )
+    assert verdict_urdu == "BUILD_WORKFLOW"
+    assert len(captured_reqs) == 1
+    assert "Roman Urdu" in captured_reqs[0].messages[0].content
+    assert "Active Agent Mode: agent3" in captured_reqs[0].messages[1].content
 

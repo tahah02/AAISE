@@ -193,3 +193,12 @@ def test_explicit_spec_revision_header_overrides_body_keywords():
     is_spec, is_mock, is_dev, is_qa, is_sec = _classify_revision_gate(sec_req, "SECURITY_AUDIT")
     assert is_sec is True
     assert is_spec is False
+
+
+def test_tdd_file_existence_alone_does_not_auto_approve_spec():
+    import inspect
+    from src.application.orchestration.orchestrator_service import OrchestratorService
+
+    src = inspect.getsource(OrchestratorService)
+    assert "or (tdd_check.exists() and not is_spec_revision)" not in src
+    assert 'any(a.gate_type == "SPECIFICATION" and a.status == "APPROVED" for a in existing_approvals)' in src

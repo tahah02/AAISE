@@ -35,6 +35,18 @@ def route_entry(state: WorkflowState) -> str:
     if state.get("is_cancelled"):
         return END
 
+    solo = (state.get("solo_agent") or "").strip().lower()
+    if solo == "agent1":
+        return "doc_reviewer"
+    if solo == "agent2":
+        return "mock_developer"
+    if solo == "agent3":
+        return "main_coder"
+    if solo == "agent4":
+        return "qa_engineer"
+    if solo == "agent5":
+        return "check_security"
+
     phase = state.get("current_phase")
     # Resumption routes after human approval:
     if phase in ("RELEASE", "COMPLETED"):
@@ -69,7 +81,7 @@ def route_entry(state: WorkflowState) -> str:
 
 
 def route_after_spec_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled"):
+    if state.get("is_cancelled") or state.get("solo_agent"):
         return END
     # If human approval has not been granted yet:
     # If revision feedback comments were provided, loop back to doc_reviewer to revise the spec;
@@ -95,7 +107,7 @@ def route_after_spec_approval(state: WorkflowState) -> str:
 
 
 def route_after_mock_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled"):
+    if state.get("is_cancelled") or state.get("solo_agent"):
         return END
     if not state.get("mock_approved", False):
         comments = state.get("mock_approval_comments")
@@ -112,7 +124,7 @@ def route_after_mock_approval(state: WorkflowState) -> str:
 
 
 def route_after_code_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled"):
+    if state.get("is_cancelled") or state.get("solo_agent"):
         return END
     if not state.get("code_approved", False):
         comments = state.get("code_approval_comments")
@@ -137,7 +149,7 @@ def route_after_code_approval(state: WorkflowState) -> str:
 
 
 def route_after_qa_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled"):
+    if state.get("is_cancelled") or state.get("solo_agent"):
         return END
     qa_status = state.get("qa_status", "PASSED")
     remediation_count = state.get("defect_remediation_count", 0)
@@ -157,7 +169,7 @@ def route_after_qa_approval(state: WorkflowState) -> str:
 
 
 def route_after_security_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled"):
+    if state.get("is_cancelled") or state.get("solo_agent"):
         return END
     if not state.get("security_approved", False):
         comments = state.get("security_approval_comments")

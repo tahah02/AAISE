@@ -1,8 +1,9 @@
 import os
+from pathlib import Path
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
-# Ensure MinGit is on the PATH for subprocesses that invoke git
-mingit_path = r"C:\Users\11\AppData\Local\Microsoft\WinGet\Packages\Git.MinGit_Microsoft.Winget.Source_8wekyb3d8bbwe\cmd"
-os.environ["PATH"] = f"{mingit_path};{os.environ.get('PATH', '')}"
+_git_bin_dir = (os.getenv("AAISE_GIT_BIN_DIR") or "").strip()
+if _git_bin_dir and Path(_git_bin_dir).exists():
+    os.environ["PATH"] = f"{_git_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 

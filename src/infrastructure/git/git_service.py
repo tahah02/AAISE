@@ -108,7 +108,12 @@ class GitService(IGitService):
                 return repo_orm.local_path
 
         repo_dir_name = "channel-app" if "channel" in type_str else "mock-vendor-api"
-        return str(self.base_workspace_dir / str(project_id) / repo_dir_name)
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_ws = resolve_project_workspace(
+            project_id=project_id, db=self.db, base_dir=self.base_workspace_dir
+        )
+        return str(proj_ws / repo_dir_name)
 
     init_repository = None  # defined below
 
@@ -123,6 +128,11 @@ class GitService(IGitService):
             repo_type.value if isinstance(repo_type, RepositoryType) else str(repo_type).upper()
         )
 
+        from src.domain.workspace_utils import ensure_project_workspace
+
+        ensure_project_workspace(
+            project_id=project_id, db=self.db, base_dir=self.base_workspace_dir
+        )
         repo_path_str = self.get_repository_path(project_id, repo_type)
 
         repo_path = Path(repo_path_str)

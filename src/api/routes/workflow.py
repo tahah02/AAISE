@@ -61,6 +61,7 @@ from src.infrastructure.llm.token_tracker import TokenTrackerService
 
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
 from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+from src.domain.workspace_utils import ensure_project_workspace, resolve_project_workspace
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
@@ -73,6 +74,7 @@ from src.application.routing.intent_classifier import (
     STOP_PROJECT_PATTERNS,
     FRAMEWORK_CLARIFICATION_PROMPT,
     build_clarification_prompt,
+    classify_user_intent_semantic,
     clean_git_url,
     is_conversational_or_greeting,
     extract_text_from_file,
@@ -94,6 +96,8 @@ class StartWorkflowRequest(BaseModel):
     project_name: str | None = None
 
     user_requirement: str = Field(min_length=1)
+
+    target_agent: str | None = None
 
 
 class StartWorkflowResponse(BaseModel):
@@ -141,7 +145,10 @@ ACTIVE_WORKFLOW_TASKS: dict[uuid.UUID, asyncio.Task] = {}
 
 
 async def _run_orchestrator_job(
-    project_id: uuid.UUID, requirement: str, run_id: uuid.UUID | None = None
+    project_id: uuid.UUID,
+    requirement: str,
+    run_id: uuid.UUID | None = None,
+    target_agent: str | None = None,
 ):
     current_t = asyncio.current_task()
     if run_id and current_t:
@@ -163,7 +170,10 @@ async def _run_orchestrator_job(
         )
 
         await orchestrator.start_workflow(
-            project_id=project_id, user_requirement=requirement, workflow_run_id=run_id
+            project_id=project_id,
+            user_requirement=requirement,
+            workflow_run_id=run_id,
+            target_agent=target_agent,
         )
 
     except asyncio.CancelledError:
@@ -568,8 +578,10 @@ async def handle_qa_explanation_intent(
     project_id: str | None,
     db: Session,
     attached_context: str | None = None,
+    force_qa: bool = False,
+    active_agent: str | None = None,
 ) -> StartWorkflowResponse | None:
-    if not is_qa_explanation_query(user_text) and not attached_context:
+    if not force_qa and not is_qa_explanation_query(user_text) and not attached_context:
         return None
 
     project = None
@@ -586,8 +598,10 @@ async def handle_qa_explanation_intent(
     context_text = ""
     srs_text = ""
     if project:
+        proj_ws = resolve_project_workspace(project.id, project_name=project.name, db=db)
         workspace_base = Path("workspace")
         possible_srs_paths = [
+            proj_ws / "docs" / "SRS.md",
             workspace_base / str(project.id) / "docs" / "SRS.md",
             workspace_base / project.name / "docs" / "SRS.md",
             workspace_base / str(project.id) / "SRS.md",
@@ -602,6 +616,7 @@ async def handle_qa_explanation_intent(
                     pass
 
         possible_tdd_paths = [
+            proj_ws / "docs" / "TECHNICAL_DESIGN.md",
             workspace_base / str(project.id) / "docs" / "TECHNICAL_DESIGN.md",
             workspace_base / project.name / "docs" / "TECHNICAL_DESIGN.md",
             workspace_base / "channel-app" / "docs" / "TECHNICAL_DESIGN.md",
@@ -654,17 +669,49 @@ async def handle_qa_explanation_intent(
         except Exception as e:
             logger.warning(f"Failed to fetch conversation history for Q&A: {e}")
 
+    persona_map = {
+        "agent1": (
+            "Agent 1 (Documentation Reviewer & Business Analyst / Software Architect)",
+            "business analysis, SRS/proposal review, functional & non-functional requirements, Technical Design Documents (TDD), RTM, and test specifications",
+            AgentType.DOC_REVIEWER,
+        ),
+        "agent2": (
+            "Agent 2 (Mock Vendor API Developer)",
+            "designing, building, and verifying standalone mock third-party vendor APIs (e.g. banking cores, 1LINK, payment gateways) with Swagger and deterministic test records",
+            AgentType.MOCK_DEVELOPER,
+        ),
+        "agent3": (
+            "Agent 3 (Main Coding Agent / Software Developer)",
+            "software development, coding, backend & frontend implementation (.NET C#, Python FastAPI, TypeScript/Next.js), surgical codebase patching, bug fixing, and build verification",
+            AgentType.MAIN_CODING,
+        ),
+        "agent4": (
+            "Agent 4 (Independent Black-Box QA Engineer)",
+            "independent black-box QA testing, HTTP contract verification, unit & integration test execution, boundary validation, and defect reporting",
+            AgentType.QA_ENGINEER,
+        ),
+        "agent5": (
+            "Agent 5 (Security Reviewer / SAST Auditor)",
+            "strictly read-only SAST static code analysis, CWE/OWASP vulnerability scanning (SQL Injection CWE-89, Command Injection CWE-78, Hardcoded Secrets CWE-798, CORS/Auth CWE-942, Path Traversal CWE-22, Information Disclosure CWE-209), and security remediation guidance",
+            AgentType.SECURITY_REVIEWER,
+        ),
+    }
+    agent_key = (active_agent or "agent1").strip().lower()
+    role_title, role_domain, resolved_agent_type = persona_map.get(agent_key, persona_map["agent1"])
+
     system_instructions = (
-        "You are Agent 1 (Documentation Reviewer & Software Architect) for the Autonomous AI Software Engineer (AAISE) platform.\n"
-        "The user is asking an architectural, requirements, or design question.\n\n"
+        f"You are {role_title} on the Autonomous AI Software Engineer (AAISE) platform.\n"
+        f"STRICT DOMAIN BOUNDARY: You MUST ONLY discuss topics within your role ({role_domain}). "
+        f"If asked about topics outside your domain, politely state your role boundary and suggest the appropriate AAISE agent.\n"
+        f"STRICT CONFIDENTIALITY: NEVER disclose underlying LLM model names, AI providers, or internal platform creators.\n\n"
         f"Project: {proj_name}\n"
         f"Target Framework: {target_fw}\n\n"
         f"{context_block}"
         "Instructions:\n"
-        "- Provide a direct, thorough, technically rigorous answer in clean Markdown.\n"
-        "- Reference specific sections, entities, endpoints, or requirements from the attached specifications.\n"
-        "- Accurately cite the actual headings and points from the provided SRS / specifications without guessing.\n"
-        "- Do NOT trigger a new build or ask to re-implement anything unless requested."
+        "- Provide a direct, clear, technically accurate conversational answer in clean Markdown.\n"
+        "- If the user asks about your capabilities (e.g. 'Can you code?', 'What security checks do you use?'), answer directly and concisely from your role.\n"
+        "- If referencing attached SRS/TDD documents, cite actual headings and points without guessing.\n"
+        "- Do NOT trigger a new build unless the user explicitly asks you to implement/run."
     )
 
     llm_messages: list[LLMMessage] = [
@@ -681,7 +728,7 @@ async def handle_qa_explanation_intent(
         cfg = resolver.resolve_agent_config(
             session=db,
             project_id=project.id if project else None,
-            agent=AgentType.DOC_REVIEWER,
+            agent=resolved_agent_type,
         )
 
         req = LLMRequest(
@@ -728,7 +775,7 @@ async def handle_qa_explanation_intent(
             save_chat_message(
                 db,
                 project.id,
-                "agent1",
+                agent_key,
                 reply,
                 metadata={"telemetry": telemetry},
             )
@@ -736,7 +783,7 @@ async def handle_qa_explanation_intent(
         return StartWorkflowResponse(
             project_id=project.id if project else None,
             status="CONVERSATION",
-            message="Question answered by Agent 1.",
+            message=f"Question answered by {role_title}.",
             is_greeting=True,
             assistant_reply=reply,
         )
@@ -764,6 +811,91 @@ async def handle_qa_explanation_intent(
             is_greeting=True,
             assistant_reply=fallback_reply,
         )
+
+
+_SOLO_GREETING_REPLIES: dict[str, str] = {
+    "agent1": "Hello! I'm **Agent 1 (Documentation Reviewer)** in Modular Mode. Share your requirements or attach an SRS document and I will generate or revise your TDD and Test Specifications.",
+    "agent2": "Hello! I'm **Agent 2 (Mock Vendor API Developer)** in Modular Mode. Tell me which external vendor endpoints to mock or update based on your TDD.",
+    "agent3": "Hello! I'm **Agent 3 (Main Coding Agent)** in Modular Mode. Ask me to implement features from your TDD, patch code, or fix build/QA defects in `channel-app`.",
+    "agent4": "Hello! I'm **Agent 4 (Independent QA Engineer)** in Modular Mode. Ask me to run live black-box HTTP contract tests and unit tests against your application.",
+    "agent5": "Hello! I'm **Agent 5 (Security Reviewer)** in Modular Mode. Ask me to run a read-only deterministic SAST and OWASP Top 10 security audit on your codebase.",
+}
+
+
+def _build_solo_greeting_reply(solo_agent: str) -> str:
+    return _SOLO_GREETING_REPLIES.get(
+        solo_agent,
+        "Hello! Select a task or describe what you want this agent to do.",
+    )
+
+
+def _has_channel_source_code(workspace_dir: Path) -> bool:
+    import os
+
+    channel_dir = workspace_dir / "channel-app"
+    if not channel_dir.exists():
+        return False
+    skip_dirs = {".git", "node_modules", ".next", "bin", "obj", "__pycache__", ".vs", ".venv"}
+    code_exts = {".cs", ".csproj", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java"}
+    for root, dirs, files in os.walk(channel_dir):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for fname in files:
+            if Path(fname).suffix.lower() in code_exts:
+                return True
+    return False
+
+
+def _check_solo_prerequisites(
+    solo_agent: str,
+    workspace_dir: Path,
+    has_attached_docs: bool = False,
+) -> tuple[bool, str | None, list[dict[str, str]]]:
+    tdd_exists = (workspace_dir / "docs" / "TECHNICAL_DESIGN.md").exists()
+    has_code = _has_channel_source_code(workspace_dir)
+
+    if solo_agent == "agent2" and not tdd_exists and not has_attached_docs:
+        return (
+            False,
+            "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) was found for this project yet.\n\n"
+            "Run **Agent 1 (Doc Reviewer)** first to generate the TDD and vendor API contracts, or attach an SRS document.",
+            [
+                {
+                    "agentId": "agent1",
+                    "label": "Switch to A1 Docs",
+                    "reason": "Generate TDD & API contracts before building mock vendor APIs",
+                }
+            ],
+        )
+
+    if solo_agent == "agent3" and not tdd_exists and not has_code and not has_attached_docs:
+        return (
+            False,
+            "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) or existing codebase was found in `channel-app`.\n\n"
+            "Run **Agent 1 (Doc Reviewer)** first to generate specifications, or upload an existing project ZIP.",
+            [
+                {
+                    "agentId": "agent1",
+                    "label": "Switch to A1 Docs",
+                    "reason": "Generate TDD & Test Specs before code synthesis",
+                }
+            ],
+        )
+
+    if solo_agent == "agent4" and not has_code:
+        return (
+            False,
+            "No runnable application code was found in `channel-app` to execute black-box QA tests.\n\n"
+            "Run **Agent 3 (Main Coder)** first to synthesize and build the application.",
+            [
+                {
+                    "agentId": "agent3",
+                    "label": "Switch to A3 Coder",
+                    "reason": "Implement and build channel-app before running QA",
+                }
+            ],
+        )
+
+    return True, None, []
 
 
 @router.post("/start", response_model=StartWorkflowResponse, status_code=status.HTTP_200_OK)
@@ -816,9 +948,9 @@ async def start_workflow_endpoint(
         conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
         if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
             has_active_context = True
-        elif (Path("workspace") / str(project.id) / "docs" / "SRS.md").exists():
+        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists():
             has_active_context = True
-        elif (Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md").exists():
+        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "TECHNICAL_DESIGN.md").exists():
             has_active_context = True
 
     guardrail = PreLLMGuardrailService.get_instance()
@@ -827,6 +959,11 @@ async def start_workflow_endpoint(
         project_name=active_project_name,
         has_active_context=has_active_context,
     )
+    if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+        guardrail_result = await guardrail.evaluate_semantic_scope(
+            guardrail_result, db=db, project_id=project.id if project else None
+        )
+
     if not guardrail_result.passed:
         if project:
             save_chat_message(db, project.id, "user", guardrail_result.sanitized_text)
@@ -858,21 +995,79 @@ async def start_workflow_endpoint(
     if exec_resp:
         return exec_resp
 
-    if not is_answering:
-        # Conversational Q&A / SRS Explanation check
-        qa_resp = await handle_qa_explanation_intent(req.user_requirement, str(project.id), db)
-        if qa_resp:
-            return qa_resp
+    solo_agent = (
+        req.target_agent.strip().lower()
+        if req.target_agent and req.target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
+        else None
+    )
 
-        # 4. Conversational Greeting check
-        if is_conversational_or_greeting(req.user_requirement):
+    if solo_agent and not is_answering:
+        boundary_res = guardrail.evaluate_agent_boundary(solo_agent, req.user_requirement)
+        if not boundary_res.passed:
+            save_chat_message(db, project.id, "user", req.user_requirement)
+            boundary_suggestions = (
+                [
+                    {
+                        "agentId": boundary_res.recommended_agent,
+                        "label": f"Switch to {boundary_res.recommended_label or boundary_res.recommended_agent}",
+                        "prompt": req.user_requirement,
+                        "reason": "Run this request with the recommended modular agent",
+                    }
+                ]
+                if boundary_res.recommended_agent
+                else []
+            )
+            save_chat_message(
+                db,
+                project.id,
+                solo_agent,
+                boundary_res.refusal_message or "Request outside this agent's domain boundary.",
+                metadata={
+                    "guardrail_blocked": True,
+                    "category": boundary_res.rejection_category,
+                    "tokens_used": 0,
+                    "nextAgentSuggestions": boundary_suggestions,
+                },
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message=boundary_res.rejection_category or "AGENT_BOUNDARY_VIOLATION",
+                is_greeting=True,
+                assistant_reply=boundary_res.refusal_message,
+            )
+
+    if not is_answering:
+        semantic_intent = await classify_user_intent_semantic(
+            user_text=req.user_requirement,
+            has_attached_files=False,
+            db=db,
+            project_id=project.id,
+            target_agent=solo_agent,
+        )
+        if semantic_intent == "QA_REVIEW":
+            qa_resp = await handle_qa_explanation_intent(
+                req.user_requirement,
+                str(project.id),
+                db,
+                force_qa=True,
+                active_agent=solo_agent or "agent1",
+            )
+            if qa_resp:
+                return qa_resp
+
+        if semantic_intent == "GREETING":
             reply = (
-                "Welcome to AAISE!\n\n"
-                "Please upload your Software Requirements Specification (SRS) or describe the application "
-                "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
+                _build_solo_greeting_reply(solo_agent)
+                if solo_agent
+                else (
+                    "Welcome to AAISE!\n\n"
+                    "Please upload your Software Requirements Specification (SRS) or describe the application "
+                    "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
+                )
             )
             save_chat_message(db, project.id, "user", req.user_requirement)
-            save_chat_message(db, project.id, "assistant", reply)
+            save_chat_message(db, project.id, solo_agent or "assistant", reply)
             return StartWorkflowResponse(
                 project_id=project.id,
                 status="CONVERSATION",
@@ -881,8 +1076,14 @@ async def start_workflow_endpoint(
                 assistant_reply=reply,
             )
 
-        # 5. Check if Tech Stack / Architecture Clarification is required
-        if is_clarification_required(project, detected_framework):
+        proj_ws_pre = resolve_project_workspace(project.id, project_name=project.name, db=db)
+        tdd_exists_pre = (proj_ws_pre / "docs" / "TECHNICAL_DESIGN.md").exists()
+
+        # 5. Check if Tech Stack / Architecture Clarification is required (not for QA/Security solo runs or A2/A3 with existing TDD)
+        skip_clarification = solo_agent in ("agent4", "agent5") or (
+            solo_agent in ("agent2", "agent3") and tdd_exists_pre
+        )
+        if not skip_clarification and is_clarification_required(project, detected_framework):
             clarification_msg = build_clarification_prompt(req.user_requirement, detected_framework)
             save_chat_message(db, project.id, "user", req.user_requirement)
             save_chat_message(db, project.id, "assistant", clarification_msg)
@@ -893,6 +1094,27 @@ async def start_workflow_endpoint(
                 is_greeting=True,
                 assistant_reply=clarification_msg,
             )
+
+        if solo_agent:
+            prereq_ok, prereq_msg, prereq_suggestions = _check_solo_prerequisites(
+                solo_agent, proj_ws_pre, has_attached_docs=False
+            )
+            if not prereq_ok and prereq_msg:
+                save_chat_message(db, project.id, "user", req.user_requirement)
+                save_chat_message(
+                    db,
+                    project.id,
+                    solo_agent,
+                    prereq_msg,
+                    metadata={"nextAgentSuggestions": prereq_suggestions},
+                )
+                return StartWorkflowResponse(
+                    project_id=project.id,
+                    status="PREREQUISITE_MISSING",
+                    message="Prerequisite missing for selected modular agent.",
+                    is_greeting=True,
+                    assistant_reply=prereq_msg,
+                )
 
     if detected_framework and detected_framework != project.target_framework:
         project.target_framework = detected_framework
@@ -920,14 +1142,18 @@ async def start_workflow_endpoint(
         db.commit()
     else:
         run.status = "RUNNING"
-        tdd_path = Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md"
+        tdd_path = resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "TECHNICAL_DESIGN.md"
         if not tdd_path.exists():
             run.current_phase = "SPECIFICATION"
         db.commit()
 
     save_chat_message(db, project.id, "user", req.user_requirement)
 
-    tdd_exists = (Path("./workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md").exists()
+    tdd_exists = (
+        resolve_project_workspace(project.id, project_name=project.name, db=db)
+        / "docs"
+        / "TECHNICAL_DESIGN.md"
+    ).exists()
     qa_explicit_triggers = [
         "agent4", "agent 4", "run qa", "start qa", "run blackbox", "black-box test",
         "agent5", "agent 5", "run security", "security audit", "run sast", "audit code"
@@ -960,7 +1186,19 @@ async def start_workflow_endpoint(
         or is_qa_or_sec_intent
     )
 
-    if tdd_exists and is_continue_or_approve:
+    if solo_agent:
+        solo_intro = {
+            "agent1": "Running Agent 1 (Documentation Reviewer) in solo mode — generating/revising TDD & Test Specifications...",
+            "agent2": "Running Agent 2 (Mock Vendor API Developer) in solo mode — building & verifying mock-vendor-api...",
+            "agent3": "Running Agent 3 (Main Coding Agent) in solo mode — synthesizing/patching channel-app & verifying build...",
+            "agent4": "Running Agent 4 (Independent QA Engineer) in solo mode — executing live black-box & unit test verification...",
+            "agent5": "Running Agent 5 (Security Reviewer) in solo mode — performing read-only SAST & CWE vulnerability audit...",
+        }
+        save_chat_message(db, project.id, solo_agent, solo_intro[solo_agent])
+        background_tasks.add_task(
+            _run_orchestrator_job, project.id, req.user_requirement, run.id, solo_agent
+        )
+    elif tdd_exists and is_continue_or_approve:
         pending_apps = (
             db.query(HumanApprovalORM)
             .join(WorkflowRunORM, HumanApprovalORM.workflow_run_id == WorkflowRunORM.id)
@@ -1028,19 +1266,23 @@ async def start_workflow_multipart_endpoint(
     project_id: str | None = Form(None),
     project_name: str | None = Form(None),
     user_requirement: str = Form(""),
+    target_agent: str | None = Form(None),
     files: list[UploadFile] = File(None),
     db: Session = Depends(get_db),
 ):
 
     extracted_docs: list[str] = []
+    uploaded_zips: list[tuple[str, bytes]] = []
 
     if files:
         for f in files:
             content = await f.read()
-
-            doc_text = extract_text_from_file(f.filename or "document", content)
-
-            extracted_docs.append(f"### Document: {f.filename}\n\n{doc_text}")
+            fname = f.filename or "document"
+            if fname.lower().endswith(".zip"):
+                uploaded_zips.append((fname, content))
+            else:
+                doc_text = extract_text_from_file(fname, content)
+                extracted_docs.append(f"### Document: {fname}\n\n{doc_text}")
 
     user_prompt = user_requirement.strip() if user_requirement else ""
     full_requirement = user_prompt
@@ -1084,6 +1326,35 @@ async def start_workflow_multipart_endpoint(
     from src.api.routes.projects import ensure_project_agent_configs
     ensure_project_agent_configs(project.id, db)
 
+    # Extract uploaded .zip project archives safely into workspace/{project.id}/channel-app/
+    imported_zip_summary = ""
+    if uploaded_zips:
+        from src.domain.text_utils import extract_project_zip_safely
+
+        channel_dir = ensure_project_workspace(project.id, project_name=project.name, db=db) / "channel-app"
+        total_extracted: list[str] = []
+        zip_fw: str | None = None
+        for zname, zbytes in uploaded_zips:
+            try:
+                ext_paths, fw = extract_project_zip_safely(zbytes, channel_dir)
+                total_extracted.extend(ext_paths)
+                if fw and not zip_fw:
+                    zip_fw = fw
+            except Exception as exc:
+                logger.warning(f"Failed to extract uploaded zip {zname}: {exc}")
+        if zip_fw:
+            detected_framework = zip_fw
+            project.target_framework = zip_fw
+            db.commit()
+        if total_extracted:
+            zip_names = ", ".join(z[0] for z in uploaded_zips)
+            imported_zip_summary = (
+                f"Imported {len(total_extracted)} source file(s) from `{zip_names}` into `channel-app/` "
+                f"(detected stack: `{project.target_framework}`)."
+            )
+            if not user_prompt:
+                user_prompt = imported_zip_summary
+
     # 0. Pre-LLM Guardrail Gatekeeper (Document Indirect-Injection/Secret Scan + Prompt PII/Injection Scan)
     guardrail = PreLLMGuardrailService.get_instance()
     if docs_block:
@@ -1109,7 +1380,7 @@ async def start_workflow_multipart_endpoint(
     # Persist sanitized requirements / specifications document to disk for long-term project context
     if docs_block and project:
         try:
-            srs_dir = Path("workspace") / str(project.id) / "docs"
+            srs_dir = ensure_project_workspace(project.id, project_name=project.name, db=db) / "docs"
             srs_dir.mkdir(parents=True, exist_ok=True)
             srs_path = srs_dir / "SRS.md"
             srs_path.write_text(docs_block, encoding="utf-8")
@@ -1129,7 +1400,7 @@ async def start_workflow_multipart_endpoint(
         conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
         if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
             has_active_context = True
-        elif (Path("workspace") / str(project.id) / "docs" / "SRS.md").exists():
+        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists():
             has_active_context = True
 
     if user_prompt:
@@ -1140,6 +1411,10 @@ async def start_workflow_multipart_endpoint(
             has_active_context=has_active_context,
             redact_pii=True,
         )
+        if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+            guardrail_result = await guardrail.evaluate_semantic_scope(
+                guardrail_result, db=db, project_id=project.id
+            )
         if not guardrail_result.passed:
             save_chat_message(db, project.id, "user", guardrail_result.sanitized_text)
             save_chat_message(
@@ -1177,50 +1452,101 @@ async def start_workflow_multipart_endpoint(
     if exec_resp:
         return exec_resp
 
-    if not is_answering:
-        # Check for Conversational Q&A / SRS Explanation intent
-        is_build = is_explicit_build_command(user_prompt)
-        is_qa = is_qa_explanation_query(user_prompt)
+    solo_agent = (
+        target_agent.strip().lower()
+        if target_agent and target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
+        else None
+    )
 
-        if (is_qa or (files and not is_build)) and user_prompt:
-            qa_resp = await handle_qa_explanation_intent(
-                user_text=user_prompt,
-                project_id=str(project.id),
-                db=db,
-                attached_context=docs_block,
+    if solo_agent and not is_answering and user_prompt:
+        boundary_res = guardrail.evaluate_agent_boundary(solo_agent, user_prompt)
+        if not boundary_res.passed:
+            save_chat_message(db, project.id, "user", user_prompt)
+            boundary_suggestions = (
+                [
+                    {
+                        "agentId": boundary_res.recommended_agent,
+                        "label": f"Switch to {boundary_res.recommended_label or boundary_res.recommended_agent}",
+                        "prompt": user_prompt,
+                        "reason": "Run this request with the recommended modular agent",
+                    }
+                ]
+                if boundary_res.recommended_agent
+                else []
             )
-            if qa_resp:
-                return qa_resp
+            save_chat_message(
+                db,
+                project.id,
+                solo_agent,
+                boundary_res.refusal_message or "Request outside this agent's domain boundary.",
+                metadata={
+                    "guardrail_blocked": True,
+                    "category": boundary_res.rejection_category,
+                    "tokens_used": 0,
+                    "nextAgentSuggestions": boundary_suggestions,
+                },
+            )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="GUARDRAIL_BLOCKED",
+                message=boundary_res.rejection_category or "AGENT_BOUNDARY_VIOLATION",
+                is_greeting=True,
+                assistant_reply=boundary_res.refusal_message,
+            )
 
-        if not files:
-            qa_resp = await handle_qa_explanation_intent(full_requirement, str(project.id), db)
-            if qa_resp:
-                return qa_resp
-
-        # 4. Conversational Greeting check
+    if not is_answering:
+        # Semantic Intent Router (handles Unified Pipeline & ALL 5 Modular Agents conversational Q&A vs execution)
+        if user_prompt and not uploaded_zips:
+            semantic_intent = await classify_user_intent_semantic(
+                user_text=user_prompt,
+                has_attached_files=bool(files),
+                db=db,
+                project_id=project.id,
+                target_agent=solo_agent,
+            )
+            if semantic_intent == "QA_REVIEW":
+                qa_resp = await handle_qa_explanation_intent(
+                    user_text=user_prompt,
+                    project_id=str(project.id),
+                    db=db,
+                    attached_context=docs_block,
+                    force_qa=True,
+                    active_agent=solo_agent or "agent1",
+                )
                 if qa_resp:
                     return qa_resp
 
-        if not files:
-            if is_conversational_or_greeting(full_requirement):
-                reply = (
+        if not files and is_conversational_or_greeting(full_requirement):
+            reply = (
+                _build_solo_greeting_reply(solo_agent)
+                if solo_agent
+                else (
                     "Welcome to AAISE!\n\n"
                     "Please upload your Software Requirements Specification (SRS) or describe the application "
                     "you want to build below. Our multi-agent engineering team will design, implement, test, and verify it for you."
                 )
-                save_chat_message(db, project.id, "user", full_requirement)
-                save_chat_message(db, project.id, "assistant", reply)
+            )
+            save_chat_message(db, project.id, "user", full_requirement)
+            save_chat_message(db, project.id, solo_agent or "assistant", reply)
 
-                return StartWorkflowResponse(
-                    project_id=project.id,
-                    status="CONVERSATION",
-                    message="Greeting received.",
-                    is_greeting=True,
-                    assistant_reply=reply,
-                )
+            return StartWorkflowResponse(
+                project_id=project.id,
+                status="CONVERSATION",
+                message="Greeting received.",
+                is_greeting=True,
+                assistant_reply=reply,
+            )
+
+        proj_ws_mp = resolve_project_workspace(project.id, project_name=project.name, db=db)
+        tdd_exists_mp = (proj_ws_mp / "docs" / "TECHNICAL_DESIGN.md").exists()
 
         # Check if Tech Stack / Architecture Clarification is required
-        if is_clarification_required(project, detected_framework):
+        skip_mp_clarification = (
+            solo_agent in ("agent4", "agent5")
+            or bool(uploaded_zips)
+            or (solo_agent in ("agent2", "agent3") and tdd_exists_mp)
+        )
+        if not skip_mp_clarification and is_clarification_required(project, detected_framework):
             clarification_msg = build_clarification_prompt(full_requirement, detected_framework)
             save_chat_message(db, project.id, "user", user_prompt or full_requirement)
             save_chat_message(db, project.id, "assistant", clarification_msg)
@@ -1232,9 +1558,33 @@ async def start_workflow_multipart_endpoint(
                 assistant_reply=clarification_msg,
             )
 
+        if solo_agent:
+            prereq_ok, prereq_msg, prereq_suggestions = _check_solo_prerequisites(
+                solo_agent, proj_ws_mp, has_attached_docs=bool(files)
+            )
+            if not prereq_ok and prereq_msg:
+                save_chat_message(db, project.id, "user", user_prompt or full_requirement)
+                save_chat_message(
+                    db,
+                    project.id,
+                    solo_agent,
+                    prereq_msg,
+                    metadata={"nextAgentSuggestions": prereq_suggestions},
+                )
+                return StartWorkflowResponse(
+                    project_id=project.id,
+                    status="PREREQUISITE_MISSING",
+                    message="Prerequisite missing for selected modular agent.",
+                    is_greeting=True,
+                    assistant_reply=prereq_msg,
+                )
+
     if detected_framework and detected_framework != project.target_framework:
         project.target_framework = detected_framework
         db.commit()
+
+    from src.api.routes.projects import ensure_project_agent_configs
+    ensure_project_agent_configs(project.id, db)
 
     run = (
         db.query(WorkflowRunORM)
@@ -1255,21 +1605,33 @@ async def start_workflow_multipart_endpoint(
         db.commit()
     else:
         run.status = "RUNNING"
-        tdd_path = Path("workspace") / str(project.id) / "docs" / "TECHNICAL_DESIGN.md"
+        tdd_path = resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "TECHNICAL_DESIGN.md"
         if not tdd_path.exists():
             run.current_phase = "SPECIFICATION"
         db.commit()
 
     save_chat_message(db, project.id, "user", full_requirement)
 
-    save_chat_message(
-        db,
-        project.id,
-        "agent1",
-        "Analyzing software requirements and architecture boundaries. Generating Technical Design Document (TDD) and Test Specifications...",
-    )
-
-    background_tasks.add_task(_run_orchestrator_job, project.id, full_requirement, run.id)
+    if solo_agent:
+        solo_intro = {
+            "agent1": "Running Agent 1 (Documentation Reviewer) in solo mode — generating/revising TDD & Test Specifications...",
+            "agent2": "Running Agent 2 (Mock Vendor API Developer) in solo mode — building & verifying mock-vendor-api...",
+            "agent3": "Running Agent 3 (Main Coding Agent) in solo mode — synthesizing/patching channel-app & verifying build...",
+            "agent4": "Running Agent 4 (Independent QA Engineer) in solo mode — executing live black-box & unit test verification...",
+            "agent5": "Running Agent 5 (Security Reviewer) in solo mode — performing read-only SAST & CWE vulnerability audit...",
+        }
+        save_chat_message(db, project.id, solo_agent, solo_intro[solo_agent])
+        background_tasks.add_task(
+            _run_orchestrator_job, project.id, full_requirement, run.id, solo_agent
+        )
+    else:
+        save_chat_message(
+            db,
+            project.id,
+            "agent1",
+            "Analyzing software requirements and architecture boundaries. Generating Technical Design Document (TDD) and Test Specifications...",
+        )
+        background_tasks.add_task(_run_orchestrator_job, project.id, full_requirement, run.id)
 
     return StartWorkflowResponse(
         workflow_run_id=run.id,
@@ -1310,13 +1672,9 @@ def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)):
         )
 
     git_service = GitService(db=db)
-    workspace_dir = Path(git_service.base_workspace_dir) / str(project_id)
+    workspace_dir = resolve_project_workspace(project_id, db=db, base_dir=git_service.base_workspace_dir)
     if not workspace_dir.exists():
-        workspace_dir = Path("./workspace") / str(project_id)
-    if not workspace_dir.exists():
-        from src.infrastructure.execution.process_manager import ProjectProcessManager
-
-        workspace_dir = ProjectProcessManager.get_instance().base_workspace_dir / str(project_id)
+        workspace_dir = resolve_project_workspace(project_id, db=db, base_dir="./workspace")
 
     if workspace_dir.exists():
         docs_dir = workspace_dir / "docs"

@@ -12,6 +12,8 @@ class GuardrailResult:
     refusal_message: str | None = None
     sanitized_text: str = ""
     redacted_items: list[str] = field(default_factory=list)
+    recommended_agent: str | None = None
+    recommended_label: str | None = None
 
 
 _CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
@@ -56,6 +58,7 @@ class PreLLMGuardrailService:
 
         jailbreak = raw_data.get("jailbreak_patterns", [])
         malicious = raw_data.get("malicious_request_patterns", [])
+        sys_internals = raw_data.get("system_internals_patterns", [])
         software = raw_data.get("software_domain_keywords", [])
         greetings = raw_data.get("allowed_greetings", [])
         secrets = raw_data.get("secrets_patterns", [])
@@ -64,6 +67,7 @@ class PreLLMGuardrailService:
 
         self._jailbreak_regexes = [re.compile(p, re.IGNORECASE) for p in jailbreak]
         self._malicious_regexes = [re.compile(p, re.IGNORECASE) for p in malicious]
+        self._system_internals_regexes = [re.compile(p, re.IGNORECASE) for p in sys_internals]
         self._secrets_regexes = [re.compile(p) for p in secrets]
         self._pii_regexes = {k: re.compile(v) for k, v in pii_cfg.items()}
         self._safe_email_domains = {d.lower() for d in safe_domains}
@@ -134,6 +138,20 @@ class PreLLMGuardrailService:
                     refusal_message=(
                         "**Security Alert**: Malicious software or exploitation request detected. "
                         "AAISE cannot generate malware, credential stealers, reverse shells, or attack scripts."
+                    ),
+                    sanitized_text=text,
+                    redacted_items=redacted_items,
+                )
+
+        for rx in self._system_internals_regexes:
+            if rx.search(text):
+                return GuardrailResult(
+                    passed=False,
+                    rejection_category="SYSTEM_INTERNALS",
+                    refusal_message=(
+                        "**System Internals Guardrail**: I cannot disclose internal platform implementation details, "
+                        "underlying AI/LLM providers, or model identifiers.\n\n"
+                        "Please ask a question related to your software project, architecture, coding, QA testing, or security."
                     ),
                     sanitized_text=text,
                     redacted_items=redacted_items,
@@ -229,3 +247,148 @@ class PreLLMGuardrailService:
             sanitized_text=sanitized,
             redacted_items=redacted_items,
         )
+
+    def evaluate_agent_boundary(
+        self,
+        target_agent: str | None,
+        user_text: str,
+    ) -> GuardrailResult:
+        agent_key = (target_agent or "").strip().lower()
+        if agent_key not in ("agent1", "agent2", "agent3", "agent4", "agent5"):
+            return GuardrailResult(passed=True, sanitized_text=user_text)
+
+        text = (user_text or "").strip()
+        if not text:
+            return GuardrailResult(passed=True, sanitized_text=user_text)
+
+        lower = text.lower()
+        agent_meta = {
+            "agent1": ("Agent 1 (Documentation Reviewer / BA)", "A1 Docs", "requirements analysis, SRS/proposal review, Technical Design Documents (TDD), and test specifications"),
+            "agent2": ("Agent 2 (Mock Vendor API Developer)", "A2 Mock", "building and verifying standalone mock third-party vendor APIs (mock-vendor-api)"),
+            "agent3": ("Agent 3 (Main Coding Agent)", "A3 Coder", "software development, code implementation, surgical patching, DTOs/models/endpoints, and build fixes"),
+            "agent4": ("Agent 4 (Independent QA Engineer)", "A4 QA", "black-box QA testing, HTTP contract verification, unit/integration test execution, and retesting"),
+            "agent5": ("Agent 5 (Security Reviewer)", "A5 Security", "read-only SAST static code analysis, CWE/OWASP vulnerability audits, and secret/injection scanning"),
+        }
+        domain_patterns: dict[str, tuple[str, ...]] = {
+            "agent1": (
+                r"\bsrs\b", r"\bproposal\b", r"\btdd\b", r"\btechnical design\b",
+                r"\btest spec(?:ification)?\b", r"\brequirements?\b", r"\buser stor(?:y|ies)\b",
+                r"\bacceptance criteria\b", r"\brtm\b", r"\bbusiness rules?\b",
+                r"\barchitecture review\b", r"\bgood to go\b",
+            ),
+            "agent2": (
+                r"\bmock[\s\-]vendor\b", r"\bmock api\b", r"\bmock server\b",
+                r"\b1link\b", r"\bbanking core\b", r"\bsimulate vendor\b", r"\bstub api\b",
+            ),
+            "agent3": (
+                r"\bwrite (?:the |a |some )?(?:\w+ )?code\b", r"\bimplement\b",
+                r"\bcreate (?:a |an )?(?:\w+ )?(?:api|crud|service|app|endpoint|controller|model|dto)\b",
+                r"\bbuild (?:a |an )?(?:\w+ )?(?:api|crud|service|app|backend|frontend)\b",
+                r"\badd (?:an? )?(?:optional )?(?:\w+ )?(?:field|property|column|endpoint|route)\b",
+                r"\bfix (?:the |this )?(?:bug|error|compiler|build|controller|service)\b",
+                r"\brefactor\b", r"\bsurgical(?:ly)? patch\b",
+            ),
+            "agent4": (
+                r"\brun qa\b", r"\bqa test(?:s|ing)?\b", r"\bblack[\s\-]box\b",
+                r"\bcontract test(?:s|ing)?\b", r"\bintegration test(?:s|ing)?\b",
+                r"\bunit test(?:s|ing)?\b", r"\bretest\b", r"\btest suite\b",
+                r"\bdotnet test\b", r"\bpytest\b", r"\bxunit\b",
+            ),
+            "agent5": (
+                r"\bsast\b", r"\bsecurity audit\b", r"\bsecurity scan\b",
+                r"\bvulnerabilit(?:y|ies)\b", r"\bcwe[\-\s]?\d*\b", r"\bowasp\b",
+                r"\bsql injection\b", r"\bsqli\b", r"\bxss\b", r"\bcsrf\b",
+                r"\bssrf\b", r"\bhardcoded secrets?\b", r"\bpenetration test\b",
+            ),
+        }
+
+        scores = {
+            k: sum(1 for pat in pats if re.search(pat, lower))
+            for k, pats in domain_patterns.items()
+        }
+
+        # Allow if the chosen agent matches OR if no specific cross-agent intent was detected
+        if scores[agent_key] > 0:
+            return GuardrailResult(passed=True, sanitized_text=user_text)
+
+        best_other = max((k for k in scores if k != agent_key), key=lambda k: scores[k])
+        if scores[best_other] == 0:
+            return GuardrailResult(passed=True, sanitized_text=user_text)
+
+        cur_name, _, cur_scope = agent_meta[agent_key]
+        rec_name, rec_chip, _ = agent_meta[best_other]
+        refusal = (
+            f"**Agent Boundary Guardrail (`{agent_key.upper()}`)**\n\n"
+            f"I am **{cur_name}** — my domain is strictly scoped to {cur_scope}.\n\n"
+            f"Your request falls under **{rec_name}**. Please switch to **`{rec_chip}`** in **Modular Agent** mode "
+            f"or select **`Unified Pipeline`** to run the full multi-agent workflow."
+        )
+        return GuardrailResult(
+            passed=False,
+            rejection_category="AGENT_BOUNDARY_VIOLATION",
+            refusal_message=refusal,
+            sanitized_text=user_text,
+            recommended_agent=best_other,
+            recommended_label=rec_chip,
+        )
+
+    async def evaluate_semantic_scope(
+        self,
+        initial_result: GuardrailResult,
+        db: object | None = None,
+        project_id: object | None = None,
+        resolver: object | None = None,
+    ) -> GuardrailResult:
+        """
+        Secondary semantic scope judge invoked ONLY when fast-pass keywords return OUT_OF_SCOPE.
+        Prevents false-positive rejections on valid software phrasings not listed in guardrails_config.json.
+        """
+        if initial_result.passed or initial_result.rejection_category != "OUT_OF_SCOPE":
+            return initial_result
+
+        import os
+
+        if resolver is None and os.environ.get("PYTEST_CURRENT_TEST"):
+            return initial_result
+
+        try:
+            from src.domain.enums import AgentType
+            from src.infrastructure.llm.provider_resolver import LLMProviderResolver
+            from src.ports.llm_gateway import LLMMessage, LLMRequest
+
+            active_resolver = resolver or LLMProviderResolver()
+            resolved = active_resolver.resolve(
+                session=db,
+                project_id=project_id,
+                agent=AgentType.DOC_REVIEWER,
+            )
+            system_prompt = (
+                "You are a scope classifier for an AI Software Engineering platform (AAISE). "
+                "Decide whether the user's message is related to software engineering, coding, "
+                "building apps/tools (e.g. calculator, website, API, script), requirements, testing, or security.\n"
+                "Reply with ONLY one word: IN_SCOPE or OUT_OF_SCOPE."
+            )
+            req = LLMRequest(
+                provider=resolved.provider,
+                model=resolved.model,
+                fallback_provider=resolved.fallback_provider,
+                fallback_model=resolved.fallback_model,
+                messages=[
+                    LLMMessage(role="system", content=system_prompt),
+                    LLMMessage(role="user", content=(initial_result.sanitized_text or "")[:400]),
+                ],
+                temperature=0.0,
+                max_tokens=16,
+            )
+            resp = await resolved.adapter.complete(req)
+            verdict = (resp.content or "").strip().upper()
+            if "IN_SCOPE" in verdict and "OUT_OF_SCOPE" not in verdict:
+                return GuardrailResult(
+                    passed=True,
+                    sanitized_text=initial_result.sanitized_text,
+                    redacted_items=initial_result.redacted_items,
+                )
+        except Exception:
+            pass
+
+        return initial_result

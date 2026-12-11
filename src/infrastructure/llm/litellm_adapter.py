@@ -45,15 +45,21 @@ class LiteLLMAdapter(ILLMGateway):
         LLMProvider.CUSTOM,
     }
 
-    def _get_api_key(self, provider: LLMProvider) -> str | None:
+    def _get_api_key(self, provider: LLMProvider, agent_key: str | None = None) -> str | None:
         key_var = f"{provider.value.upper()}_API_KEY"
+        scoped_var = f"{agent_key.strip().upper()}_{key_var}" if agent_key else None
+        file_vals: dict[str, str | None] = {}
         try:
             from dotenv import dotenv_values
             file_vals = dotenv_values(".env")
-            if file_vals.get(key_var):
-                return file_vals[key_var]
         except Exception:
             pass
+        if scoped_var:
+            scoped_val = file_vals.get(scoped_var) or os.environ.get(scoped_var)
+            if scoped_val:
+                return scoped_val
+        if file_vals.get(key_var):
+            return file_vals[key_var]
         if provider == LLMProvider.CUSTOM:
             return settings.CUSTOM_LLM_API_KEY or "dummy-key"
         return os.environ.get(key_var) or getattr(settings, key_var, None)
@@ -77,7 +83,7 @@ class LiteLLMAdapter(ILLMGateway):
 
     def _redact_secrets(self, text: str) -> str:
         redacted = text
-        for key in (
+        secret_vals = [
             settings.GEMINI_API_KEY,
             settings.GROQ_API_KEY,
             settings.OPENROUTER_API_KEY,
@@ -85,7 +91,11 @@ class LiteLLMAdapter(ILLMGateway):
             settings.OPENAI_API_KEY,
             settings.DEEPSEEK_API_KEY,
             settings.CUSTOM_LLM_API_KEY,
-        ):
+        ]
+        for env_k, env_v in os.environ.items():
+            if env_k.upper().endswith("_API_KEY") and env_v:
+                secret_vals.append(env_v)
+        for key in secret_vals:
             if key and len(key) > 4:
                 redacted = redacted.replace(key, "[REDACTED]")
         return redacted
@@ -106,7 +116,7 @@ class LiteLLMAdapter(ILLMGateway):
                 f"LiteLLMAdapter cannot complete requests for provider '{request.provider.value}'"
             )
 
-        api_key = self._get_api_key(request.provider)
+        api_key = self._get_api_key(request.provider, agent_key=request.agent_key)
         if not api_key:
             raise LLMAuthError(
                 provider=request.provider.value,

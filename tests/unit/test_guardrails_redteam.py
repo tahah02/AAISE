@@ -166,3 +166,97 @@ def test_redteam_layer6_monitoring_alerts_surface_in_analytics():
     assert "GUARDRAIL_BLOCKED" in alert_cats
     assert "SECURITY_FINDINGS" in alert_cats
     session.close()
+
+
+def test_layer2_scoped_per_agent_api_key_precedence_and_redaction(monkeypatch):
+    from src.domain.enums import LLMProvider
+    from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
+
+    monkeypatch.setenv("GEMINI_API_KEY", "shared-gemini-key-123456")
+    monkeypatch.setenv("AGENT_3_GEMINI_API_KEY", "scoped-agent3-key-987654")
+    adapter = LiteLLMAdapter()
+
+    assert adapter._get_api_key(LLMProvider.GEMINI, agent_key="AGENT_3") == "scoped-agent3-key-987654"
+    assert adapter._get_api_key(LLMProvider.GEMINI, agent_key="AGENT_1") != "scoped-agent3-key-987654"
+    redacted = adapter._redact_secrets("Auth failed with scoped-agent3-key-987654")
+    assert "scoped-agent3-key-987654" not in redacted
+    assert "[REDACTED]" in redacted
+
+
+def test_layer5_strict_delete_confirmation_and_safe_zip_export(monkeypatch, tmp_path):
+    import zipfile
+    from fastapi import HTTPException
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src.api.routes.projects import delete_project, download_project_codebase
+    from src.infrastructure.db.models import Base, ProjectORM
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    proj = ProjectORM(name="SafeExportProj", target_framework="PYTHON_FASTAPI")
+    db.add(proj)
+    db.commit()
+
+    monkeypatch.setenv("AAISE_STRICT_DELETE_APPROVAL", "true")
+    with pytest.raises(HTTPException) as exc_info:
+        delete_project(proj.id, confirm=False, db=db)
+    assert exc_info.value.status_code == 403
+
+    # Verify ZIP export skips .env and private keys
+    ws = tmp_path / "ws"
+    (ws / "channel-app").mkdir(parents=True)
+    (ws / "channel-app" / "main.py").write_text("print('ok')", encoding="utf-8")
+    (ws / "channel-app" / ".env").write_text("GEMINI_API_KEY=secret123", encoding="utf-8")
+    (ws / "channel-app" / "id_rsa").write_text("PRIVATE", encoding="utf-8")
+
+    monkeypatch.setattr("src.domain.workspace_utils.resolve_project_workspace", lambda *a, **kw: ws)
+    resp = download_project_codebase(proj.id, db=db)
+    # StreamingResponse body_iterator yields BytesIO bytes
+    import asyncio
+
+    async def _collect():
+        chunks = []
+        async for chunk in resp.body_iterator:
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    raw_zip = asyncio.run(_collect())
+    import io
+    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+        names = zf.namelist()
+    assert any(n.endswith("main.py") for n in names)
+    assert not any(".env" in n or "id_rsa" in n for n in names)
+    db.close()
+
+
+def test_layer6_tool_execution_trace_persisted():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src.application.guardrails.tool_gate import ToolGatePolicy
+    from src.infrastructure.db.models import AgentExecutionORM, AgentTaskORM, Base, ProjectORM, ToolExecutionORM
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    proj = ProjectORM(name="TraceProj", target_framework="PYTHON_FASTAPI")
+    db.add(proj)
+    db.flush()
+    task = AgentTaskORM(project_id=proj.id, agent_name="agent3", task_type="DEVELOPMENT")
+    db.add(task)
+    db.flush()
+    ex = AgentExecutionORM(agent_task_id=task.id, status="RUNNING")
+    db.add(ex)
+    db.flush()
+
+    ToolGatePolicy.record_tool_execution(
+        db=db,
+        agent_execution_id=ex.id,
+        tool_name="write_file",
+        arguments={"path": "channel-app/main.py"},
+        output_result="OK",
+        exit_code=0,
+    )
+    db.commit()
+    assert db.query(ToolExecutionORM).count() == 1
+    db.close()

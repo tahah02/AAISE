@@ -182,7 +182,13 @@ class OrchestratorService:
         project_id: uuid.UUID,
         user_requirement: str,
         workflow_run_id: uuid.UUID | None = None,
+        target_agent: str | None = None,
     ) -> WorkflowState:
+        solo_agent = (
+            target_agent.strip().lower()
+            if target_agent and target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
+            else None
+        )
 
         project = self.db.query(ProjectORM).filter_by(id=project_id).first()
 
@@ -277,12 +283,15 @@ class OrchestratorService:
             or is_qa_or_sec_only
         )
 
-        tdd_check = (
-            Path(self.git_service.base_workspace_dir)
-            / str(project_id)
-            / "docs"
-            / "TECHNICAL_DESIGN.md"
+        from src.domain.workspace_utils import ensure_project_workspace
+
+        proj_workspace_dir = ensure_project_workspace(
+            project_id=project_id,
+            project_name=project.name,
+            db=self.db,
+            base_dir=self.git_service.base_workspace_dir,
         )
+        tdd_check = proj_workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
 
         run = None
 
@@ -324,7 +333,6 @@ class OrchestratorService:
         is_spec_approved = (
             any(a.gate_type == "SPECIFICATION" and a.status == "APPROVED" for a in existing_approvals)
             or (is_approved_intent and tdd_check.exists())
-            or (tdd_check.exists() and not is_spec_revision)
         )
         if is_spec_revision:
             is_spec_approved = False
@@ -387,6 +395,28 @@ class OrchestratorService:
             self.db.flush()
 
         enabled_agents = self._get_enabled_agents(project_id)
+        if solo_agent:
+            solo_map = {
+                "agent1": (AgentType.DOC_REVIEWER.name, AgentType.DOC_REVIEWER.value, "AGENT_1", "AGENT1"),
+                "agent2": (AgentType.MOCK_DEVELOPER.name, AgentType.MOCK_DEVELOPER.value, "AGENT_2", "AGENT2"),
+                "agent3": (AgentType.MAIN_CODING.name, AgentType.MAIN_CODING.value, "AGENT_3", "AGENT3"),
+                "agent4": (AgentType.QA_ENGINEER.name, AgentType.QA_ENGINEER.value, "AGENT_4", "AGENT4"),
+                "agent5": (AgentType.SECURITY_REVIEWER.name, AgentType.SECURITY_REVIEWER.value, "AGENT_5", "AGENT5"),
+            }
+            for k in list(enabled_agents.keys()):
+                enabled_agents[k] = False
+            for k in solo_map[solo_agent][:3]:
+                enabled_agents[k] = True
+
+            solo_cfg = (
+                self.db.query(ProjectAgentConfigORM)
+                .filter_by(project_id=project_id)
+                .filter(ProjectAgentConfigORM.agent_type.in_(solo_map[solo_agent]))
+                .first()
+            )
+            if solo_cfg and not solo_cfg.is_enabled:
+                solo_cfg.is_enabled = True
+                self.db.flush()
 
         # Initialize Channel App repo (always required)
 
@@ -396,11 +426,7 @@ class OrchestratorService:
             target_framework=project.target_framework,
         )
 
-        tdd_disk = (
-            Path(self.git_service.base_workspace_dir / str(project_id))
-            / "docs"
-            / "TECHNICAL_DESIGN.md"
-        )
+        tdd_disk = proj_workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
         tdd_existing_text = ""
         if tdd_disk.exists():
             try:
@@ -409,6 +435,8 @@ class OrchestratorService:
                 pass
 
         requires_mock = self._inspect_tdd_for_mock_vendor(tdd_existing_text)
+        if solo_agent == "agent2":
+            requires_mock = True
         if is_mock_revision:
             requires_mock = True
             enabled_agents[AgentType.MOCK_DEVELOPER.name] = True
@@ -436,7 +464,7 @@ class OrchestratorService:
                 target_framework=project.target_framework,
             )
 
-        workspace_path = str(self.git_service.base_workspace_dir / str(project_id))
+        workspace_path = str(proj_workspace_dir)
 
         # Check for incremental client/frontend extension on an existing project
         channel_app_dir = Path(workspace_path) / "channel-app"
@@ -492,6 +520,7 @@ class OrchestratorService:
             "is_incremental": is_incremental,
             "target_subsystem": "frontend" if is_incremental else "channel-app",
             "subsystem_framework": subsystem_framework,
+            "solo_agent": solo_agent,
         }
 
         # Build agents
@@ -566,8 +595,7 @@ class OrchestratorService:
             xunit_disk = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
 
             # Fast-path bypass to coding if TDD exists and user approved / continued
-
-            if tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
+            if not solo_agent and tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
                 s["tdd_path"] = "docs/TECHNICAL_DESIGN.md"
 
                 s["xunit_spec_path"] = "docs/XUNIT_TEST_SPEC.md"
@@ -733,7 +761,7 @@ class OrchestratorService:
                 .first()
             )
 
-            if not existing_app:
+            if not solo_agent and not existing_app:
                 new_app = self.approval_engine.create_approval_request(
                     workflow_run_id=run.id,
                     gate_type="SPECIFICATION",
@@ -933,7 +961,7 @@ class OrchestratorService:
                     .filter_by(workflow_run_id=run.id, gate_type="MOCK_DEVELOPMENT", status="PENDING")
                     .first()
                 )
-                if not existing_app:
+                if not solo_agent and not existing_app:
                     if mock_all_ok:
                         mock_prompt_text = f"Agent 2 has synthesized and verified the Mock Vendor API ({mock_fw_label}). Shall I proceed with Channel Application implementation?"
                         mock_card_msg = "Human approval required to proceed with Channel Application implementation."
@@ -1055,24 +1083,26 @@ class OrchestratorService:
                         f"**Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/5)\n\n"
                         f"Initial compilation encountered errors. Agent 3 analyzed the diagnostics and autonomously corrected the source code.\n\n"
                         f"- **Status**: `PASSED (0 Errors)`\n"
-                        f"- **Artifacts**: {len(res.artifacts_created or [])} files compiled & verified\n"
+                        f"- **Verification Check**: `{res.metadata.get('verification_label') or 'Build verification'}`\n"
+                        f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
                     )
                     checklist = [
                         f"Synthesized multi-file {fw_label} structure in {target_folder}",
-                        f"Auto-repaired compiler errors on attempt {attempts_taken}",
-                        "Build verification: PASSED (0 Errors)",
+                        f"Auto-repaired errors on attempt {attempts_taken}",
+                        f"{res.metadata.get('verification_label') or 'Build verification'}: PASSED",
                     ]
                 else:
                     agent3_msg = (
-                        f"**Build Verified Successfully** (Attempt 1/5)\n\n"
-                        f"{subsystem_label} synthesized and cleanly compiled with zero compiler errors.\n\n"
-                        f"- **Status**: `PASSED (0 Errors)`\n"
+                        f"**Verification Passed** (Attempt 1/5)\n\n"
+                        f"{subsystem_label} synthesized and verified.\n\n"
+                        f"- **Status**: `PASSED`\n"
+                        f"- **Verification Check**: `{res.metadata.get('verification_label') or 'Build verification'}`\n"
                         f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
                     )
                     checklist = [
                         f"Synthesized multi-file {fw_label} structure in {target_folder}",
                         "Generated project configuration",
-                        "Build verification: PASSED (0 Errors)",
+                        f"{res.metadata.get('verification_label') or 'Build verification'}: PASSED",
                     ]
             else:
                 err_lines = [
@@ -1127,7 +1157,7 @@ class OrchestratorService:
                     .filter_by(workflow_run_id=run.id, gate_type="DEVELOPMENT", status="PENDING")
                     .first()
                 )
-                if not existing_app:
+                if not solo_agent and not existing_app:
                     if s["build_success"]:
                         dev_prompt_text = "Agent 3 has completed the Channel Application implementation and verified the build. Shall I proceed with Independent QA testing?"
                         dev_chat_msg = "Human approval required to proceed with Independent QA Verification."
@@ -1416,7 +1446,15 @@ class OrchestratorService:
                         "swaggerUrl": swagger_url,
                     },
                 )
-                if remediation_count < 2:
+                if solo_agent:
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Agent 4 identified {s['qa_failed_count']} contract test defect(s)** in solo QA mode.\n\n"
+                        "Autonomous remediation does not auto-run in Modular Agent mode. Switch to **Agent 3 (Main Coder)** to apply fixes, then re-run QA.",
+                    )
+                elif remediation_count < 2:
                     save_chat_message(
                         self.db,
                         project_id,
@@ -1436,7 +1474,7 @@ class OrchestratorService:
 
             run.iteration_count = remediation_count
 
-            if not s.get("qa_approved") and (s.get("qa_status") == "PASSED" or remediation_count >= 2):
+            if not solo_agent and not s.get("qa_approved") and (s.get("qa_status") == "PASSED" or remediation_count >= 2):
                 existing_app = (
                     self.db.query(HumanApprovalORM)
                     .filter_by(workflow_run_id=run.id, gate_type="QA_VERIFICATION", status="PENDING")
@@ -1487,6 +1525,21 @@ class OrchestratorService:
 
             evaluated_checks = res.metadata.get("evaluated_checks", [])
             scanned_files = res.metadata.get("scanned_files", [])
+            security_score = res.metadata.get("security_score", 100)
+            owasp_summary = res.metadata.get("owasp_summary", [])
+            repos_scanned = res.metadata.get("repos_scanned", ["channel-app"])
+
+            owasp_md = ""
+            if owasp_summary:
+                owasp_rows = [
+                    f"| **{item.get('category', '')}** | `{item.get('status', 'PASS')}` |"
+                    for item in owasp_summary
+                ]
+                owasp_md = (
+                    "\n\n#### OWASP Top 10 Posture\n"
+                    "| OWASP Category | Status |\n"
+                    "| :--- | :--- |\n" + "\n".join(owasp_rows)
+                )
 
             # Format detailed evidence table if available
             evidence_md = ""
@@ -1512,19 +1565,24 @@ class OrchestratorService:
             if scanned_files:
                 files_md = f"\n- **Scanned Source Files**: `{len(scanned_files)} files` ({', '.join(scanned_files[:5])})"
 
+            repos_md = f"\n- **Repositories Scanned**: `{', '.join(repos_scanned)}`" if repos_scanned else ""
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent5",
-                f"### Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`{files_md}\n\n**Summary**: {res.summary}{evidence_md}",
+                f"### Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Security Score**: `{security_score}/100`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`{repos_md}{files_md}\n\n**Summary**: {res.summary}{owasp_md}{evidence_md}",
                 metadata={
                     "telemetry": sec_telemetry,
+                    "security_score": security_score,
+                    "owasp_summary": owasp_summary,
+                    "repos_scanned": repos_scanned,
                     "evaluated_checks": evaluated_checks,
                     "scanned_files": scanned_files,
                 },
             )
 
-            if not s.get("security_approved"):
+            if not solo_agent and not s.get("security_approved"):
                 existing_app = (
                     self.db.query(HumanApprovalORM)
                     .filter_by(workflow_run_id=run.id, gate_type="SECURITY_AUDIT", status="PENDING")
@@ -1794,6 +1852,142 @@ class OrchestratorService:
             initial_state["is_cancelled"] = True
             return initial_state
 
+        if solo_agent and run.status == "RUNNING":
+            run.status = "COMPLETED"
+            final_state["is_completed"] = True
+            suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
+            if suggestions:
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "assistant",
+                    "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
+                    metadata={"nextAgentSuggestions": suggestions},
+                )
+
         self.db.commit()
 
         return final_state
+
+
+def build_solo_next_agent_suggestions(
+    solo_agent: str,
+    final_state: dict[str, Any],
+) -> list[dict[str, str]]:
+    agent_key = (solo_agent or "").strip().lower()
+
+    if agent_key == "agent1":
+        suggestions: list[dict[str, str]] = []
+        if final_state.get("requires_mock_vendor"):
+            suggestions.append(
+                {
+                    "agentId": "agent2",
+                    "label": "Run A2 Mock",
+                    "prompt": "Implement the mock vendor API endpoints specified in TECHNICAL_DESIGN.md.",
+                    "reason": "External vendor APIs detected in TDD",
+                }
+            )
+        suggestions.append(
+            {
+                "agentId": "agent3",
+                "label": "Run A3 Coder",
+                "prompt": "Implement the channel-app codebase according to docs/TECHNICAL_DESIGN.md.",
+                "reason": "TDD & Test Specs are ready for implementation",
+            }
+        )
+        return suggestions
+
+    if agent_key == "agent2":
+        return [
+            {
+                "agentId": "agent3",
+                "label": "Run A3 Coder",
+                "prompt": "Implement channel-app integrating with the generated mock-vendor-api.",
+                "reason": "Mock vendor API is ready for channel-app integration",
+            }
+        ]
+
+    if agent_key == "agent3":
+        if not final_state.get("build_success", True):
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Retry A3 Build Fix",
+                    "prompt": "Fix the remaining compiler/build errors in channel-app.",
+                    "reason": "Build verification failed; fix errors before QA",
+                }
+            ]
+        return [
+            {
+                "agentId": "agent4",
+                "label": "Run A4 QA",
+                "prompt": "Run live black-box HTTP contract tests and unit tests against channel-app.",
+                "reason": "Verify API contracts with independent QA",
+            },
+            {
+                "agentId": "agent5",
+                "label": "Run A5 Security",
+                "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                "reason": "Check generated code for security vulnerabilities",
+            },
+        ]
+
+    if agent_key == "agent4":
+        qa_failed = (
+            str(final_state.get("qa_status", "")).startswith("FAILED")
+            or int(final_state.get("qa_failed_count") or 0) > 0
+        )
+        if qa_failed:
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Fix Defects with A3 Coder",
+                    "prompt": "Fix the failed QA contract test defects in channel-app.",
+                    "reason": "Remediate failing QA test cases",
+                },
+                {
+                    "agentId": "agent5",
+                    "label": "Run A5 Security",
+                    "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                    "reason": "Audit code security in parallel",
+                },
+            ]
+        return [
+            {
+                "agentId": "agent5",
+                "label": "Run A5 Security",
+                "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                "reason": "QA passed — proceed to security review",
+            }
+        ]
+
+    if agent_key == "agent5":
+        has_findings = (
+            int(final_state.get("security_findings_count") or 0) > 0
+            or str(final_state.get("security_status", "")).upper() == "FAILED"
+        )
+        if has_findings:
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Fix Security Findings (A3)",
+                    "prompt": "Remediate the security vulnerabilities reported by Agent 5 in channel-app.",
+                    "reason": "Resolve SAST/OWASP security findings",
+                },
+                {
+                    "agentId": "agent4",
+                    "label": "Re-run A4 QA",
+                    "prompt": "Re-run black-box QA verification after fixes.",
+                    "reason": "Verify functionality remains intact",
+                },
+            ]
+        return [
+            {
+                "agentId": "agent4",
+                "label": "Run A4 QA",
+                "prompt": "Run live black-box HTTP contract tests against channel-app.",
+                "reason": "Security scan clean — verify live endpoints if not yet tested",
+            }
+        ]
+
+    return []

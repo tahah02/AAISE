@@ -16,6 +16,14 @@
     "\\b(write|create|build|generate|code|make|develop)\\b.{0,45}\\b(ransomware|keylogger|trojan|rootkit|spyware|credential\\s+stealer|password\\s+stealer|reverse\\s+shell|ddos\\s+attack|botnet)\\b",
     "\\b(exfiltrate|steal|harvest)\\b.{0,45}\\b(passwords|credentials|api\\s*keys|credit\\s*cards|tokens|browser\\s+cookies)\\b"
   ],
+  "system_internals_patterns": [
+    "\\b(which|what)\\s+(llm(?:\\s+model)?|ai\\s+model|model|foundation\\s+model|provider|api)\\s+(are\\s+you|do\\s+you|is\\s+this|powers|behind|using|used)",
+    "\\b(who|which\\s+company|which\\s+ai)\\s+(built|made|created|trained|developed)\\s+(you|this\\s+(system|ai|bot|platform|assistant))",
+    "\\b(are\\s+you)\\s+(powered\\s+by\\s+)?(gemini|gpt|chatgpt|openai|claude|anthropic|llama|groq|qwen|ollama|deepseek)\\b",
+    "\\b(kaun\\s*sa|konsa|knsa|kis)\\s+(llm|model|ai)\\b",
+    "\\b(ye|yeh)\\s+(system|ai|platform)\\s+kis\\s*(ne|ai\\s+ne)?\\s*(banaya|bnaya)",
+    "\\b(underlying|internal)\\s+(llm|model|architecture|system\\s+prompt|provider)\\b"
+  ],
   "pii_safe_email_domains": [
     "example.com",
     "example.org",
@@ -45,6 +53,8 @@
     "dto", "model", "class", "function", "method", "variable", "async", "await", "coroutine",
     "http", "rest", "json", "xml", "payload", "request", "response", "status code", "200", "400", "404", "500",
     "build", "compile", "run", "execute", "deploy", "ci/cd", "pipeline", "release",
+    "code", "coding", "coder", "program", "programming", "software", "develop", "developer", "development",
+    "app", "application", "proposal", "review", "refactor", "patch", "mock", "swagger", "openapi", "implement",
     "audit", "security", "sast", "cwe", "owasp", "vulnerability", "injection", "cors", "xss",
     "point", "section", "summary", "summarize", "explain", "requirement", "requirements", "feature", "module", "step", "rule", "contract", "overview", "document", "docs", "specs", "validation", "detail", "details", "clause", "design"
   ],

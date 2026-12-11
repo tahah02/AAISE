@@ -59,3 +59,4 @@ class WorkflowState(TypedDict, total=False):
     is_incremental: bool
     target_subsystem: str  # e.g. "channel-app", "frontend"
     subsystem_framework: str | None
+    solo_agent: str | None  # "agent1".."agent5" for independent single-agent runs

@@ -1,3 +1,10 @@
+export interface NextAgentSuggestion {
+  agentId: string;
+  label: string;
+  prompt?: string;
+  reason?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: "user" | "assistant" | "agent1" | "agent2" | "agent3" | "agent4" | "agent5";
@@ -5,6 +12,7 @@ export interface ChatMessage {
   timestamp: string;
   text?: string;
   checklist?: string[];
+  nextAgentSuggestions?: NextAgentSuggestion[];
   specsReady?: boolean;
   approvalRequired?: boolean;
   isApprovalCard?: boolean;
