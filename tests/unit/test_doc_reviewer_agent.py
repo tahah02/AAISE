@@ -223,3 +223,77 @@ async def test_doc_reviewer_appends_incremental_frontend_specification(test_setu
     # Target framework must NOT be overwritten for the backend project
     refreshed_proj = session.query(ProjectORM).filter_by(id=project.id).first()
     assert refreshed_proj.target_framework == "DOTNET_CSHARP"
+
+
+def test_detect_requested_standalone_doc_distinguishes_srs_from_tdd():
+    from src.application.agents.doc_reviewer import detect_requested_standalone_doc
+
+    srs = detect_requested_standalone_doc("Make an SRS on Transfer Flow")
+    assert srs is not None and srs["doc_type"] == "SRS" and srs["file_path"] == "docs/SRS.md"
+
+    brd = detect_requested_standalone_doc("Write a BRD for Mobile Wallet Onboarding")
+    assert brd is not None and brd["doc_type"] == "BRD" and brd["file_path"] == "docs/BRD.md"
+
+    hld = detect_requested_standalone_doc("Generate HLD for Payment Gateway")
+    assert hld is not None and hld["doc_type"] == "HLD" and hld["file_path"] == "docs/HLD.md"
+
+    # Explicit TDD / Unit Test Spec or app-build requests must use standard TDD + Test Spec mode
+    assert detect_requested_standalone_doc("Generate TDD and Unit Test Spec from docs/SRS.md") is None
+    assert detect_requested_standalone_doc("Build a Transfer Flow API in .NET 8") is None
+
+
+@pytest.mark.asyncio
+async def test_doc_reviewer_generates_standalone_srs_then_tdd_from_srs(test_setup):
+    from src.application.orchestration.orchestrator_service import build_solo_next_agent_suggestions
+
+    session, project, task, execution, tmp_workspace = test_setup
+    seen_prompts: list[str] = []
+
+    class CaptureAdapter(EchoIncrementalLLMAdapter):
+        async def complete(self, request):
+            user_prompt = request.messages[-1].content
+            seen_prompts.append(user_prompt)
+            if "Software Requirements Specification (SRS)" in user_prompt:
+                return LLMResponse(
+                    provider=request.provider,
+                    model="echo-model",
+                    finish_reason="stop",
+                    content="# Software Requirements Specification (SRS) — Transfer Flow\n\n## FR-01: Initiate Transfer\n## BR-01: Daily Limit 50000",
+                    usage=TokenUsage(prompt_tokens=80, completion_tokens=120, total_tokens=200),
+                    latency_ms=40,
+                )
+            return await super().complete(request)
+
+    resolver = LLMProviderResolver(litellm_adapter=CaptureAdapter())
+    tracker = TokenTrackerService(db=session)
+    agent = DocumentationReviewerAgent(resolver=resolver, tracker=tracker, db=session)
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp_workspace,
+        target_framework="DOTNET_CSHARP",
+    )
+
+    # Step 1: User asks for SRS -> generates ONLY docs/SRS.md (NOT TDD / Test Spec)
+    srs_res = await agent.execute(context, "Make an SRS on Transfer Flow")
+    assert srs_res.success is True
+    assert srs_res.artifacts_created == ["docs/SRS.md"]
+    assert srs_res.metadata["standalone_doc"]["doc_type"] == "SRS"
+    assert (Path(tmp_workspace) / "docs" / "SRS.md").exists()
+    assert not (Path(tmp_workspace) / "docs" / "TECHNICAL_DESIGN.md").exists()
+    assert not (Path(tmp_workspace) / "docs" / "XUNIT_TEST_SPEC.md").exists()
+
+    # Modular next-step suggestions offer Generate TDD from SRS + Revise SRS
+    sugs = build_solo_next_agent_suggestions("agent1", {"standalone_doc": srs_res.metadata["standalone_doc"]})
+    assert [s["agentId"] for s in sugs] == ["agent1", "agent1"]
+    assert "Generate TDD & Test Spec" in sugs[0]["label"]
+    assert "Request Changes" in sugs[1]["label"]
+
+    # Step 2: User asks to generate TDD & Unit Test Spec from SRS -> auto-ingests docs/SRS.md
+    seen_prompts.clear()
+    tdd_res = await agent.execute(context, sugs[0]["prompt"])
+    assert tdd_res.success is True
+    assert "docs/TECHNICAL_DESIGN.md" in tdd_res.artifacts_created
+    assert "docs/XUNIT_TEST_SPEC.md" in tdd_res.artifacts_created
+    assert any("BR-01: Daily Limit 50000" in p for p in seen_prompts)

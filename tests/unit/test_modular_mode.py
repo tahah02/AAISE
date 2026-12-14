@@ -101,10 +101,11 @@ def test_solo_next_agent_suggestions_cover_all_five_agents():
     from src.application.orchestration.orchestrator_service import build_solo_next_agent_suggestions
 
     a1_mock = build_solo_next_agent_suggestions("agent1", {"requires_mock_vendor": True})
-    assert [s["agentId"] for s in a1_mock] == ["agent2", "agent3"]
+    assert [s["agentId"] for s in a1_mock] == ["agent2", "agent3", "agent1"]
+    assert "Request Changes" in a1_mock[-1]["label"]
 
     a1_nomock = build_solo_next_agent_suggestions("agent1", {"requires_mock_vendor": False})
-    assert [s["agentId"] for s in a1_nomock] == ["agent3"]
+    assert [s["agentId"] for s in a1_nomock] == ["agent3", "agent1"]
 
     a2 = build_solo_next_agent_suggestions("agent2", {})
     assert [s["agentId"] for s in a2] == ["agent3"]
@@ -133,5 +134,48 @@ def test_agent_boundary_refusal_exposes_recommended_agent():
     assert res.passed is False
     assert res.recommended_agent == "agent5"
     assert res.recommended_label is not None
+
+    # Agent 3 MUST be allowed to fix QA defects and remediate Security findings
+    assert g.evaluate_agent_boundary("agent3", "Fix the failed QA contract test defects in channel-app.").passed is True
+    assert g.evaluate_agent_boundary("agent3", "Remediate the security vulnerabilities reported by Agent 5 in channel-app.").passed is True
+
+
+def test_handle_project_execution_intent_does_not_hijack_qa_or_tracebacks():
+    db = _make_memory_db()
+    project = ProjectORM(name="ExecGuardTest", target_framework="PYTHON_FASTAPI")
+    db.add(project)
+    db.commit()
+
+    # Solo QA prompt must never be hijacked as "Run Project"
+    assert (
+        workflow_routes.handle_project_execution_intent(
+            "Run live black-box HTTP contract tests and unit tests against channel-app.",
+            str(project.id),
+            db,
+            solo_agent="agent4",
+        )
+        is None
+    )
+    assert (
+        workflow_routes.handle_project_execution_intent(
+            "Run live black-box HTTP contract tests and unit tests against channel-app.",
+            str(project.id),
+            db,
+        )
+        is None
+    )
+
+    # Pasted traceback containing "Failed to start channel-app" and "requires" must never be hijacked
+    traceback_prompt = (
+        'Failed to start channel-app: Service exited prematurely:\n'
+        'File "src/main.py", line 5\n'
+        'ImportError: The SQLAlchemy asyncio module requires greenlet.\n'
+        'Can you correct these issues?'
+    )
+    assert (
+        workflow_routes.handle_project_execution_intent(traceback_prompt, str(project.id), db)
+        is None
+    )
+    db.close()
 
 

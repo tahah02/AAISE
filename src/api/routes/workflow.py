@@ -190,6 +190,15 @@ async def _run_orchestrator_job(
         print(f"Background orchestrator failed: {e}")
 
         try:
+            if run_id:
+                r = db.query(WorkflowRunORM).filter_by(id=run_id).first()
+                if r and r.status == "RUNNING":
+                    r.status = "FAILED"
+                    db.commit()
+        except Exception:
+            pass
+
+        try:
             save_chat_message(db, project_id, "assistant", f"Workflow Execution Error: {e}")
 
         except Exception:
@@ -469,8 +478,9 @@ def handle_project_execution_intent(
     user_requirement: str,
     project_id: str | None,
     db: Session,
+    solo_agent: str | None = None,
 ) -> StartWorkflowResponse | None:
-    if not project_id:
+    if not project_id or solo_agent:
         return None
 
     try:
@@ -483,6 +493,29 @@ def handle_project_execution_intent(
         return None
 
     text_lower = user_requirement.lower().strip()
+    if len(text_lower) > 160 or any(
+        sig in text_lower
+        for sig in (
+            "traceback",
+            "importerror",
+            "syntaxerror",
+            "failed to ",
+            "exception",
+            "can you correct",
+            "fix ",
+            "debug",
+            "patch ",
+            "contract test",
+            "unit test",
+            "black-box",
+            "sast",
+            "security",
+            "audit",
+            'file "',
+        )
+    ):
+        return None
+
     is_stop = any(re.search(p, text_lower) for p in STOP_PROJECT_PATTERNS)
     is_run = any(re.search(p, text_lower) for p in RUN_PROJECT_PATTERNS)
 
@@ -510,7 +543,7 @@ def handle_project_execution_intent(
 
     subsystem = (
         "frontend"
-        if any(k in text_lower for k in ("frontend", "ui", "client", "next"))
+        if re.search(r"\b(?:frontend|ui|client|next\.?js)\b", text_lower)
         else "channel-app"
     )
 
@@ -990,16 +1023,18 @@ async def start_workflow_endpoint(
     if git_push_resp:
         return git_push_resp
 
-    # Check for Live Project Execution Intent (Run / Stop)
-    exec_resp = handle_project_execution_intent(req.user_requirement, str(project.id) if project else None, db)
-    if exec_resp:
-        return exec_resp
-
     solo_agent = (
         req.target_agent.strip().lower()
         if req.target_agent and req.target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
         else None
     )
+
+    # Check for Live Project Execution Intent (Run / Stop) — never hijack explicit solo-agent runs
+    exec_resp = handle_project_execution_intent(
+        req.user_requirement, str(project.id) if project else None, db, solo_agent=solo_agent
+    )
+    if exec_resp:
+        return exec_resp
 
     if solo_agent and not is_answering:
         boundary_res = guardrail.evaluate_agent_boundary(solo_agent, req.user_requirement)
@@ -1079,9 +1114,18 @@ async def start_workflow_endpoint(
         proj_ws_pre = resolve_project_workspace(project.id, project_name=project.name, db=db)
         tdd_exists_pre = (proj_ws_pre / "docs" / "TECHNICAL_DESIGN.md").exists()
 
-        # 5. Check if Tech Stack / Architecture Clarification is required (not for QA/Security solo runs or A2/A3 with existing TDD)
-        skip_clarification = solo_agent in ("agent4", "agent5") or (
-            solo_agent in ("agent2", "agent3") and tdd_exists_pre
+        from src.application.agents.doc_reviewer import detect_requested_standalone_doc
+
+        requested_standalone_doc = detect_requested_standalone_doc(req.user_requirement)
+        is_business_doc_only = bool(
+            requested_standalone_doc and requested_standalone_doc.get("doc_type") in ("SRS", "BRD", "PRD")
+        )
+
+        # 5. Check if Tech Stack / Architecture Clarification is required (not for QA/Security solo runs, A2/A3 with existing TDD, or standalone SRS/BRD/PRD requests)
+        skip_clarification = (
+            solo_agent in ("agent4", "agent5")
+            or is_business_doc_only
+            or (solo_agent in ("agent2", "agent3") and tdd_exists_pre)
         )
         if not skip_clarification and is_clarification_required(project, detected_framework):
             clarification_msg = build_clarification_prompt(req.user_requirement, detected_framework)
@@ -1447,16 +1491,18 @@ async def start_workflow_multipart_endpoint(
     if git_push_resp:
         return git_push_resp
 
-    # Check for Live Project Execution Intent (Run / Stop)
-    exec_resp = handle_project_execution_intent(user_prompt or full_requirement, str(project.id), db)
-    if exec_resp:
-        return exec_resp
-
     solo_agent = (
         target_agent.strip().lower()
         if target_agent and target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
         else None
     )
+
+    # Check for Live Project Execution Intent (Run / Stop) — never hijack explicit solo-agent runs
+    exec_resp = handle_project_execution_intent(
+        user_prompt or full_requirement, str(project.id), db, solo_agent=solo_agent
+    )
+    if exec_resp:
+        return exec_resp
 
     if solo_agent and not is_answering and user_prompt:
         boundary_res = guardrail.evaluate_agent_boundary(solo_agent, user_prompt)
@@ -1540,9 +1586,17 @@ async def start_workflow_multipart_endpoint(
         proj_ws_mp = resolve_project_workspace(project.id, project_name=project.name, db=db)
         tdd_exists_mp = (proj_ws_mp / "docs" / "TECHNICAL_DESIGN.md").exists()
 
+        from src.application.agents.doc_reviewer import detect_requested_standalone_doc
+
+        requested_mp_doc = detect_requested_standalone_doc(user_prompt or full_requirement)
+        is_mp_business_doc_only = bool(
+            requested_mp_doc and requested_mp_doc.get("doc_type") in ("SRS", "BRD", "PRD")
+        )
+
         # Check if Tech Stack / Architecture Clarification is required
         skip_mp_clarification = (
             solo_agent in ("agent4", "agent5")
+            or is_mp_business_doc_only
             or bool(uploaded_zips)
             or (solo_agent in ("agent2", "agent3") and tdd_exists_mp)
         )
@@ -1659,6 +1713,9 @@ def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
         elif "TEST_SPECIFICATION" in f.file_type:
             rel = "docs/XUNIT_TEST_SPEC.md"
+
+        elif f.file_type in ("SRS", "BRD", "HLD", "LLD", "PRD", "API_SPEC"):
+            rel = f"docs/{Path(f.file_name or f.file_path).name}"
 
         seen_paths.add(rel)
 

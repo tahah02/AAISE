@@ -513,6 +513,7 @@ class OrchestratorService:
             "mock_approved": is_mock_approved,
             "code_approved": is_code_approved,
             "qa_approved": is_qa_approved,
+            "qa_approval_comments": user_requirement if is_qa_revision else None,
             "security_approved": is_security_approved,
             "release_approved": True,
             "iteration": persisted_iterations,
@@ -629,6 +630,34 @@ class OrchestratorService:
 
                 telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
 
+                standalone_doc = res.metadata.get("standalone_doc")
+                if standalone_doc:
+                    doc_title = standalone_doc.get("title", "Specification Document")
+                    doc_path = standalone_doc.get("file_path", "docs/SRS.md")
+                    was_rev = bool(res.metadata.get("was_revision"))
+                    action_verb = "revised" if was_rev else "generated"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent1",
+                        f"I have {action_verb} the **{doc_title}** at `{doc_path}`.\n\n"
+                        f"Open `{doc_path}` in the **Artifacts** panel on the right to review it. "
+                        f"When you are ready, you can request revisions or generate `TECHNICAL_DESIGN.md` & `XUNIT_TEST_SPEC.md` directly from this document.",
+                        metadata={
+                            "checklist": [
+                                f"{'Revised' if was_rev else 'Generated'} {doc_title} (`{doc_path}`)",
+                                "Saved artifact to project workspace and Artifacts panel",
+                            ],
+                            "telemetry": telemetry,
+                            "standalone_doc": standalone_doc,
+                        },
+                    )
+                    s["standalone_doc"] = standalone_doc
+                    s["current_phase"] = "SPECIFICATION"
+                    self.checkpoint_service.save_checkpoint(run.id, "SPECIFICATION", s)
+                    self.db.commit()
+                    return s
+
                 spec_review = res.metadata.get("spec_review") or {}
                 review_status = spec_review.get("status", "SKIPPED")
                 review_score = spec_review.get("score", 0)
@@ -719,7 +748,7 @@ class OrchestratorService:
                             repo_type=RepositoryType.MOCK_VENDOR_API,
                             target_framework=project.target_framework,
                         )
-                else:
+                elif not solo_agent:
                     save_chat_message(
                         self.db,
                         project_id,
@@ -1016,7 +1045,8 @@ class OrchestratorService:
                 or any(app_dir.glob("*.csproj"))
             )
 
-            if (is_qa_or_sec_only or is_qa_revision) and has_existing_code and s.get("code_approved"):
+            has_qa_fix_request = bool(s.get("qa_approval_comments"))
+            if (is_qa_or_sec_only or (is_qa_revision and not has_qa_fix_request)) and has_existing_code and s.get("code_approved"):
                 s["build_success"] = True
 
                 s["current_phase"] = "DEVELOPMENT"
@@ -1029,7 +1059,9 @@ class OrchestratorService:
 
             coding_input = s["user_requirement"]
             remediation_count = s.get("defect_remediation_count", 0)
-            if remediation_count > 0:
+            if has_qa_fix_request:
+                s["qa_approval_comments"] = None
+            if remediation_count > 0 or has_qa_fix_request:
                 defects = (
                     self.db.query(DefectORM).filter_by(project_id=project_id, status="OPEN").all()
                 )
@@ -1130,6 +1162,17 @@ class OrchestratorService:
 
             telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
 
+            scope_audit = None
+            if s["build_success"] and not is_frontend:
+                try:
+                    from src.application.agents.scope_auditor import audit_code_against_tdd
+
+                    scope_audit = audit_code_against_tdd(s["workspace_path"])
+                    if scope_audit.get("markdown_summary"):
+                        agent3_msg = f"{agent3_msg}\n{scope_audit['markdown_summary']}"
+                except Exception as scope_exc:
+                    logger.warning(f"Scope audit skipped: {scope_exc}")
+
             save_chat_message(
                 self.db,
                 project_id,
@@ -1144,6 +1187,7 @@ class OrchestratorService:
                         "framework": fw_label,
                         "errorSummary": err_summary if not s["build_success"] else None,
                     },
+                    "scopeAudit": scope_audit,
                     "telemetry": telemetry,
                 },
             )
@@ -1865,6 +1909,18 @@ class OrchestratorService:
                     metadata={"nextAgentSuggestions": suggestions},
                 )
 
+        try:
+            from src.application.orchestration.handoff_writer import write_project_handoff_docs
+
+            write_project_handoff_docs(
+                workspace_path=workspace_path,
+                state=final_state,
+                project_name=project.name,
+                step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
+            )
+        except Exception as handoff_exc:
+            logger.warning(f"Could not write project handoff docs: {handoff_exc}")
+
         self.db.commit()
 
         return final_state
@@ -1877,6 +1933,24 @@ def build_solo_next_agent_suggestions(
     agent_key = (solo_agent or "").strip().lower()
 
     if agent_key == "agent1":
+        standalone_doc = final_state.get("standalone_doc")
+        if isinstance(standalone_doc, dict) and standalone_doc.get("file_path"):
+            doc_type = standalone_doc.get("doc_type", "SRS")
+            doc_path = standalone_doc.get("file_path", "docs/SRS.md")
+            return [
+                {
+                    "agentId": "agent1",
+                    "label": f"Generate TDD & Test Spec (from {doc_type})",
+                    "prompt": f"Generate docs/TECHNICAL_DESIGN.md and docs/XUNIT_TEST_SPEC.md strictly from {doc_path}.",
+                    "reason": f"Translate {doc_path} into implementation-ready Technical Design & Test Specifications",
+                },
+                {
+                    "agentId": "agent1",
+                    "label": f"Request Changes (Revise {doc_type})",
+                    "prompt": f"Revise {doc_path} with the following changes: ",
+                    "reason": f"Update or refine {doc_path} before generating TDD",
+                },
+            ]
         suggestions: list[dict[str, str]] = []
         if final_state.get("requires_mock_vendor"):
             suggestions.append(
@@ -1893,6 +1967,14 @@ def build_solo_next_agent_suggestions(
                 "label": "Run A3 Coder",
                 "prompt": "Implement the channel-app codebase according to docs/TECHNICAL_DESIGN.md.",
                 "reason": "TDD & Test Specs are ready for implementation",
+            }
+        )
+        suggestions.append(
+            {
+                "agentId": "agent1",
+                "label": "Request Changes (Revise Specs)",
+                "prompt": "Revise docs/TECHNICAL_DESIGN.md and docs/XUNIT_TEST_SPEC.md to address the following changes: ",
+                "reason": "Request revisions or fix any spec review gaps with Agent 1",
             }
         )
         return suggestions

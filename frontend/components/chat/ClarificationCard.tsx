@@ -57,11 +57,11 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
 
   if (answered) {
     return (
-      <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/15 px-3.5 py-2.5 flex items-center gap-2.5 text-[12px]">
+      <div className="rounded-lg border border-emerald-500/25 bg-[#121517] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px]">
         <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-        <span className="font-semibold text-emerald-300">Technical Preferences Confirmed</span>
-        <span className="text-slate-600">&bull;</span>
-        <span className="text-slate-400">Proceeding with Agent 1 architecture &amp; specification design</span>
+        <span className="font-medium text-emerald-300">Technical Preferences Confirmed</span>
+        <span className="text-zinc-600">&bull;</span>
+        <span className="text-zinc-400">Proceeding with Agent 1 architecture &amp; specification design</span>
       </div>
     );
   }
@@ -90,20 +90,20 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
   return (
     <form onSubmit={handleConfirm} className="space-y-4">
       <div>
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-100">
-          <span className="h-2 w-2 rounded-full bg-cyan-400" />
+        <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-100">
+          <span className="h-1.5 w-1.5 rounded-full bg-zinc-300" />
           <span>Technical Preferences Required</span>
         </div>
-        <p className="text-[12px] text-slate-400 mt-1">
-          Your requirements deferred these choices. Select a quick option or type your preference below before Agent 1 designs the system.
+        <p className="text-[12px] text-zinc-400 mt-1">
+          Select a quick option or type your preference below before Agent 1 designs the system.
         </p>
       </div>
 
       {needsTechStack && (
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-              <Cpu className="h-3.5 w-3.5 text-cyan-400" />
+            <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              <Cpu className="h-3.5 w-3.5 text-zinc-400" />
               <span>Backend Tech Stack</span>
             </label>
             <div className="flex flex-wrap gap-1.5">
@@ -116,8 +116,8 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
                     onClick={() => setTechStack(opt.value)}
                     className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition cursor-pointer ${
                       active
-                        ? "bg-cyan-500/20 text-cyan-200 border-cyan-400/60"
-                        : "bg-[#0c111e] text-slate-300 border-slate-700/80 hover:border-slate-500"
+                        ? "bg-zinc-100 text-zinc-950 border-zinc-100"
+                        : "bg-white/[0.03] text-zinc-300 border-white/[0.09] hover:border-white/[0.2]"
                     }`}
                   >
                     {opt.label}
@@ -130,13 +130,13 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
               value={techStack}
               onChange={(e) => setTechStack(e.target.value)}
               placeholder="e.g. Python (FastAPI), .NET (C#), Node.js (Express)"
-              className="w-full rounded-lg bg-[#090d17] border border-slate-700/80 focus:border-cyan-500/70 focus:outline-none px-3 py-2 text-[12.5px] text-slate-100 placeholder:text-slate-500 transition"
+              className="w-full rounded-lg bg-[#0d0e11] border border-white/[0.09] focus:border-zinc-400 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600 transition"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-              <Layout className="h-3.5 w-3.5 text-purple-400" />
+            <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              <Layout className="h-3.5 w-3.5 text-zinc-400" />
               <span>Frontend Stack (Optional)</span>
             </label>
             <div className="flex flex-wrap gap-1.5">
@@ -149,8 +149,8 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
                     onClick={() => setFrontendStack(opt.value)}
                     className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition cursor-pointer ${
                       active
-                        ? "bg-purple-500/20 text-purple-200 border-purple-400/60"
-                        : "bg-[#0c111e] text-slate-300 border-slate-700/80 hover:border-slate-500"
+                        ? "bg-zinc-100 text-zinc-950 border-zinc-100"
+                        : "bg-white/[0.03] text-zinc-300 border-white/[0.09] hover:border-white/[0.2]"
                     }`}
                   >
                     {opt.label}
@@ -163,7 +163,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
               value={frontendStack}
               onChange={(e) => setFrontendStack(e.target.value)}
               placeholder="e.g. None (API Only), Next.js (React), React (Vite), Vue.js"
-              className="w-full rounded-lg bg-[#090d17] border border-slate-700/80 focus:border-purple-500/70 focus:outline-none px-3 py-2 text-[12.5px] text-slate-100 placeholder:text-slate-500 transition"
+              className="w-full rounded-lg bg-[#0d0e11] border border-white/[0.09] focus:border-zinc-400 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600 transition"
             />
           </div>
         </div>
@@ -171,8 +171,8 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
 
       {needsDatabase && (
         <div className="space-y-1.5">
-          <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-            <Database className="h-3.5 w-3.5 text-emerald-400" />
+          <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <Database className="h-3.5 w-3.5 text-zinc-400" />
             <span>Database Engine</span>
           </label>
           <div className="flex flex-wrap gap-1.5">
@@ -185,8 +185,8 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
                   onClick={() => setDatabase(opt.value)}
                   className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition cursor-pointer ${
                     active
-                      ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/60"
-                      : "bg-[#0c111e] text-slate-300 border-slate-700/80 hover:border-slate-500"
+                      ? "bg-zinc-100 text-zinc-950 border-zinc-100"
+                      : "bg-white/[0.03] text-zinc-300 border-white/[0.09] hover:border-white/[0.2]"
                   }`}
                 >
                   {opt.label}
@@ -199,15 +199,15 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
             value={database}
             onChange={(e) => setDatabase(e.target.value)}
             placeholder="e.g. SQLite, PostgreSQL, SQL Server"
-            className="w-full rounded-lg bg-[#090d17] border border-slate-700/80 focus:border-emerald-500/70 focus:outline-none px-3 py-2 text-[12.5px] text-slate-100 placeholder:text-slate-500 transition"
+            className="w-full rounded-lg bg-[#0d0e11] border border-white/[0.09] focus:border-zinc-400 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600 transition"
           />
         </div>
       )}
 
       {needsArchitecture && (
         <div className="space-y-1.5">
-          <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-            <Layers className="h-3.5 w-3.5 text-indigo-400" />
+          <label className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <Layers className="h-3.5 w-3.5 text-zinc-400" />
             <span>Architecture Style</span>
           </label>
           <div className="flex flex-wrap gap-1.5">
@@ -220,8 +220,8 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
                   onClick={() => setArchitecture(opt.value)}
                   className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition cursor-pointer ${
                     active
-                      ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/60"
-                      : "bg-[#0c111e] text-slate-300 border-slate-700/80 hover:border-slate-500"
+                      ? "bg-zinc-100 text-zinc-950 border-zinc-100"
+                      : "bg-white/[0.03] text-zinc-300 border-white/[0.09] hover:border-white/[0.2]"
                   }`}
                 >
                   {opt.label}
@@ -234,7 +234,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
             value={architecture}
             onChange={(e) => setArchitecture(e.target.value)}
             placeholder="e.g. Monolithic / Layered, Clean / Hexagonal"
-            className="w-full rounded-lg bg-[#090d17] border border-slate-700/80 focus:border-indigo-500/70 focus:outline-none px-3 py-2 text-[12.5px] text-slate-100 placeholder:text-slate-500 transition"
+            className="w-full rounded-lg bg-[#0d0e11] border border-white/[0.09] focus:border-zinc-400 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600 transition"
           />
         </div>
       )}
@@ -243,7 +243,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
         <button
           type="submit"
           disabled={!canSubmit}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[12px] font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-sm"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[12px] font-medium bg-zinc-100 hover:bg-white text-zinc-950 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
         >
           {isSubmitting ? (
             <>

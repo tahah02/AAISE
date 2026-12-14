@@ -140,47 +140,45 @@ export function AnalyticsDashboardModal({
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 animate-in fade-in duration-200">
-      <div className="relative w-full max-w-6xl max-h-[92vh] min-h-[550px] flex flex-col bg-[#0b0f19] border border-slate-800 rounded-xl shadow-2xl overflow-hidden font-sans text-slate-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6">
+      <div className="relative w-full max-w-6xl max-h-[92vh] min-h-[550px] flex flex-col bg-[#121317] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden font-sans text-zinc-200">
         
-        {/* Top Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-[#0d1322]">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07] bg-[#111216]">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
-              <Activity className="h-5 w-5" />
+            <div className="p-2 rounded-lg bg-white/[0.05] border border-white/[0.09] text-zinc-200">
+              <Activity className="h-4 w-4" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100 tracking-wide">
-                  AAISE Observability & Telemetry Portal
+                <h2 className="text-[15px] font-medium text-zinc-100">
+                  AAISE Observability &amp; Telemetry Portal
                 </h2>
-                <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  SQLite Live Data
+                <span className="text-[10px] font-medium uppercase px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  Live Data
                 </span>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Durable telemetry, token economics, QA black-box contracts, and human approvals from <code className="text-slate-300">./data/aaise.db</code>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Durable telemetry, token economics, QA contracts, and human approvals from <code className="text-zinc-300">./data/aaise.db</code>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Project Filter */}
+          <div className="flex items-center gap-2.5">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400 font-medium hidden sm:inline">Project:</span>
+              <span className="text-xs text-zinc-500 font-medium hidden sm:inline">Project:</span>
               <select
                 value={filterProjectId}
                 onChange={(e) => setFilterProjectId(e.target.value)}
-                className="bg-[#141b2d] border border-slate-700/80 rounded-md px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 transition cursor-pointer font-medium"
+                className="bg-[#16181d] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-zinc-400 transition cursor-pointer font-medium"
               >
-                <option value="all">
+                <option value="all" className="bg-[#16181d]">
                   All Projects (Global)
                 </option>
                 {projects.map((p) => {
                   const summary = overview?.projects_summary?.find((s) => s.id === p.id);
                   const tokenCount = summary ? summary.tokens.toLocaleString() : null;
                   return (
-                    <option key={p.id} value={p.id}>
+                    <option key={p.id} value={p.id} className="bg-[#16181d]">
                       {p.name} {tokenCount !== null ? `(${tokenCount} tokens)` : ""}
                     </option>
                   );
@@ -188,93 +186,90 @@ export function AnalyticsDashboardModal({
               </select>
             </div>
 
-            {/* Refresh */}
             <button
               onClick={() => handleManualRefresh()}
               disabled={isLoading}
-              className="p-1.5 rounded-md border border-slate-700 bg-[#141b2d] text-slate-300 hover:text-white hover:border-slate-600 transition disabled:opacity-50"
+              className="p-1.5 rounded-lg border border-white/[0.1] bg-[#16181d] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.2] transition disabled:opacity-50 cursor-pointer"
               title="Refresh Data"
             >
-              <RotateCcw className={`h-4 w-4 ${isLoading ? "animate-spin text-cyan-400" : ""}`} />
+              <RotateCcw className={`h-4 w-4 ${isLoading ? "animate-spin text-zinc-200" : ""}`} />
             </button>
 
-            {/* Close */}
             <button
               onClick={onClose}
-              className="p-1.5 rounded-md border border-slate-800 bg-[#141b2d] text-slate-400 hover:text-slate-100 hover:border-slate-700 transition"
+              className="p-1.5 rounded-lg border border-white/[0.1] bg-[#16181d] text-zinc-400 hover:text-zinc-100 hover:border-white/[0.2] transition cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex items-center gap-1 px-6 pt-3 border-b border-slate-800 bg-[#0d1322]/50 text-xs font-medium">
+        <div className="flex items-center gap-1 px-6 pt-2.5 border-b border-white/[0.07] bg-[#111216] text-xs font-medium overflow-x-auto">
           <button
             onClick={() => setActiveTab("overview")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "overview"
-                ? "border-cyan-400 text-cyan-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <Activity className="h-4 w-4" />
+            <Activity className="h-3.5 w-3.5" />
             Executive Overview
           </button>
           <button
             onClick={() => setActiveTab("tokens")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "tokens"
-                ? "border-amber-400 text-amber-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <Zap className="h-4 w-4" />
-            Tokens & LLM Invocations ({overview?.tokens?.invocations ?? tokenData?.invocations?.length ?? 0})
+            <Zap className="h-3.5 w-3.5" />
+            Tokens &amp; Invocations ({overview?.tokens?.invocations ?? tokenData?.invocations?.length ?? 0})
           </button>
           <button
             onClick={() => setActiveTab("qa")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "qa"
-                ? "border-purple-400 text-purple-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <FlaskConical className="h-4 w-4" />
-            QA Contract Reports ({overview?.qa?.total_runs ?? qaData?.test_runs?.length ?? 0})
+            <FlaskConical className="h-3.5 w-3.5" />
+            QA Reports ({overview?.qa?.total_runs ?? qaData?.test_runs?.length ?? 0})
           </button>
           <button
             onClick={() => setActiveTab("security")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "security"
-                ? "border-emerald-400 text-emerald-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <ShieldCheck className="h-4 w-4" />
-            Security Audit ({overview?.security?.total_scans ?? secData?.scans?.length ?? 0})
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Security ({overview?.security?.total_scans ?? secData?.scans?.length ?? 0})
           </button>
           <button
             onClick={() => setActiveTab("approvals")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "approvals"
-                ? "border-blue-400 text-blue-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <FileCheck2 className="h-4 w-4" />
-            Human Approvals Log ({overview?.approvals?.total ?? appData?.approvals?.length ?? 0})
+            <FileCheck2 className="h-3.5 w-3.5" />
+            Approvals ({overview?.approvals?.total ?? appData?.approvals?.length ?? 0})
           </button>
           <button
             onClick={() => setActiveTab("guardrails")}
-            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 ${
+            className={`pb-2.5 px-3 border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "guardrails"
-                ? "border-rose-400 text-rose-300 font-semibold"
-                : "border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-zinc-100 text-zinc-100 font-medium"
+                : "border-transparent text-zinc-500 hover:text-zinc-200"
             }`}
           >
-            <ShieldAlert className="h-4 w-4" />
-            Guardrails &amp; Drift ({overview?.guardrails?.blocked_events ?? 0})
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Guardrails ({overview?.guardrails?.blocked_events ?? 0})
           </button>
         </div>
 
@@ -353,7 +348,7 @@ export function AnalyticsDashboardModal({
 
                   {/* Top KPI Cards */}
                   <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-                    <div className="p-4 rounded-lg bg-[#111827]/80 border border-amber-500/20">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between text-amber-400 mb-2">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Total Tokens</span>
                         <Zap className="h-4 w-4" />
@@ -368,7 +363,7 @@ export function AnalyticsDashboardModal({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#111827]/80 border border-emerald-500/20">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between text-emerald-400 mb-2">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Est. Cost (USD)</span>
                         <Coins className="h-4 w-4" />
@@ -381,7 +376,7 @@ export function AnalyticsDashboardModal({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#111827]/80 border border-cyan-500/20">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between text-cyan-400 mb-2">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Avg LLM Latency</span>
                         <Clock className="h-4 w-4" />
@@ -394,7 +389,7 @@ export function AnalyticsDashboardModal({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#111827]/80 border border-purple-500/20">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between text-purple-400 mb-2">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">QA Pass Rate</span>
                         <FlaskConical className="h-4 w-4" />
@@ -407,7 +402,7 @@ export function AnalyticsDashboardModal({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg bg-[#111827]/80 border border-blue-500/20">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between text-blue-400 mb-2">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Human Approvals</span>
                         <CheckCircle2 className="h-4 w-4" />
@@ -426,7 +421,7 @@ export function AnalyticsDashboardModal({
                   {/* Provider & Model Distribution */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {/* Providers */}
-                    <div className="p-4 rounded-lg bg-[#111827]/60 border border-slate-800">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between mb-3">
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                           <Cpu className="h-4 w-4 text-cyan-400" />
@@ -440,7 +435,7 @@ export function AnalyticsDashboardModal({
                         {tokenData?.by_provider.map((p) => (
                           <div
                             key={p.provider}
-                            className="p-2.5 rounded-md bg-[#161f36]/60 border border-slate-800 flex items-center justify-between"
+                            className="p-2.5 rounded-md bg-[#0e0f13] border border-white/[0.07] flex items-center justify-between"
                           >
                             <div>
                               <div className="text-xs font-bold text-slate-200 capitalize flex items-center gap-2">
@@ -473,7 +468,7 @@ export function AnalyticsDashboardModal({
                     </div>
 
                     {/* Agent Distribution */}
-                    <div className="p-4 rounded-lg bg-[#111827]/60 border border-slate-800">
+                    <div className="p-4 rounded-lg bg-[#16181d] border border-white/[0.08]">
                       <div className="flex items-center justify-between mb-3">
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                           <Layers className="h-4 w-4 text-purple-400" />
@@ -487,7 +482,7 @@ export function AnalyticsDashboardModal({
                         {tokenData?.by_agent.map((a) => (
                           <div
                             key={a.agent_name}
-                            className="p-2.5 rounded-md bg-[#161f36]/60 border border-slate-800 flex items-center justify-between"
+                            className="p-2.5 rounded-md bg-[#0e0f13] border border-white/[0.07] flex items-center justify-between"
                           >
                             <div>
                               <div className="text-xs font-semibold text-slate-200">

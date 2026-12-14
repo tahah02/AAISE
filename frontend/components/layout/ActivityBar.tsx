@@ -35,45 +35,43 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
   onOpenAnalytics,
   onOpenConfig,
 }) => {
+  const navBtnCls = (active: boolean) =>
+    `relative h-9 w-9 rounded-lg flex items-center justify-center transition cursor-pointer ${
+      active
+        ? "bg-white/[0.09] text-white"
+        : "text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04]"
+    }`;
+
   return (
-    <aside className="w-14 shrink-0 flex flex-col items-center py-3 border-r border-slate-800/80 bg-[#0a0d14] justify-between z-20">
-      <div className="flex flex-col items-center gap-5 w-full">
-        {/* Brand / Logo */}
-        <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-cyan-600 to-blue-500 flex items-center justify-center text-white shadow-lg shadow-cyan-500/20 cursor-pointer">
-          <Boxes className="h-5 w-5" />
+    <aside className="w-12 shrink-0 flex flex-col items-center py-2.5 border-r border-white/[0.07] bg-[#111216] justify-between z-20 select-none">
+      <div className="flex flex-col items-center gap-4 w-full">
+        <div
+          className="h-8 w-8 rounded-lg bg-white/[0.08] border border-white/[0.1] flex items-center justify-center text-zinc-100 cursor-pointer hover:bg-white/[0.12] transition"
+          title="AAISE Platform"
+        >
+          <Boxes className="h-4 w-4" />
         </div>
 
-        <nav className="flex flex-col items-center gap-2 w-full px-2">
-          {/* 1. Home / Projects View */}
+        <nav className="flex flex-col items-center gap-1 w-full px-1.5">
           <button
             onClick={() => setActiveNavView("projects")}
             title="Workspace & Projects"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              activeNavView === "projects"
-                ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            className={navBtnCls(activeNavView === "projects")}
           >
             <FolderGit2 className="h-4 w-4" />
           </button>
 
-          {/* 2. Agents / Topology Team View */}
           <button
             onClick={() => {
               setActiveNavView("agents");
               onOpenConfig();
             }}
             title="Multi-Agent Topology"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              activeNavView === "agents"
-                ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            className={navBtnCls(activeNavView === "agents")}
           >
             <Users className="h-4 w-4" />
           </button>
 
-          {/* 3. Workflows / Runs */}
           <button
             onClick={() => {
               setActiveNavView("runs");
@@ -84,76 +82,56 @@ export const ActivityBar: React.FC<ActivityBarProps> = ({
               }
             }}
             title="Workflow Executions"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              activeNavView === "runs"
-                ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            className={navBtnCls(activeNavView === "runs")}
           >
             <Play className="h-4 w-4" />
           </button>
 
-          {/* 4. Artifacts / Documents */}
           <button
             onClick={() => {
               setActiveNavView("artifacts");
               setActiveTab("artifacts");
             }}
             title="Project Artifacts & Technical Specs"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              activeNavView === "artifacts" || activeTab === "artifacts"
-                ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            className={navBtnCls(activeNavView === "artifacts" || activeTab === "artifacts")}
           >
             <FileCode2 className="h-4 w-4" />
           </button>
 
-          {/* 5. Git Branches / Commits */}
           <button
             onClick={() => {
               setActiveNavView("git");
               setActiveTab("diff");
             }}
             title="Git Branches & Code Diff"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              activeNavView === "git" || activeTab === "diff"
-                ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            className={navBtnCls(activeNavView === "git" || activeTab === "diff")}
           >
             <GitBranch className="h-4 w-4" />
           </button>
 
-          {/* 6. Observability & Telemetry Portal */}
           <button
             onClick={() => {
               setActiveNavView("analytics");
               onOpenAnalytics();
             }}
-            title="Observability & Telemetry Portal (SQLite Live)"
-            className={`h-10 w-10 rounded-lg flex items-center justify-center transition ${
-              showAnalyticsModal
-                ? "bg-amber-600/20 text-amber-400 border border-amber-500/30"
-                : "text-slate-400 hover:text-white hover:bg-slate-800/60"
-            }`}
+            title="Observability & Telemetry Portal"
+            className={navBtnCls(showAnalyticsModal)}
           >
-            <Activity className="h-4 w-4 text-amber-400" />
+            <Activity className="h-4 w-4" />
           </button>
         </nav>
       </div>
 
-      {/* Bottom Settings & User Avatar */}
-      <div className="flex flex-col items-center gap-3">
+      <div className="flex flex-col items-center gap-2.5">
         <button
           onClick={onOpenConfig}
-          className="h-10 w-10 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800/60 transition"
+          className="h-9 w-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04] transition cursor-pointer"
           title="Platform Settings"
         >
           <SettingsIcon className="h-4 w-4" />
         </button>
 
-        <div className="h-7 w-7 rounded-full bg-slate-700 border border-slate-600 flex items-center justify-center text-xs font-semibold text-slate-300">
+        <div className="h-7 w-7 rounded-full bg-white/[0.08] border border-white/[0.1] flex items-center justify-center text-[11px] font-medium text-zinc-300">
           TH
         </div>
       </div>

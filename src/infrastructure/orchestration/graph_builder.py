@@ -54,6 +54,8 @@ def route_entry(state: WorkflowState) -> str:
     if phase == "SECURITY_AUDIT":
         return "check_security"
     if phase == "QA_VERIFICATION":
+        if state.get("qa_approval_comments") and _is_agent_enabled(state, 3):
+            return "main_coder"
         return "qa_engineer" if _is_agent_enabled(state, 4) else "check_security"
     if phase == "MOCK_DEVELOPMENT":
         if _is_agent_enabled(state, 2):
@@ -81,7 +83,7 @@ def route_entry(state: WorkflowState) -> str:
 
 
 def route_after_spec_approval(state: WorkflowState) -> str:
-    if state.get("is_cancelled") or state.get("solo_agent"):
+    if state.get("is_cancelled") or state.get("solo_agent") or state.get("standalone_doc"):
         return END
     # If human approval has not been granted yet:
     # If revision feedback comments were provided, loop back to doc_reviewer to revise the spec;

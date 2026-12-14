@@ -99,6 +99,144 @@ def _run_deterministic_spec_audit(
     return findings
 
 
+STANDALONE_DOC_SPECS: list[tuple[re.Pattern[str], dict[str, str]]] = [
+    (
+        re.compile(r"\b(?:srs|software\s+requirements?\s+spec(?:ification)?)\b", re.IGNORECASE),
+        {
+            "doc_type": "SRS",
+            "file_path": "docs/SRS.md",
+            "title": "Software Requirements Specification (SRS)",
+            "file_type": "SRS",
+            "sections": (
+                "1. Executive Summary & Scope (In-Scope / Out-of-Scope)\n"
+                "2. Actors, Roles & Personas\n"
+                "3. Functional Requirements (FR-01, FR-02, ... with clear acceptance criteria)\n"
+                "4. Business Rules & Domain Constraints (BR-01, BR-02, ...)\n"
+                "5. End-to-End Workflows & State Transitions (including happy path & failure/rollback flows)\n"
+                "6. Data Entities, Attributes & Validation Rules\n"
+                "7. External Integrations / Interfaces (if applicable)\n"
+                "8. Error Handling, Edge Cases & Security/Compliance Requirements\n"
+                "9. Non-Functional Requirements (Performance, Availability, Auditability)\n"
+                "10. Acceptance Criteria & Traceability Summary"
+            ),
+        },
+    ),
+    (
+        re.compile(r"\b(?:brd|business\s+requirements?\s+doc(?:ument)?)\b", re.IGNORECASE),
+        {
+            "doc_type": "BRD",
+            "file_path": "docs/BRD.md",
+            "title": "Business Requirements Document (BRD)",
+            "file_type": "BRD",
+            "sections": (
+                "1. Business Context & Problem Statement\n"
+                "2. Business Objectives & KPIs / Success Metrics\n"
+                "3. Stakeholders & User Personas\n"
+                "4. Scope (In-Scope, Out-of-Scope, Assumptions & Constraints)\n"
+                "5. High-Level Business Requirements (BR-01, BR-02, ...)\n"
+                "6. Business Process Flows & Decision Rules\n"
+                "7. Risks, Dependencies & Compliance Considerations\n"
+                "8. Sign-Off & Acceptance Criteria"
+            ),
+        },
+    ),
+    (
+        re.compile(r"\b(?:hld|high[- ]level\s+design)\b", re.IGNORECASE),
+        {
+            "doc_type": "HLD",
+            "file_path": "docs/HLD.md",
+            "title": "High-Level Design (HLD)",
+            "file_type": "HLD",
+            "sections": (
+                "1. Architectural Overview & Design Goals\n"
+                "2. System Context & Component Architecture (with Mermaid diagram)\n"
+                "3. Service Boundaries & Integration Patterns\n"
+                "4. Data Flow & Persistence Strategy\n"
+                "5. Security, Auth & Trust Boundaries\n"
+                "6. Scalability, Resilience & Observability\n"
+                "7. Deployment Topology & Trade-offs"
+            ),
+        },
+    ),
+    (
+        re.compile(r"\b(?:lld|low[- ]level\s+design)\b", re.IGNORECASE),
+        {
+            "doc_type": "LLD",
+            "file_path": "docs/LLD.md",
+            "title": "Low-Level Design (LLD)",
+            "file_type": "LLD",
+            "sections": (
+                "1. Module & Package Structure\n"
+                "2. Detailed Class / Interface / Service Contracts\n"
+                "3. Database Schema, Indexes & Constraints\n"
+                "4. Sequence Flows & Error Handling\n"
+                "5. Validation, Concurrency & Transaction Boundaries"
+            ),
+        },
+    ),
+    (
+        re.compile(r"\b(?:prd|product\s+requirements?\s+doc(?:ument)?)\b", re.IGNORECASE),
+        {
+            "doc_type": "PRD",
+            "file_path": "docs/PRD.md",
+            "title": "Product Requirements Document (PRD)",
+            "file_type": "PRD",
+            "sections": (
+                "1. Product Vision & Problem Statement\n"
+                "2. Target Users & User Stories\n"
+                "3. Functional Scope & Feature Prioritization (MoSCoW)\n"
+                "4. User Journeys & Edge Cases\n"
+                "5. Success Metrics & Release Milestones"
+            ),
+        },
+    ),
+    (
+        re.compile(r"\b(?:api\s+spec(?:ification)?|openapi\s+spec(?:ification)?)\b", re.IGNORECASE),
+        {
+            "doc_type": "API_SPEC",
+            "file_path": "docs/API_SPEC.md",
+            "title": "API Specification Document",
+            "file_type": "API_SPEC",
+            "sections": (
+                "1. API Conventions, Base URL & Versioning\n"
+                "2. Authentication & Authorization Model\n"
+                "3. Endpoint Catalog (Method, Path, Request/Response JSON Schemas, Status Codes)\n"
+                "4. Error Contract & Standard Error Codes\n"
+                "5. Idempotency, Rate Limiting & Pagination"
+            ),
+        },
+    ),
+]
+
+
+def detect_requested_standalone_doc(text: str) -> dict[str, str] | None:
+    if not text or not text.strip():
+        return None
+    prompt_part = text.split("## Attached Specifications:", 1)[0].strip()
+    if not prompt_part:
+        return None
+    lower = prompt_part.lower()
+
+    # If the user asks for TDD / Technical Design / Unit Test Spec / code implementation, use standard pipeline
+    if re.search(
+        r"\b(?:tdd|technical[_\s]+design|unit[_\s]+test|test[_\s]+spec|xunit(?:[_\s]*test[_\s]*spec)?|implement|build\s+(?:the\s+)?(?:app|api|service|backend|frontend))\b",
+        lower,
+    ):
+        return None
+
+    # Must express intent to create, draft, write, generate, update, or revise the document
+    if not re.search(
+        r"\b(?:make|create|write|draft|generate|prepare|produce|revise|update|edit|improve|refine|bnao|banao|likho|bnana)\b",
+        lower,
+    ):
+        return None
+
+    for pattern, spec in STANDALONE_DOC_SPECS:
+        if pattern.search(prompt_part):
+            return dict(spec)
+    return None
+
+
 class DocumentationReviewerAgent(BaseAgent):
     def __init__(
         self,
@@ -118,6 +256,100 @@ class DocumentationReviewerAgent(BaseAgent):
 
     def get_tools(self) -> list[ToolDefinition]:
         return [get_file_write_tool()]
+
+    async def _execute_standalone_doc(
+        self,
+        context: AgentContext,
+        input_text: str,
+        doc_spec: dict[str, str],
+        conversation_history: list,
+    ) -> AgentResult:
+        rel_path = doc_spec["file_path"]
+        doc_title = doc_spec["title"]
+        doc_type = doc_spec["doc_type"]
+        file_type = doc_spec["file_type"]
+        sections = doc_spec["sections"]
+
+        existing_doc = ""
+        disk_path = Path(context.workspace_path) / rel_path
+        if disk_path.exists():
+            try:
+                existing_doc = disk_path.read_text(encoding="utf-8")
+            except Exception as e:
+                logger.warning(f"Could not read existing {rel_path}: {e}")
+
+        if existing_doc:
+            user_prompt = (
+                f"You are revising an existing enterprise **{doc_title}** (`{rel_path}`).\n\n"
+                f"## Current Document on Disk (`{rel_path}`):\n\n{existing_doc}\n\n"
+                f"## User Revision Request:\n\n{input_text}\n\n"
+                f"Update `{rel_path}` in clean, complete, production-grade Markdown incorporating every requested change. "
+                f"Do not truncate or insert TODO/TBD placeholders. Return ONLY the complete Markdown document."
+            )
+        else:
+            user_prompt = (
+                f"Generate a complete, enterprise-grade **{doc_title}** (`{rel_path}`) based on the user's request.\n\n"
+                f"## User Request:\n\n{input_text}\n\n"
+                f"## Required Structure:\n{sections}\n\n"
+                f"Rules:\n"
+                f"- Write clear, concrete, unambiguous requirements and business rules with stable IDs (e.g. FR-01, BR-01).\n"
+                f"- Include realistic domain fields, state transitions, edge cases, and error scenarios.\n"
+                f"- Do NOT include placeholders (`TODO`, `TBD`, `[insert ...]`).\n"
+                f"- Return ONLY the pure Markdown document."
+            )
+
+        system_prompt = (
+            f"You are Agent 1 (Senior Principal Business Analyst & Documentation Engineer) in AAISE. "
+            f"Your sole task is to author an exhaustive, crystal-clear, enterprise-grade {doc_title} in pure Markdown."
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            *conversation_history,
+            {"role": "user", "content": user_prompt},
+        ]
+        response = await self.execute_llm(context, messages, temperature=0.2, max_tokens=16000)
+        doc_content = clean_markdown_fence(response.content)
+
+        execute_file_write(context.workspace_path, rel_path, doc_content)
+
+        if self.db:
+            abs_path = str(Path(context.workspace_path) / rel_path)
+            size = len(doc_content.encode("utf-8"))
+            existing = (
+                self.db.query(ProjectFileORM)
+                .filter_by(project_id=context.project_id, file_type=file_type)
+                .first()
+            )
+            if existing:
+                existing.file_name = Path(rel_path).name
+                existing.file_path = abs_path
+                existing.file_size_bytes = size
+            else:
+                self.db.add(
+                    ProjectFileORM(
+                        project_id=context.project_id,
+                        file_name=Path(rel_path).name,
+                        file_path=abs_path,
+                        file_type=file_type,
+                        file_size_bytes=size,
+                    )
+                )
+            self.db.commit()
+
+        return AgentResult(
+            success=True,
+            summary=f"{doc_title} generated successfully at `{rel_path}`.",
+            artifacts_created=[rel_path],
+            metadata={
+                "standalone_doc": {
+                    "doc_type": doc_type,
+                    "file_path": rel_path,
+                    "title": doc_title,
+                },
+                "doc_length": len(doc_content),
+                "was_revision": bool(existing_doc),
+            },
+        )
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         # Check if existing specifications exist for iterative refinement
@@ -167,8 +399,37 @@ class DocumentationReviewerAgent(BaseAgent):
         if is_revision:
             is_incremental = False
 
+        # Standalone document mode (SRS, BRD, HLD, LLD, PRD, API Spec)
+        standalone_doc = None if is_revision else detect_requested_standalone_doc(input_text)
+        if standalone_doc is not None:
+            return await self._execute_standalone_doc(
+                context=context,
+                input_text=input_text,
+                doc_spec=standalone_doc,
+                conversation_history=conversation_history,
+            )
+
+        # Auto-ingest existing workspace SRS/BRD when generating TDD & Test Specifications
+        workspace_req_docs: list[str] = []
+        for req_file in ("docs/SRS.md", "docs/BRD.md", "docs/PRD.md"):
+            req_path = Path(context.workspace_path) / req_file
+            if req_path.exists():
+                try:
+                    content = req_path.read_text(encoding="utf-8").strip()
+                    if content:
+                        workspace_req_docs.append(f"### Existing Workspace Specification (`{req_file}`):\n\n{content}")
+                except Exception as e:
+                    logger.warning(f"Could not read {req_file}: {e}")
+        workspace_req_context = "\n\n".join(workspace_req_docs)
+
         # Pass 1: Generate or incrementally evolve TECHNICAL_DESIGN.md in pure Markdown
         tdd_user_content = input_text
+        if workspace_req_context and not existing_tdd:
+            tdd_user_content = (
+                f"{workspace_req_context}\n\n"
+                f"## User Instruction:\n{input_text}\n\n"
+                f"Translate EVERY functional requirement, business rule, entity, and workflow from the workspace specification above into `docs/TECHNICAL_DESIGN.md`."
+            )
         if existing_tdd and not is_incremental:
             base_scope = (
                 f"## Original Base Requirements (ABSOLUTE BOUNDARY & SOURCE OF TRUTH):\n{original_req}\n\n"
@@ -204,6 +465,8 @@ class DocumentationReviewerAgent(BaseAgent):
 
         # Pass 2: Generate exhaustive XUNIT_TEST_SPEC.md in pure Markdown
         test_user_content = input_text
+        if workspace_req_context and not existing_test_spec:
+            test_user_content = f"{workspace_req_context}\n\n## User Instruction:\n{input_text}"
         if existing_test_spec and not is_incremental:
             base_scope = (
                 f"## Original Base Requirements (ABSOLUTE BOUNDARY & SOURCE OF TRUTH):\n{original_req}\n\n"
@@ -240,6 +503,8 @@ class DocumentationReviewerAgent(BaseAgent):
         source_requirements = original_req if (original_req and len(original_req) >= len(input_text)) else input_text
         if original_req and input_text and original_req not in input_text and input_text not in original_req:
             source_requirements = f"{original_req}\n\n{input_text}"
+        if workspace_req_context:
+            source_requirements = f"{workspace_req_context}\n\n{source_requirements}"
 
         tech_design, test_spec, spec_review = await self._review_and_repair_specs(
             context=context,

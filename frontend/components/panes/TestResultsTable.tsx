@@ -43,24 +43,24 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
       const isFailed = latestRun.status === "FAILED";
       return (
         <div className="space-y-3">
-          <div className="p-3 rounded-xl bg-[#101422] border border-purple-500/40 space-y-2">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <span className="font-semibold text-purple-400 flex items-center gap-1.5 text-xs">
-                <FlaskConical className="h-4 w-4" /> Agent 4 QA Contract Run (SQLite)
+          <div className="p-3 rounded-xl bg-[#16181d] border border-white/[0.08] space-y-2.5">
+            <div className="flex items-center justify-between border-b border-white/[0.07] pb-2">
+              <span className="font-medium text-zinc-200 flex items-center gap-1.5 text-xs">
+                <FlaskConical className="h-3.5 w-3.5 text-purple-400" /> Agent 4 QA Run
               </span>
               <span
-                className={`text-[10px] border px-2 py-0.5 rounded-full font-bold ${
+                className={`text-[10px] border px-2 py-0.5 rounded-full font-semibold ${
                   isFailed
-                    ? "text-rose-400 bg-rose-950/60 border-rose-500/30"
-                    : "text-emerald-400 bg-emerald-950/60 border-emerald-500/30"
+                    ? "text-rose-400 bg-rose-500/10 border-rose-500/25"
+                    : "text-emerald-400 bg-emerald-500/10 border-emerald-500/25"
                 }`}
               >
                 {latestRun.status}
               </span>
             </div>
-            <div className="text-[11px] text-slate-400 flex items-center justify-between">
+            <div className="text-[11px] text-zinc-400 flex items-center justify-between">
               <span>
-                Type: <strong className="text-slate-200">{latestRun.execution_type}</strong>
+                Type: <strong className="text-zinc-200">{latestRun.execution_type}</strong>
               </span>
               <span>
                 {latestRun.passed_count} Passed / {latestRun.failed_count} Failed
@@ -70,22 +70,22 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
               {latestRun.results.map((res, idx) => (
                 <div
                   key={res.id || idx}
-                  className="p-2 rounded bg-slate-900 border border-slate-800 text-[11px] font-mono flex items-center justify-between"
+                  className="p-2 rounded-md bg-[#0e0f13] border border-white/[0.06] text-[11px] font-mono flex items-center justify-between"
                 >
                   <div className="flex items-center gap-1.5 truncate max-w-[200px]">
-                    <span className="text-cyan-400 font-bold">{res.test_key}</span>
-                    <span className="text-slate-400">[{res.http_method}]</span>
-                    <span className="text-slate-300 truncate">{res.endpoint}</span>
+                    <span className="text-zinc-200 font-semibold">{res.test_key}</span>
+                    <span className="text-zinc-500">[{res.http_method}]</span>
+                    <span className="text-zinc-400 truncate">{res.endpoint}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className={res.status === "PASSED" ? "text-emerald-400" : "text-rose-400 font-bold"}>
+                    <span className={res.status === "PASSED" ? "text-emerald-400" : "text-rose-400 font-semibold"}>
                       {res.actual_status_code}
                     </span>
                     <span
-                      className={`text-[9px] px-1 rounded ${
+                      className={`text-[9px] px-1.5 py-0.5 rounded ${
                         res.status === "PASSED"
-                          ? "bg-emerald-950 text-emerald-400"
-                          : "bg-rose-950 text-rose-400"
+                          ? "bg-emerald-500/15 text-emerald-400"
+                          : "bg-rose-500/15 text-rose-400"
                       }`}
                     >
                       {res.status}
@@ -97,10 +97,10 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
             <button
               type="button"
               onClick={() => setShowAnalyticsModal(true)}
-              className="w-full mt-2 py-1.5 px-3 rounded bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
+              className="w-full mt-2 py-1.5 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.09] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
               <Activity className="h-3 w-3" />
-              View All Historical QA Reports in Portal ↗
+              View All Historical QA Reports
             </button>
           </div>
         </div>
@@ -108,8 +108,8 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
     }
 
     return (
-      <div className="h-full flex flex-col items-center justify-center text-center p-6 text-slate-500 text-[11.5px]">
-        <FlaskConical className="h-8 w-8 text-slate-600 mb-2" />
+      <div className="h-full flex flex-col items-center justify-center text-center p-6 text-zinc-500 text-[11.5px]">
+        <FlaskConical className="h-7 w-7 text-zinc-600 mb-2" />
         No QA test results recorded yet.<br />
         When Agent 4 runs black-box contract testing, results will appear here.
       </div>
@@ -122,12 +122,11 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
   const isSkipped = qaText.includes("SKIPPED");
 
   const badgeClass = isSkipped
-    ? "text-slate-400 bg-slate-900 border-slate-700"
+    ? "text-zinc-400 bg-white/[0.04] border-white/[0.08]"
     : isFailed
-    ? "text-rose-400 bg-rose-950/60 border-rose-500/30"
-    : "text-emerald-400 bg-emerald-950/60 border-emerald-500/30";
+    ? "text-rose-400 bg-rose-500/10 border-rose-500/25"
+    : "text-emerald-400 bg-emerald-500/10 border-emerald-500/25";
   const badgeText = isSkipped ? "SKIPPED" : isFailed ? "FAILED" : "PASSED";
-  const borderClass = isFailed ? "border-rose-500/40" : "border-purple-500/40";
 
   const lines = qaText.split("\n");
   const tableRows = lines
@@ -159,49 +158,47 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
     : "";
 
   return (
-    <div className={`p-3 rounded-xl bg-[#101422] border ${borderClass} space-y-3 text-[12px]`}>
-      <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-        <span className="font-semibold text-purple-400 flex items-center gap-1.5">
-          <FlaskConical className="h-4 w-4" /> Agent 4: Independent QA Test Audit
+    <div className="p-3 rounded-xl bg-[#16181d] border border-white/[0.08] space-y-3 text-[12px]">
+      <div className="flex items-center justify-between border-b border-white/[0.07] pb-2">
+        <span className="font-medium text-zinc-200 flex items-center gap-1.5">
+          <FlaskConical className="h-3.5 w-3.5 text-purple-400" /> Agent 4 QA Audit
         </span>
-        <span className={`text-[10px] border px-2 py-0.5 rounded-full ${badgeClass}`}>
+        <span className={`text-[10px] border px-2 py-0.5 rounded-full font-semibold ${badgeClass}`}>
           {badgeText}
         </span>
       </div>
 
       {summaryLines && (
-        <div className="text-slate-300 text-[11.5px] leading-relaxed whitespace-pre-wrap">
+        <div className="text-zinc-300 text-[11.5px] leading-relaxed whitespace-pre-wrap">
           {summaryLines}
         </div>
       )}
 
       {tableRows.length > 0 && (
-        <div className="border border-slate-800 rounded-lg overflow-hidden">
-          <div className="text-[10.5px] font-semibold text-slate-400 bg-slate-900/80 px-2.5 py-1.5 border-b border-slate-800">
-            Evaluated Black-Box Test Cases ({tableRows.length} Tests)
+        <div className="border border-white/[0.07] rounded-lg overflow-hidden">
+          <div className="text-[10.5px] font-medium text-zinc-400 bg-white/[0.03] px-2.5 py-1.5 border-b border-white/[0.07]">
+            Evaluated Black-Box Test Cases ({tableRows.length})
           </div>
-          <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60 text-[11px]">
+          <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.05] text-[11px]">
             {tableRows.map((r, i) => (
-              <div key={i} className="p-2 hover:bg-slate-850/40 flex flex-col gap-1 transition">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-bold text-cyan-400">{r.id}</span>
-                    <span className="font-mono text-slate-300">{r.route}</span>
+              <div key={i} className="p-2 hover:bg-white/[0.02] flex flex-col gap-1 transition">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-semibold text-zinc-200 shrink-0">{r.id}</span>
+                    <span className="font-mono text-zinc-400 truncate">{r.route}</span>
                   </div>
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
                       r.status === "PASSED"
-                        ? "bg-emerald-950 text-emerald-400 border border-emerald-500/30"
-                        : "bg-rose-950 text-rose-400 border border-rose-500/30"
+                        ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
+                        : "bg-rose-500/15 text-rose-400 border border-rose-500/25"
                     }`}
                   >
                     {r.status} (HTTP {r.actual})
                   </span>
                 </div>
                 {r.details && (
-                  <div className="text-slate-400 text-[10.5px] pl-1">
-                    {r.details}
-                  </div>
+                  <div className="text-zinc-500 text-[10.5px] pl-1">{r.details}</div>
                 )}
               </div>
             ))}
@@ -211,15 +208,15 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
 
       {cliLogs && (
         <div className="space-y-1">
-          <div className="text-[10px] text-slate-400 font-mono">Console Test Output:</div>
-          <pre className="bg-[#080b12] p-2 rounded-lg font-mono text-[10.5px] text-emerald-400 border border-slate-800 overflow-x-auto whitespace-pre-wrap leading-tight max-h-40">
+          <div className="text-[10px] text-zinc-500 font-mono">Console Output:</div>
+          <pre className="bg-[#0b0c0f] p-2.5 rounded-lg font-mono text-[10.5px] text-emerald-400 border border-white/[0.07] overflow-x-auto whitespace-pre-wrap leading-tight max-h-40">
             {cliLogs}
           </pre>
         </div>
       )}
 
       {tableRows.length === 0 && !cliLogs && (
-        <pre className="font-sans text-slate-200 whitespace-pre-wrap leading-relaxed text-[12px]">
+        <pre className="font-sans text-zinc-300 whitespace-pre-wrap leading-relaxed text-[12px]">
           {latestQa.text}
         </pre>
       )}

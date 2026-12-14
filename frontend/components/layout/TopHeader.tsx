@@ -12,8 +12,8 @@ import {
   Square,
   Play,
   Loader2,
-  Search,
-  Bell,
+  PanelLeft,
+  PanelRight,
 } from "lucide-react";
 import { ProjectItem } from "@/lib/api";
 
@@ -33,6 +33,10 @@ interface TopHeaderProps {
   isStartingRun: boolean;
   onRunProject: () => void;
   onStopProject: () => void;
+  showLeftSidebar?: boolean;
+  onToggleLeftSidebar?: () => void;
+  showRightPanel?: boolean;
+  onToggleRightPanel?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -51,63 +55,80 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isStartingRun,
   onRunProject,
   onStopProject,
+  showLeftSidebar = true,
+  onToggleLeftSidebar,
+  showRightPanel = true,
+  onToggleRightPanel,
 }) => {
   const [showProjectMenu, setShowProjectMenu] = useState(false);
 
   return (
-    <header className="h-14 shrink-0 border-b border-slate-800/80 bg-[#0a0d14] flex items-center justify-between px-4">
-      <div className="flex items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-100 text-[14px] tracking-tight">AAISE Platform</span>
-            <span className="text-[11px] text-slate-500 font-normal hidden sm:inline">Autonomous AI Software Engineer</span>
-          </div>
+    <header className="h-11 shrink-0 border-b border-white/[0.07] bg-[#111216] flex items-center justify-between px-3 select-none">
+      <div className="flex items-center gap-2.5 min-w-0">
+        {onToggleLeftSidebar && (
+          <button
+            type="button"
+            onClick={onToggleLeftSidebar}
+            title={showLeftSidebar ? "Hide Left Sidebar" : "Show Left Sidebar"}
+            className={`p-1.5 rounded-md transition cursor-pointer ${
+              showLeftSidebar
+                ? "text-zinc-300 hover:bg-white/[0.06]"
+                : "text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]"
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+        )}
+
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-zinc-100 text-[13px] tracking-tight">AAISE</span>
+          <span className="text-zinc-700 text-[12px]">/</span>
         </div>
 
-        <div className="h-4 w-[1px] bg-slate-800 mx-1" />
-
-        {/* Project Selector Badge & Dropdown */}
+        {/* Project Selector */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setShowProjectMenu((p) => !p)}
-            className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#131926] border border-slate-700/80 hover:border-slate-600 text-slate-200 transition text-[12px]"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-white/[0.06] text-zinc-200 transition text-[12.5px] cursor-pointer"
           >
-            <FolderGit2 className="h-3.5 w-3.5 text-cyan-400" />
-            <span>
-              Project / <span className="font-medium text-white">{selectedProject ? selectedProject.name : "No Project Selected"}</span>
+            <FolderGit2 className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="font-medium truncate max-w-[180px]">
+              {selectedProject ? selectedProject.name : "Select Project"}
             </span>
-            <ChevronDown className="h-3 w-3 text-slate-400 ml-0.5" />
+            <ChevronDown className="h-3 w-3 text-zinc-500" />
           </button>
 
           {showProjectMenu && (
-            <div className="absolute top-full left-0 mt-1.5 w-60 bg-[#0e121d] border border-slate-700 rounded-xl shadow-2xl p-1.5 z-50 animate-in fade-in duration-150">
-              <div className="px-2 py-1 text-[10px] uppercase font-semibold text-slate-500 border-b border-slate-800 mb-1">
-                Select Project
+            <div className="absolute top-full left-0 mt-1 w-60 bg-[#16181d] border border-white/[0.1] rounded-xl shadow-2xl p-1.5 z-50">
+              <div className="px-2 py-1 text-[10px] uppercase tracking-wider font-medium text-zinc-500 mb-1">
+                Projects
               </div>
 
-              {projects.length === 0 ? (
-                <div className="p-2 text-center text-slate-500 text-[11px]">No projects yet</div>
-              ) : (
-                projects.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectProject(p);
-                      setShowProjectMenu(false);
-                    }}
-                    className={`w-full flex items-center justify-between p-2 rounded-lg text-left text-[12px] transition ${
-                      selectedProject?.id === p.id
-                        ? "bg-blue-600/20 text-cyan-400 border border-cyan-500/30"
-                        : "hover:bg-slate-800/60 text-slate-300"
-                    }`}
-                  >
-                    <span className="font-medium truncate">{p.name}</span>
-                    {selectedProject?.id === p.id && <Check className="h-3 w-3 text-cyan-400" />}
-                  </button>
-                ))
-              )}
+              <div className="max-h-64 overflow-y-auto space-y-0.5">
+                {projects.length === 0 ? (
+                  <div className="p-2 text-center text-zinc-500 text-[11px]">No projects yet</div>
+                ) : (
+                  projects.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectProject(p);
+                        setShowProjectMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-left text-[12px] transition cursor-pointer ${
+                        selectedProject?.id === p.id
+                          ? "bg-white/[0.09] text-white"
+                          : "hover:bg-white/[0.05] text-zinc-300"
+                      }`}
+                    >
+                      <span className="truncate">{p.name}</span>
+                      {selectedProject?.id === p.id && <Check className="h-3.5 w-3.5 text-zinc-200 shrink-0" />}
+                    </button>
+                  ))
+                )}
+              </div>
 
               <button
                 type="button"
@@ -115,125 +136,115 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onCreateProject();
                   setShowProjectMenu(false);
                 }}
-                className="w-full mt-1 flex items-center gap-1.5 p-1.5 rounded-lg text-[11.5px] text-cyan-400 hover:bg-cyan-950/40 border border-dashed border-cyan-500/30"
+                className="w-full mt-1.5 pt-1.5 border-t border-white/[0.07] flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11.5px] text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Create New Project</span>
+                <span>New Project</span>
               </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* Header Actions */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            onClick={onOpenConfigModal}
-            className="flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#141b2a] border border-cyan-500/30 text-cyan-300 hover:bg-cyan-950/50 text-[11px] font-medium transition"
-          >
-            <SettingsIcon className="h-3 w-3" />
-            Configure
-          </button>
-
-          <button
-            onClick={onOpenAnalyticsModal}
-            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#141b2a] border border-amber-500/40 text-amber-300 hover:bg-amber-950/40 text-[11px] font-medium transition shadow-sm"
-            title="AAISE Observability & Telemetry Portal (Live SQLite)"
-          >
-            <Activity className="h-3 w-3 text-amber-400" />
-            <span>Telemetry & QA</span>
-            {quickTelemetry && (
-              <span className="font-mono text-[10px] text-slate-300 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
-                {quickTelemetry.tokens.total.toLocaleString()} toks
-              </span>
-            )}
-          </button>
-
-          {/* Live Project Runner Controls */}
-          {selectedProject && (
-            <div className="flex items-center gap-1.5 ml-1">
-              {isRunning ? (
-                <div className="flex items-center gap-1.5 bg-emerald-950/70 border border-emerald-500/40 px-2 py-0.5 rounded-lg shadow-sm shadow-emerald-950">
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                  </span>
-                  {(runningPort || runningUrl) && (
-                    <a
-                      href={runningUrl || `http://localhost:${runningPort}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-100 transition px-1 py-0.5 hover:bg-emerald-900/40 rounded"
-                      title={`Open Channel App Swagger: ${runningUrl || `http://localhost:${runningPort}`}`}
-                    >
-                      <span>Channel :{runningPort || "Active"}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                  {(mockRunningPort || mockRunningUrl) && (
-                    <a
-                      href={mockRunningUrl || `http://localhost:${mockRunningPort}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-100 transition px-1 py-0.5 bg-cyan-950/60 border border-cyan-500/30 hover:bg-cyan-900/50 rounded"
-                      title={`Open Mock Vendor Swagger: ${mockRunningUrl || `http://localhost:${mockRunningPort}`}`}
-                    >
-                      <span>Mock :{mockRunningPort || "Active"}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                  {!runningPort && !runningUrl && !mockRunningPort && !mockRunningUrl && (
-                    <span className="text-[11px] font-medium text-emerald-300">Active</span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onStopProject}
-                    className="ml-0.5 text-rose-400 hover:text-rose-200 transition p-0.5 hover:bg-rose-950/60 rounded"
-                    title="Stop All Project Services"
-                  >
-                    <Square className="h-3 w-3 fill-rose-400" />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onRunProject}
-                  disabled={isStartingRun}
-                  className="flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60 hover:border-emerald-400/60 text-[11px] font-medium transition shadow-sm shadow-emerald-950 disabled:opacity-50"
-                  title="Run / Start Project Service"
-                >
-                  {isStartingRun ? (
-                    <Loader2 className="h-3 w-3 animate-spin text-emerald-300" />
-                  ) : (
-                    <Play className="h-3 w-3 fill-emerald-300" />
-                  )}
-                  <span>{isStartingRun ? "Starting..." : "Run Project"}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="h-4 w-[1px] bg-slate-800 mx-1" />
-
-        <div className="relative flex items-center">
-          <Search className="h-3.5 w-3.5 text-slate-500 absolute left-2.5 pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Search..."
-            className="bg-[#101522] border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-[12px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50 w-36 transition"
-          />
-        </div>
-
-        <button className="relative p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition">
-          <Bell className="h-4 w-4" />
-          <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[#0a0d14]" />
+      {/* Right Toolbar */}
+      <div className="flex items-center gap-1.5">
+        <button
+          onClick={onOpenConfigModal}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[11.5px] font-medium transition cursor-pointer"
+          title="Configure Agents & Models"
+        >
+          <SettingsIcon className="h-3.5 w-3.5 text-zinc-400" />
+          <span className="hidden sm:inline">Configure</span>
         </button>
 
-        <div className="h-7 w-7 rounded-full bg-gradient-to-tr from-cyan-600 to-indigo-600 text-white font-semibold text-[11px] flex items-center justify-center border border-cyan-400/30">
-          TH
-        </div>
+        <button
+          onClick={onOpenAnalyticsModal}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[11.5px] font-medium transition cursor-pointer"
+          title="Telemetry & QA Analytics"
+        >
+          <Activity className="h-3.5 w-3.5 text-zinc-400" />
+          <span className="hidden md:inline">Telemetry</span>
+          {quickTelemetry && (
+            <span className="font-mono text-[10.5px] text-zinc-400 bg-white/[0.05] px-1.5 py-0.5 rounded">
+              {quickTelemetry.tokens.total.toLocaleString()}
+            </span>
+          )}
+        </button>
+
+        {selectedProject && (
+          <div className="flex items-center gap-1.5 ml-1">
+            {isRunning ? (
+              <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                {(runningPort || runningUrl) && (
+                  <a
+                    href={runningUrl || `http://localhost:${runningPort}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-100 transition"
+                    title={`Open Channel App: ${runningUrl || `http://localhost:${runningPort}`}`}
+                  >
+                    <span>:{runningPort || "Live"}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+                {(mockRunningPort || mockRunningUrl) && (
+                  <a
+                    href={mockRunningUrl || `http://localhost:${mockRunningPort}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-white transition pl-1 border-l border-white/10"
+                    title={`Open Mock Vendor: ${mockRunningUrl || `http://localhost:${mockRunningPort}`}`}
+                  >
+                    <span>Mock :{mockRunningPort || "Live"}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={onStopProject}
+                  className="ml-0.5 text-zinc-400 hover:text-rose-400 transition p-0.5 rounded cursor-pointer"
+                  title="Stop Project"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onRunProject}
+                disabled={isStartingRun}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.09] hover:bg-white/[0.15] text-zinc-100 text-[11.5px] font-medium transition disabled:opacity-40 cursor-pointer"
+                title="Run Project Service"
+              >
+                {isStartingRun ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Play className="h-3 w-3 fill-current text-emerald-400" />
+                )}
+                <span>{isStartingRun ? "Starting..." : "Run"}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {onToggleRightPanel && (
+          <>
+            <div className="h-4 w-[1px] bg-white/[0.08] mx-1" />
+            <button
+              type="button"
+              onClick={onToggleRightPanel}
+              title={showRightPanel ? "Hide Right Inspector" : "Show Right Inspector"}
+              className={`p-1.5 rounded-md transition cursor-pointer ${
+                showRightPanel
+                  ? "text-zinc-300 hover:bg-white/[0.06]"
+                  : "text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]"
+              }`}
+            >
+              <PanelRight className="h-4 w-4" />
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

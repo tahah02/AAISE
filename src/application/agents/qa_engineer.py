@@ -524,6 +524,19 @@ class QAEngineerAgent(BaseAgent):
                         "curl_command": curl_cmd,
                     })
 
+                if (
+                    os.getenv("AAISE_ENABLE_CHAOS_PROBES", "true").strip().lower() == "true"
+                    and not os.environ.get("PYTEST_CURRENT_TEST")
+                    and live_results
+                ):
+                    try:
+                        from src.application.agents.chaos_probes import run_chaos_probes
+
+                        chaos_results = await run_chaos_probes(base_url, test_cases, client)
+                        live_results.extend(chaos_results)
+                    except Exception as chaos_exc:
+                        logger.warning(f"Chaos probes skipped: {chaos_exc}")
+
             all_passed = bool(live_results) and all(r.get("status") == "PASSED" for r in live_results)
             return all_passed, live_results, execution_log
 

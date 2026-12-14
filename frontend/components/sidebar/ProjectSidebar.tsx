@@ -1,18 +1,7 @@
 "use client";
 
 import React from "react";
-import {
-  Plus,
-  FolderGit2,
-  Trash2,
-  Wrench,
-  FileCode2,
-  CheckCircle2,
-  Boxes,
-  Code2,
-  FlaskConical,
-  ShieldCheck,
-} from "lucide-react";
+import { Plus, Trash2, Wrench } from "lucide-react";
 import { ProjectItem } from "@/lib/api";
 
 interface ProjectSidebarProps {
@@ -38,169 +27,116 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onCreateProject,
   onOpenConfigModal,
 }) => {
+  const agents = [
+    { id: "A1", name: "Doc Reviewer", active: true, note: "Active" },
+    { id: "A2", name: "Mock Vendor", active: agentToggles.agent2, note: agentToggles.agent2 ? "ON" : "OFF" },
+    { id: "A3", name: "Main Coder", active: true, note: "Active" },
+    { id: "A4", name: "QA Engineer", active: agentToggles.agent4, note: agentToggles.agent4 ? "ON" : "OFF" },
+    { id: "A5", name: "Security SAST", active: agentToggles.agent5, note: agentToggles.agent5 ? "ON" : "OFF" },
+  ];
+
   return (
-    <div className="w-64 shrink-0 flex flex-col bg-[#0b0e17] overflow-y-auto">
-      {/* Projects Section */}
-      <div className="p-3 border-b border-slate-800/60">
-        <div className="flex items-center justify-between mb-2">
-          <span className="font-semibold text-slate-300 text-[12px]">Projects</span>
+    <div className="w-full h-full flex flex-col bg-[#121317] overflow-hidden select-none">
+      {/* Projects List */}
+      <div className="flex-1 flex flex-col min-h-0 p-2.5">
+        <div className="flex items-center justify-between px-1.5 mb-2 shrink-0">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+            Projects
+          </span>
           <button
+            type="button"
             onClick={onCreateProject}
-            className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-600/20 text-cyan-400 border border-cyan-500/30 hover:bg-blue-600/30 transition"
+            className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
+            title="Create New Project"
           >
-            <Plus className="h-3 w-3" />
-            New Project
+            <Plus className="h-3.5 w-3.5" />
+            <span>New</span>
           </button>
         </div>
 
-        {projects.length === 0 ? (
-          <div className="p-4 text-center text-slate-500 text-[11px] border border-dashed border-slate-800 rounded-lg">
-            No projects yet.<br />Start by describing your requirements below.
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {projects.map((p) => (
-              <div
-                key={p.id}
-                onClick={() => onSelectProject(p)}
-                className={`group p-2 rounded-lg cursor-pointer transition flex items-center justify-between ${
-                  selectedProject?.id === p.id
-                    ? "bg-blue-950/40 border border-blue-500/40"
-                    : "hover:bg-slate-800/40 border border-transparent"
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="h-6 w-6 rounded bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
-                    <FolderGit2 className="h-3.5 w-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-medium text-white text-[12px] truncate">{p.name}</div>
-                    <div className="text-[10px] text-slate-400 truncate">{p.target_framework}</div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteProject(p.id, p.name);
-                  }}
-                  title={`Delete project ${p.name}`}
-                  className="text-rose-400 hover:text-rose-300 p-1 rounded hover:bg-rose-500/20 transition shrink-0 ml-1"
+        <div className="flex-1 overflow-y-auto space-y-0.5 pr-0.5">
+          {projects.length === 0 ? (
+            <div className="p-4 text-center text-zinc-500 text-[11.5px] border border-dashed border-white/[0.08] rounded-lg">
+              No projects yet.
+            </div>
+          ) : (
+            projects.map((p) => {
+              const isSelected = selectedProject?.id === p.id;
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => onSelectProject(p)}
+                  className={`group px-2 py-1.5 rounded-lg cursor-pointer transition flex items-center justify-between ${
+                    isSelected
+                      ? "bg-white/[0.08] text-white"
+                      : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
+                  }`}
                 >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+                  <div className="min-w-0 pr-1">
+                    <div className={`text-[12.5px] truncate ${isSelected ? "font-medium text-zinc-100" : "font-normal"}`}>
+                      {p.name}
+                    </div>
+                    <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                      {p.target_framework}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteProject(p.id, p.name);
+                    }}
+                    title={`Delete ${p.name}`}
+                    className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-1 rounded hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
 
-      {/* AI Agents Status */}
-      <div className="p-3 border-b border-slate-800/60">
-        <div className="flex items-center justify-between mb-2">
-          <span className="font-semibold text-slate-300 text-[12px]">AI Agents</span>
+      {/* Compact Agents Status Footer */}
+      <div className="shrink-0 p-2.5 border-t border-white/[0.07]">
+        <div className="flex items-center justify-between px-1.5 mb-1.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+            Agents
+          </span>
           <button
             onClick={onOpenConfigModal}
-            className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-400 transition"
+            className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
+            title="Configure Agents"
           >
             <Wrench className="h-3 w-3" />
-            Configure
           </button>
         </div>
 
-        <div className="space-y-1.5 text-[11.5px]">
-          {/* Agent 1 */}
-          <div className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-800/30">
-            <div className="flex items-center gap-2">
-              <div className="h-6 w-6 rounded bg-emerald-950/80 border border-emerald-500 flex items-center justify-center text-emerald-400">
-                <FileCode2 className="h-3.5 w-3.5" />
+        <div className="space-y-0.5">
+          {agents.map((ag) => (
+            <div
+              key={ag.id}
+              onClick={onOpenConfigModal}
+              className="flex items-center justify-between px-1.5 py-1 rounded-md hover:bg-white/[0.04] cursor-pointer transition text-[11.5px]"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                    ag.active ? "bg-emerald-400" : "bg-zinc-600"
+                  }`}
+                />
+                <span className="text-zinc-500 font-mono text-[10.5px]">{ag.id}</span>
+                <span className={`truncate ${ag.active ? "text-zinc-300" : "text-zinc-500"}`}>
+                  {ag.name}
+                </span>
               </div>
-              <div>
-                <div className="font-medium text-white text-[11px]">
-                  Agent 1 <span className="text-slate-400 font-normal">Doc Reviewer</span>
-                </div>
-                <div className="text-[10px] text-emerald-400">Mandatory (Active)</div>
-              </div>
+              <span className={`text-[10px] font-mono ${ag.active ? "text-zinc-400" : "text-zinc-600"}`}>
+                {ag.note}
+              </span>
             </div>
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-          </div>
-
-          {/* Agent 2 */}
-          <div className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-800/30">
-            <div className="flex items-center gap-2">
-              <div className="h-6 w-6 rounded bg-cyan-950/80 border border-cyan-500 flex items-center justify-center text-cyan-400">
-                <Boxes className="h-3.5 w-3.5" />
-              </div>
-              <div>
-                <div className="font-medium text-white text-[11px]">
-                  Agent 2 <span className="text-slate-400 font-normal">Mock Dev</span>
-                </div>
-                <div className="text-[10px] text-cyan-400">
-                  {agentToggles.agent2 ? "Enabled" : "Disabled (Standalone)"}
-                </div>
-              </div>
-            </div>
-            <span className={`text-[10px] ${agentToggles.agent2 ? "text-cyan-400" : "text-slate-500"}`}>
-              {agentToggles.agent2 ? "ON" : "OFF"}
-            </span>
-          </div>
-
-          {/* Agent 3 */}
-          <div className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-800/30">
-            <div className="flex items-center gap-2">
-              <div className="h-6 w-6 rounded bg-blue-600/20 border border-blue-500 flex items-center justify-center text-blue-400">
-                <Code2 className="h-3.5 w-3.5" />
-              </div>
-              <div>
-                <div className="font-medium text-white text-[11px]">
-                  Agent 3 <span className="text-slate-400 font-normal">Main Coder</span>
-                </div>
-                <div className="text-[10px] text-blue-400">Mandatory (Active)</div>
-              </div>
-            </div>
-            <CheckCircle2 className="h-3.5 w-3.5 text-blue-400" />
-          </div>
-
-          {/* Agent 4 */}
-          <div className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-800/30">
-            <div className="flex items-center gap-2">
-              <div className="h-6 w-6 rounded bg-purple-950/60 border border-purple-600/40 flex items-center justify-center text-purple-400">
-                <FlaskConical className="h-3.5 w-3.5" />
-              </div>
-              <div>
-                <div className="font-medium text-slate-300 text-[11px]">
-                  Agent 4 <span className="text-slate-400 font-normal">QA Testing</span>
-                </div>
-                <div className="text-[10px] text-purple-400">
-                  {agentToggles.agent4 ? "Enabled" : "Skipped"}
-                </div>
-              </div>
-            </div>
-            <span className={`text-[10px] ${agentToggles.agent4 ? "text-purple-400" : "text-slate-500"}`}>
-              {agentToggles.agent4 ? "ON" : "OFF"}
-            </span>
-          </div>
-
-          {/* Agent 5 */}
-          <div className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-800/30">
-            <div className="flex items-center gap-2">
-              <div className="h-6 w-6 rounded bg-amber-950/60 border border-amber-600/40 flex items-center justify-center text-amber-400">
-                <ShieldCheck className="h-3.5 w-3.5" />
-              </div>
-              <div>
-                <div className="font-medium text-slate-300 text-[11px]">
-                  Agent 5 <span className="text-slate-400 font-normal">Security SAST</span>
-                </div>
-                <div className="text-[10px] text-amber-400">
-                  {agentToggles.agent5 ? "Enabled" : "Not Scanned"}
-                </div>
-              </div>
-            </div>
-            <span className={`text-[10px] ${agentToggles.agent5 ? "text-amber-400" : "text-slate-500"}`}>
-              {agentToggles.agent5 ? "ON" : "OFF"}
-            </span>
-          </div>
+          ))}
         </div>
       </div>
     </div>

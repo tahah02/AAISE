@@ -193,6 +193,76 @@ class MainCodingAgent(BaseAgent):
         # Generic check
         return True, "No specific compiler gate configured for this framework."
 
+    @staticmethod
+    def _extract_explicit_target_files(input_text: str, existing_paths: list[str]) -> set[str]:
+        import re
+
+        lower = (input_text or "").lower()
+        strict_scope = bool(
+            re.search(
+                r"\b(?:only|without changing any other|do not modify any other|don't modify any other|sirf)\b",
+                lower,
+            )
+        )
+        if not strict_scope or not existing_paths:
+            return set()
+
+        matched: set[str] = set()
+        for p in existing_paths:
+            norm = p.replace("\\", "/")
+            fname = Path(norm).name.lower()
+            stem = Path(norm).stem.lower()
+            if fname in lower or (len(stem) >= 5 and re.search(rf"\b{re.escape(stem)}\b", lower)):
+                matched.add(norm)
+        return matched
+
+    def _execute_unit_test_regression_check(
+        self, repo_path: str, target_framework: str
+    ) -> tuple[bool, str]:
+        stack = self._classify_framework_stack(target_framework)
+        repo_p = Path(repo_path)
+
+        if stack == "dotnet":
+            test_csprojs = list(repo_p.glob("*.Tests/*.Tests.csproj")) + list(
+                repo_p.glob("*Tests/*.csproj")
+            )
+            if not test_csprojs:
+                return True, "No C# unit test project found."
+            try:
+                target = str(test_csprojs[0].relative_to(repo_p))
+                res = subprocess.run(
+                    ["dotnet", "test", target, "--no-build", "--nologo", "-v", "minimal"],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                output = f"{res.stdout}\n{res.stderr}".strip()
+                passed = (res.returncode == 0) and ("Failed!" not in output)
+                return passed, output
+            except Exception as e:
+                return False, f"Unit test regression check failed to run: {e}"
+
+        if stack == "python":
+            test_files = list(repo_p.glob("tests/test_*.py")) + list(repo_p.glob("test_*.py"))
+            if not test_files:
+                return True, "No Python unit tests found."
+            try:
+                res = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q"],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                output = f"{res.stdout}\n{res.stderr}".strip()
+                passed = res.returncode in (0, 5)
+                return passed, output
+            except Exception as e:
+                return False, f"Pytest regression check failed to run: {e}"
+
+        return True, "No unit test regression gate configured for this stack."
+
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         is_incremental = context.additional_metadata.get("is_incremental", False)
         target_subsystem = context.additional_metadata.get("target_subsystem", "channel-app")
@@ -228,6 +298,11 @@ class MainCodingAgent(BaseAgent):
         if test_spec:
             sections.append(f"## Authoritative Test Specifications:\n\n{test_spec}")
         if is_patch_mode:
+            from src.application.guardrails.brownfield_guard import extract_codebase_dna
+
+            dna_section = extract_codebase_dna(target_repo_path, existing_paths)
+            if dna_section:
+                sections.append(dna_section)
             sections.append(
                 build_surgical_patch_section(
                     repo_label="frontend" if is_frontend else "channel-app",
@@ -266,28 +341,59 @@ class MainCodingAgent(BaseAgent):
 
             files_dict = OutputGuardrailService.validate_generated_files(files_dict)
 
-            # On full-project synthesis (attempt 1 with Program.cs + .csproj), remove stale orphan .cs files from prior revisions
-            if attempt == 1 and not is_frontend:
-                norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
-                is_full_csharp_rewrite = "Program.cs" in norm_keys and any(
-                    k.endswith(".csproj") for k in norm_keys
+            norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
+            is_full_csharp_rewrite = (
+                attempt == 1
+                and not is_frontend
+                and "Program.cs" in norm_keys
+                and any(k.endswith(".csproj") for k in norm_keys)
+            )
+
+            if is_patch_mode and attempt == 1:
+                explicit_targets = self._extract_explicit_target_files(input_text, existing_paths)
+                if explicit_targets:
+                    target_names = {Path(t).name.lower() for t in explicit_targets}
+                    filtered = {
+                        k: v
+                        for k, v in files_dict.items()
+                        if k.replace("\\", "/").lstrip("./") in explicit_targets
+                        or Path(k.replace("\\", "/")).name.lower() in target_names
+                    }
+                    if filtered:
+                        skipped = [k for k in files_dict if k not in filtered]
+                        if skipped:
+                            logger.info(
+                                f"Surgical target-file lock preserved untouched files: {', '.join(skipped)}"
+                            )
+                        files_dict = filtered
+
+                from src.application.guardrails.brownfield_guard import BrownfieldGuard
+
+                BrownfieldGuard.enforce_brownfield_patch(
+                    repo_path=target_repo_path,
+                    proposed_files=files_dict,
+                    existing_paths=existing_paths,
+                    user_context=f"{tech_design}\n{input_text}",
+                    allow_full_rewrite=is_full_csharp_rewrite,
                 )
-                if is_full_csharp_rewrite:
-                    has_test_files = any("Tests/" in k or "Tests\\" in k for k in norm_keys)
-                    repo_root = Path(target_repo_path)
-                    for existing_cs in list(repo_root.rglob("*.cs")):
-                        rel_parts = existing_cs.relative_to(repo_root).parts
-                        if any(p in (".git", ".vs", "bin", "obj") for p in rel_parts):
-                            continue
-                        rel_posix = "/".join(rel_parts)
-                        if not has_test_files and any("Tests" in p for p in rel_parts):
-                            continue
-                        if rel_posix not in norm_keys:
-                            try:
-                                existing_cs.unlink()
-                                logger.info(f"Removed stale orphan C# file from previous revision: {rel_posix}")
-                            except Exception as exc:
-                                logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
+
+            # On full-project synthesis (attempt 1 with Program.cs + .csproj), remove stale orphan .cs files from prior revisions
+            if is_full_csharp_rewrite:
+                has_test_files = any("Tests/" in k or "Tests\\" in k for k in norm_keys)
+                repo_root = Path(target_repo_path)
+                for existing_cs in list(repo_root.rglob("*.cs")):
+                    rel_parts = existing_cs.relative_to(repo_root).parts
+                    if any(p in (".git", ".vs", "bin", "obj") for p in rel_parts):
+                        continue
+                    rel_posix = "/".join(rel_parts)
+                    if not has_test_files and any("Tests" in p for p in rel_parts):
+                        continue
+                    if rel_posix not in norm_keys:
+                        try:
+                            existing_cs.unlink()
+                            logger.info(f"Removed stale orphan C# file from previous revision: {rel_posix}")
+                        except Exception as exc:
+                            logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
 
             existing_by_basename = {Path(p).name.lower(): p for p in existing_paths}
             existing_by_basename.update({Path(w).name.lower(): w for w in written_files})
@@ -358,19 +464,33 @@ class MainCodingAgent(BaseAgent):
                         except Exception as e:
                             logger.warning(f"Could not remove {stray}: {e}")
 
-            # Run build verification gate
+            # Run build verification + unit-test regression gate
             build_success, build_output = self._execute_build_verification(target_repo_path, effective_framework)
             if build_success:
-                logger.info(f"Build succeeded on attempt {attempt}!")
-                break
-
-            logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
+                tests_ok, test_output = self._execute_unit_test_regression_check(
+                    target_repo_path, effective_framework
+                )
+                if tests_ok:
+                    logger.info(f"Build and unit-test regression check succeeded on attempt {attempt}!")
+                    break
+                build_success = False
+                build_output = (
+                    f"Build compiled cleanly, but Unit Test Regression Gate FAILED:\n{test_output}"
+                )
+                logger.warning(f"Unit-test regression gate failed on attempt {attempt}: {test_output[:300]}")
+            else:
+                logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
             if attempt < max_healing_attempts:
-                # Extract deduplicated compiler error checklist (MSBuild prints each error twice)
+                # Extract deduplicated compiler error & failing test checklist
                 raw_err_lines = [
                     ln.strip()
                     for ln in build_output.splitlines()
-                    if ": error " in ln.lower() or ln.strip().startswith("- Missing:")
+                    if ": error " in ln.lower()
+                    or ln.strip().startswith("- Missing:")
+                    or ln.strip().startswith("Failed ")
+                    or ln.strip().startswith("FAILED ")
+                    or "Expected " in ln
+                    or "AssertionError" in ln
                 ]
                 unique_errors = list(dict.fromkeys(raw_err_lines))
                 error_checklist = (

@@ -43,8 +43,8 @@
       }
     },
     "gemini": {
-      "default_model": "gemini-flash-lite-latest",
-      "fallback_model": "gemini-flash-latest",
+      "default_model": "gemini-3.5-flash-lite",
+      "fallback_model": "gemini-flash-lite-latest",
       "available_models": [
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
@@ -179,33 +179,33 @@
   "agent_assignments": {
     "AGENT_1": {
       "provider": "gemini",
-      "model": "gemini-flash-lite-latest",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-latest"
+      "fallback_model": "gemini-flash-lite-latest"
     },
     "AGENT_2": {
       "provider": "gemini",
-      "model": "gemini-flash-latest",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
       "fallback_model": "gemini-flash-lite-latest"
     },
     "AGENT_3": {
       "provider": "gemini",
-      "model": "gemini-flash-latest",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
       "fallback_model": "gemini-flash-lite-latest"
     },
     "AGENT_4": {
       "provider": "gemini",
-      "model": "gemini-flash-lite-latest",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-latest"
+      "fallback_model": "gemini-flash-lite-latest"
     },
     "AGENT_5": {
       "provider": "gemini",
-      "model": "gemini-flash-lite-latest",
+      "model": "gemini-3.5-flash-lite",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-flash-latest"
+      "fallback_model": "gemini-flash-lite-latest"
     }
   }
 }

@@ -151,7 +151,7 @@ class LiteLLMAdapter(ILLMGateway):
             "messages": messages_payload,
             "api_key": api_key,
             "temperature": request.temperature,
-            "timeout": max(request.timeout_seconds, 180.0),
+            "timeout": min(max(request.timeout_seconds, 75.0), 120.0),
         }
 
         if settings.CUSTOM_LLM_API_BASE:
@@ -274,12 +274,13 @@ class LiteLLMAdapter(ILLMGateway):
 
             except litellm.Timeout as exc:
                 clean_msg = self._redact_secrets(str(exc))
+                timeout_attempts = min(max_attempts, 2)
                 last_exception = LLMTimeoutError(
                     provider=request.provider.value,
                     model=model_name,
-                    message=f"Request timed out (attempt {attempts}/{max_attempts}): {clean_msg}",
+                    message=f"Request timed out (attempt {attempts}/{timeout_attempts}): {clean_msg}",
                 )
-                if attempts < max_attempts:
+                if attempts < timeout_attempts:
                     await asyncio.sleep(0.5 * attempts)
                     continue
                 break

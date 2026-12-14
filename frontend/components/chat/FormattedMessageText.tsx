@@ -17,7 +17,7 @@ function parseInline(text: string): React.ReactNode[] {
           href={linkMatch[2]}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/40 underline-offset-2 transition-colors"
+          className="text-zinc-100 hover:text-white underline decoration-zinc-500 underline-offset-2 transition-colors"
         >
           {linkMatch[1]}
         </a>
@@ -26,7 +26,7 @@ function parseInline(text: string): React.ReactNode[] {
 
     if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
       return (
-        <strong key={i} className="font-semibold text-white">
+        <strong key={i} className="font-semibold text-zinc-100">
           {part.slice(2, -2)}
         </strong>
       );
@@ -37,10 +37,10 @@ function parseInline(text: string): React.ReactNode[] {
       const isPass = inner === "PASSED" || inner.startsWith("PASSED (") || inner.startsWith("VERIFIED");
       const isFail = inner === "FAILED" || inner.startsWith("FAILED (") || inner === "CRITICAL" || inner === "HIGH";
       const badgeTone = isPass
-        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30 font-semibold"
+        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/25 font-medium"
         : isFail
-        ? "bg-rose-500/15 text-rose-300 border-rose-500/30 font-semibold"
-        : "bg-slate-800/90 text-cyan-300 border-slate-700/60";
+        ? "bg-rose-500/15 text-rose-300 border-rose-500/25 font-medium"
+        : "bg-white/[0.06] text-zinc-200 border-white/[0.09]";
       return (
         <code
           key={i}
@@ -53,7 +53,7 @@ function parseInline(text: string): React.ReactNode[] {
 
     if (part.startsWith("*") && part.endsWith("*") && part.length >= 3) {
       return (
-        <em key={i} className="italic text-slate-400 text-[12px]">
+        <em key={i} className="italic text-zinc-400 text-[12px]">
           {part.slice(1, -1)}
         </em>
       );
@@ -93,7 +93,6 @@ export function FormattedMessageText({ text }: { text: string }) {
       continue;
     }
 
-    // Fenced code block
     if (trimmed.startsWith("```")) {
       const codeLines: string[] = [];
       i += 1;
@@ -105,7 +104,7 @@ export function FormattedMessageText({ text }: { text: string }) {
       blocks.push(
         <pre
           key={`code-${i}`}
-          className="my-2 p-3 rounded-lg bg-[#080c15] border border-slate-800/90 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-56 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words"
+          className="my-2 p-3 rounded-lg bg-[#0a0b0e] border border-white/[0.08] text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-56 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words"
         >
           {codeLines.join("\n")}
         </pre>
@@ -113,7 +112,6 @@ export function FormattedMessageText({ text }: { text: string }) {
       continue;
     }
 
-    // Markdown table
     if (
       trimmed.startsWith("|") &&
       i + 1 < lines.length &&
@@ -129,23 +127,23 @@ export function FormattedMessageText({ text }: { text: string }) {
       blocks.push(
         <div
           key={`tbl-${i}`}
-          className="my-2.5 overflow-x-auto rounded-lg border border-slate-800/90 bg-[#090d16]"
+          className="my-2.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#0e0f13]"
         >
           <table className="w-full text-left border-collapse text-[11.5px]">
             <thead>
-              <tr className="bg-slate-900/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+              <tr className="bg-white/[0.03] text-[10px] uppercase tracking-wider text-zinc-400 border-b border-white/[0.08]">
                 {headers.map((h, hIdx) => (
-                  <th key={hIdx} className="py-2 px-2.5 font-semibold whitespace-nowrap">
+                  <th key={hIdx} className="py-2 px-2.5 font-medium whitespace-nowrap">
                     {parseInline(h)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-white/[0.06]">
               {rows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-slate-800/30 transition-colors">
+                <tr key={rIdx} className="hover:bg-white/[0.02] transition-colors">
                   {row.map((cell, cIdx) => (
-                    <td key={cIdx} className="py-2 px-2.5 text-slate-300 align-top leading-snug">
+                    <td key={cIdx} className="py-2 px-2.5 text-zinc-300 align-top leading-snug">
                       {parseInline(cell)}
                     </td>
                   ))}
@@ -158,19 +156,17 @@ export function FormattedMessageText({ text }: { text: string }) {
       continue;
     }
 
-    // Horizontal rule
     if (/^-{3,}$/.test(trimmed)) {
-      blocks.push(<hr key={`hr-${i}`} className="border-slate-800/80 my-2.5" />);
+      blocks.push(<hr key={`hr-${i}`} className="border-white/[0.08] my-2.5" />);
       i += 1;
       continue;
     }
 
-    // Blockquote / Callout
     if (trimmed.startsWith("> ")) {
       blocks.push(
         <div
           key={`bq-${i}`}
-          className="my-1.5 border-l-2 border-cyan-500/60 bg-cyan-950/20 px-3 py-1.5 rounded-r-lg text-[12px] text-slate-200"
+          className="my-1.5 border-l-2 border-zinc-500 bg-white/[0.03] px-3 py-1.5 rounded-r-md text-[12px] text-zinc-300"
         >
           {parseInline(trimmed.slice(2))}
         </div>
@@ -179,10 +175,9 @@ export function FormattedMessageText({ text }: { text: string }) {
       continue;
     }
 
-    // Headings
     if (trimmed.startsWith("#### ")) {
       blocks.push(
-        <h5 key={`h4-${i}`} className="font-semibold text-slate-200 text-[12px] uppercase tracking-wider mt-3 mb-1.5">
+        <h5 key={`h4-${i}`} className="font-semibold text-zinc-200 text-[12px] uppercase tracking-wider mt-3 mb-1.5">
           {parseInline(trimmed.slice(5))}
         </h5>
       );
@@ -191,7 +186,7 @@ export function FormattedMessageText({ text }: { text: string }) {
     }
     if (trimmed.startsWith("### ")) {
       blocks.push(
-        <h4 key={`h3-${i}`} className="font-semibold text-white text-[13.5px] mt-2 mb-1 tracking-tight">
+        <h4 key={`h3-${i}`} className="font-semibold text-zinc-100 text-[13.5px] mt-2 mb-1 tracking-tight">
           {parseInline(trimmed.slice(4))}
         </h4>
       );
@@ -200,7 +195,7 @@ export function FormattedMessageText({ text }: { text: string }) {
     }
     if (trimmed.startsWith("## ")) {
       blocks.push(
-        <h3 key={`h2-${i}`} className="font-bold text-white text-[14px] mt-2.5 mb-1 tracking-tight">
+        <h3 key={`h2-${i}`} className="font-semibold text-zinc-100 text-[14px] mt-2.5 mb-1 tracking-tight">
           {parseInline(trimmed.slice(3))}
         </h3>
       );
@@ -208,26 +203,24 @@ export function FormattedMessageText({ text }: { text: string }) {
       continue;
     }
 
-    // Numbered list item
     const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
     if (numMatch) {
       blocks.push(
         <div key={`ol-${i}`} className="flex items-start gap-2 ml-1 py-0.5">
-          <span className="text-[11px] font-mono font-semibold text-cyan-400 bg-cyan-950/60 border border-cyan-500/30 rounded px-1.5 py-0.2 shrink-0 mt-0.5">
+          <span className="text-[11px] font-mono text-zinc-400 bg-white/[0.05] border border-white/[0.08] rounded px-1.5 py-0.2 shrink-0 mt-0.5">
             {numMatch[1]}
           </span>
-          <div className="flex-1 text-slate-200">{parseInline(numMatch[2])}</div>
+          <div className="flex-1 text-zinc-300">{parseInline(numMatch[2])}</div>
         </div>
       );
       i += 1;
       continue;
     }
 
-    // Bullet list item
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
       blocks.push(
         <div key={`ul-${i}`} className="flex items-start gap-2 ml-1">
-          <span className="text-cyan-500/70 select-none mt-0.5">&bull;</span>
+          <span className="text-zinc-500 select-none mt-0.5">&bull;</span>
           <div className="flex-1">{parseInline(trimmed.slice(2))}</div>
         </div>
       );
@@ -242,7 +235,7 @@ export function FormattedMessageText({ text }: { text: string }) {
   }
 
   return (
-    <div className="space-y-1 text-slate-200 leading-relaxed text-[13px] break-words">
+    <div className="space-y-1 text-zinc-300 leading-relaxed text-[13px] break-words">
       {blocks}
     </div>
   );

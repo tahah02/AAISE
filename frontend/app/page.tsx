@@ -99,6 +99,50 @@ export default function WorkspacePage() {
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
   const [liveQaRuns, setLiveQaRuns] = useState<AnalyticsQARunItem[]>([]);
   const [quickTelemetry, setQuickTelemetry] = useState<AnalyticsOverview | null>(null);
+  const [leftWidth, setLeftWidth] = useState<number>(248);
+  const [rightWidth, setRightWidth] = useState<number>(400);
+  const [showLeftSidebar, setShowLeftSidebar] = useState<boolean>(true);
+  const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
+  const [resizingPane, setResizingPane] = useState<"left" | "right" | null>(null);
+
+  useEffect(() => {
+    try {
+      const savedLeft = Number(localStorage.getItem("aaise_left_width"));
+      if (Number.isFinite(savedLeft) && savedLeft >= 180 && savedLeft <= 420) {
+        setLeftWidth(savedLeft);
+      }
+      const savedRight = Number(localStorage.getItem("aaise_right_width"));
+      if (Number.isFinite(savedRight) && savedRight >= 280 && savedRight <= 720) {
+        setRightWidth(savedRight);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!resizingPane) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      if (resizingPane === "left") {
+        const next = Math.min(420, Math.max(180, e.clientX - 48));
+        setLeftWidth(next);
+      } else {
+        const next = Math.min(720, Math.max(280, window.innerWidth - e.clientX));
+        setRightWidth(next);
+      }
+    };
+    const handleMouseUp = () => {
+      setResizingPane(null);
+      try {
+        localStorage.setItem("aaise_left_width", String(leftWidth));
+        localStorage.setItem("aaise_right_width", String(rightWidth));
+      } catch {}
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [resizingPane, leftWidth, rightWidth]);
 
   const [viewingFile, setViewingFile] = useState<{ path: string; content: string } | null>(null);
 
@@ -162,6 +206,10 @@ export default function WorkspacePage() {
   const [activeFeedbackApprovalId, setActiveFeedbackApprovalId] = useState<string | null>(null);
 
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+  const [createProjectError, setCreateProjectError] = useState<string | null>(null);
 
   const [selectedAgent, setSelectedAgent] = useState<{ id: string; name: string; color: string }>({
 
@@ -395,27 +443,31 @@ export default function WorkspacePage() {
     }
   };
 
-  const handleCreateProject = async () => {
+  const handleCreateProject = () => {
+    setNewProjectName(`Project ${projects.length + 1}`);
+    setCreateProjectError(null);
+    setShowCreateProjectModal(true);
+    setShowProjectMenu(false);
+  };
+
+  const handleConfirmCreateProject = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const defaultName = `Project ${projects.length + 1}`;
-    let name: string | null = null;
+    const finalName = newProjectName.trim() || defaultName;
+    setIsCreatingProject(true);
+    setCreateProjectError(null);
     try {
-      name = prompt("Enter project name:", defaultName);
-    } catch {
-      name = defaultName;
-    }
-    if (name !== null) {
-      const finalName = name.trim() || defaultName;
-      try {
-        const freshDefaults = { agent1: true, agent2: true, agent3: true, agent4: true, agent5: true };
-        const p = await createProject(finalName, undefined, undefined, undefined, freshDefaults);
-        setAgentToggles(freshDefaults);
-        setProjects((prev) => [p, ...prev]);
-        handleSelectProject(p);
-        setShowProjectMenu(false);
-      } catch (err: any) {
-        console.error("Create project failed:", err);
-        alert("Could not connect to backend API: " + (err?.message || "Server unreachable."));
-      }
+      const freshDefaults = { agent1: true, agent2: true, agent3: true, agent4: true, agent5: true };
+      const p = await createProject(finalName, undefined, undefined, undefined, freshDefaults);
+      setAgentToggles(freshDefaults);
+      setProjects((prev) => [p, ...prev]);
+      handleSelectProject(p);
+      setShowCreateProjectModal(false);
+    } catch (err: any) {
+      console.error("Create project failed:", err);
+      setCreateProjectError(err?.message || "Could not connect to backend API (port 8081).");
+    } finally {
+      setIsCreatingProject(false);
     }
   };
 
@@ -1093,9 +1145,12 @@ export default function WorkspacePage() {
 
   return (
 
-    <div className="flex h-screen w-screen bg-[#07090e] text-slate-200 overflow-hidden text-[13px]">
+    <div
+      className={`flex h-screen w-screen bg-[#0d0e11] text-zinc-200 overflow-hidden text-[13px] ${
+        resizingPane ? "select-none cursor-col-resize" : ""
+      }`}
+    >
 
-      {/* 1. LEFT-MOST ICON NAVIGATION BAR */}
       <ActivityBar
         activeNavView={activeNavView}
         setActiveNavView={setActiveNavView}
@@ -1108,9 +1163,7 @@ export default function WorkspacePage() {
         onOpenConfig={() => setShowConfigModal(true)}
       />
 
-      {/* MAIN CONTAINER */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* TOP HEADER BAR */}
         <TopHeader
           projects={projects}
           selectedProject={selectedProject}
@@ -1127,26 +1180,50 @@ export default function WorkspacePage() {
           isStartingRun={isStartingRun}
           onRunProject={handleRunProject}
           onStopProject={handleStopProject}
+          showLeftSidebar={showLeftSidebar}
+          onToggleLeftSidebar={() => setShowLeftSidebar((v) => !v)}
+          showRightPanel={showRightPanel}
+          onToggleRightPanel={() => setShowRightPanel((v) => !v)}
         />
 
-        {/* 3-COLUMN WORKSPACE BODY */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
 
-        <div className="flex-1 flex min-h-0 divide-x divide-slate-800/70">
+          {showLeftSidebar && (
+            <>
+              <div style={{ width: leftWidth }} className="shrink-0 h-full overflow-hidden">
+                <ProjectSidebar
+                  projects={projects}
+                  selectedProject={selectedProject}
+                  agentToggles={agentToggles}
+                  onSelectProject={handleSelectProject}
+                  onDeleteProject={handleDeleteProject}
+                  onCreateProject={handleCreateProject}
+                  onOpenConfigModal={() => setShowConfigModal(true)}
+                />
+              </div>
+              <div
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setResizingPane("left");
+                }}
+                onDoubleClick={() => {
+                  setLeftWidth(248);
+                  try { localStorage.setItem("aaise_left_width", "248"); } catch {}
+                }}
+                title="Drag to resize sidebar (double-click to reset)"
+                className="w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize group flex items-center justify-center"
+              >
+                <div
+                  className={`w-[1px] h-full transition-colors ${
+                    resizingPane === "left"
+                      ? "bg-zinc-400"
+                      : "bg-white/[0.07] group-hover:bg-zinc-500/80"
+                  }`}
+                />
+              </div>
+            </>
+          )}
 
-          {/* COLUMN 1: LEFT SIDEBAR */}
-          <ProjectSidebar
-            projects={projects}
-            selectedProject={selectedProject}
-            agentToggles={agentToggles}
-            onSelectProject={handleSelectProject}
-            onDeleteProject={handleDeleteProject}
-            onCreateProject={handleCreateProject}
-            onOpenConfigModal={() => setShowConfigModal(true)}
-          />
-
-
-
-          {/* COLUMN 2: CENTER CHAT */}
           <ChatPanel
             messages={messages}
             streamStatus={streamStatus}
@@ -1177,183 +1254,136 @@ export default function WorkspacePage() {
             onSubmitClarification={(answer) => handleSendMessage(undefined, answer)}
           />
 
-          {/* COLUMN 3: RIGHT PANEL */}
-
-          <div className="w-96 shrink-0 flex flex-col bg-[#0a0d15] overflow-hidden">
-
-            <div className="h-10 shrink-0 border-b border-slate-800/80 flex items-center justify-between px-2 text-[12px]">
-
-              <div className="flex items-center gap-1">
-
-                <button
-
-                  onClick={() => setActiveTab("artifacts")}
-
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-
-                    activeTab === "artifacts"
-
-                      ? "bg-[#141b2b] text-cyan-400 border border-cyan-500/30"
-
-                      : "text-slate-400 hover:text-slate-200"
-
+          {showRightPanel && (
+            <>
+              <div
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setResizingPane("right");
+                }}
+                onDoubleClick={() => {
+                  setRightWidth(400);
+                  try { localStorage.setItem("aaise_right_width", "400"); } catch {}
+                }}
+                title="Drag to resize inspector (double-click to reset)"
+                className="w-[5px] -mx-[2px] z-20 shrink-0 cursor-col-resize group flex items-center justify-center"
+              >
+                <div
+                  className={`w-[1px] h-full transition-colors ${
+                    resizingPane === "right"
+                      ? "bg-zinc-400"
+                      : "bg-white/[0.07] group-hover:bg-zinc-500/80"
                   }`}
-
-                >
-
-                  Artifacts ({artifacts.length})
-
-                </button>
-
-                <button
-
-                  onClick={() => {
-
-                    setActiveTab("diff");
-
-                    if (selectedProject?.id) {
-
-                      fetchProjectDiff(selectedProject.id).then((d) => setCodeDiff(d));
-
-                    }
-
-                  }}
-
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-
-                    activeTab === "diff"
-
-                      ? "bg-[#141b2b] text-cyan-400 border border-cyan-500/30"
-
-                      : "text-slate-400 hover:text-slate-200"
-
-                  }`}
-
-                >
-
-                  Code Diff
-
-                </button>
-
-                <button
-
-                  onClick={() => setActiveTab("tests")}
-
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-
-                    activeTab === "tests"
-
-                      ? "bg-[#141b2b] text-cyan-400 border border-cyan-500/30"
-
-                      : "text-slate-400 hover:text-slate-200"
-
-                  }`}
-
-                >
-
-                  Test Results
-
-                </button>
-
-                <button
-
-                  onClick={() => setActiveTab("security")}
-
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-
-                    activeTab === "security"
-
-                      ? "bg-[#141b2b] text-cyan-400 border border-cyan-500/30"
-
-                      : "text-slate-400 hover:text-slate-200"
-
-                  }`}
-
-                >
-
-                  Security
-
-                </button>
-
-                <button
-
-                  onClick={() => setActiveTab("telemetry")}
-
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-
-                    activeTab === "telemetry"
-
-                      ? "bg-[#141b2b] text-amber-400 border border-amber-500/30"
-
-                      : "text-slate-400 hover:text-slate-200"
-
-                  }`}
-
-                >
-
-                  Telemetry
-
-                </button>
-
+                />
               </div>
 
+              <div
+                style={{ width: rightWidth }}
+                className="shrink-0 flex flex-col bg-[#121317] overflow-hidden"
+              >
+                <div className="h-10 shrink-0 border-b border-white/[0.07] flex items-center justify-between px-2.5 text-[12px]">
+                  <div className="flex items-center gap-0.5 h-full overflow-x-auto no-scrollbar">
+                    <button
+                      onClick={() => setActiveTab("artifacts")}
+                      className={`h-full px-2.5 flex items-center border-b-2 transition-colors whitespace-nowrap ${
+                        activeTab === "artifacts"
+                          ? "border-zinc-100 text-zinc-100 font-medium"
+                          : "border-transparent text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      Artifacts ({artifacts.length})
+                    </button>
 
+                    <button
+                      onClick={() => {
+                        setActiveTab("diff");
+                        if (selectedProject?.id) {
+                          fetchProjectDiff(selectedProject.id).then((d) => setCodeDiff(d));
+                        }
+                      }}
+                      className={`h-full px-2.5 flex items-center border-b-2 transition-colors whitespace-nowrap ${
+                        activeTab === "diff"
+                          ? "border-zinc-100 text-zinc-100 font-medium"
+                          : "border-transparent text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      Code Diff
+                    </button>
 
-              {selectedProject && (
+                    <button
+                      onClick={() => setActiveTab("tests")}
+                      className={`h-full px-2.5 flex items-center border-b-2 transition-colors whitespace-nowrap ${
+                        activeTab === "tests"
+                          ? "border-zinc-100 text-zinc-100 font-medium"
+                          : "border-transparent text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      Tests
+                    </button>
 
-                <a
+                    <button
+                      onClick={() => setActiveTab("security")}
+                      className={`h-full px-2.5 flex items-center border-b-2 transition-colors whitespace-nowrap ${
+                        activeTab === "security"
+                          ? "border-zinc-100 text-zinc-100 font-medium"
+                          : "border-transparent text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      Security
+                    </button>
 
-                  href={getProjectDownloadUrl(selectedProject.id)}
+                    <button
+                      onClick={() => setActiveTab("telemetry")}
+                      className={`h-full px-2.5 flex items-center border-b-2 transition-colors whitespace-nowrap ${
+                        activeTab === "telemetry"
+                          ? "border-zinc-100 text-zinc-100 font-medium"
+                          : "border-transparent text-zinc-500 hover:text-zinc-200"
+                      }`}
+                    >
+                      Telemetry
+                    </button>
+                  </div>
 
-                  download
+                  {selectedProject && (
+                    <a
+                      href={getProjectDownloadUrl(selectedProject.id)}
+                      download
+                      title="Download Project ZIP"
+                      className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.06] transition shrink-0 ml-1"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
 
-                  title="Download Project ZIP"
-
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800/60 transition"
-
-                >
-
-                  <Download className="h-4 w-4" />
-
-                </a>
-
-              )}
-
-            </div>
-
-
-
-            {/* Panel Content */}
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-
-              {activeTab === "diff" ? (
-                <DiffViewer codeDiff={codeDiff} availableBranches={availableBranches} />
-              ) : activeTab === "artifacts" ? (
-                <ArtifactViewer
-                  viewingFile={viewingFile}
-                  setViewingFile={setViewingFile}
-                  artifacts={artifacts}
-                  handleOpenArtifact={handleOpenArtifact}
-                />
-              ) : activeTab === "tests" ? (
-                <TestResultsTable
-                  messages={messages}
-                  liveQaRuns={liveQaRuns}
-                  setShowAnalyticsModal={setShowAnalyticsModal}
-                />
-              ) : activeTab === "security" ? (
-                <SecurityReportTable messages={messages} />
-              ) : activeTab === "telemetry" ? (
-                <TelemetryPanel
-                  quickTelemetry={quickTelemetry}
-                  setShowAnalyticsModal={setShowAnalyticsModal}
-                />
-              ) : null}
-
-            </div>
-
-          </div>
+                <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                  {activeTab === "diff" ? (
+                    <DiffViewer codeDiff={codeDiff} availableBranches={availableBranches} />
+                  ) : activeTab === "artifacts" ? (
+                    <ArtifactViewer
+                      viewingFile={viewingFile}
+                      setViewingFile={setViewingFile}
+                      artifacts={artifacts}
+                      handleOpenArtifact={handleOpenArtifact}
+                    />
+                  ) : activeTab === "tests" ? (
+                    <TestResultsTable
+                      messages={messages}
+                      liveQaRuns={liveQaRuns}
+                      setShowAnalyticsModal={setShowAnalyticsModal}
+                    />
+                  ) : activeTab === "security" ? (
+                    <SecurityReportTable messages={messages} />
+                  ) : activeTab === "telemetry" ? (
+                    <TelemetryPanel
+                      quickTelemetry={quickTelemetry}
+                      setShowAnalyticsModal={setShowAnalyticsModal}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            </>
+          )}
 
         </div>
 
@@ -1379,6 +1409,88 @@ export default function WorkspacePage() {
         projects={projects}
         selectedProjectId={selectedProject?.id || null}
       />
+
+      {showCreateProjectModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => !isCreatingProject && setShowCreateProjectModal(false)}
+        >
+          <form
+            onSubmit={handleConfirmCreateProject}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#121317] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="h-7 w-7 rounded-lg bg-white/[0.06] border border-white/[0.09] flex items-center justify-center text-zinc-200">
+                  <Plus className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-zinc-100 font-medium text-[14px]">New Project</h3>
+                  <p className="text-zinc-500 text-[11px]">Create an isolated workspace for your app</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateProjectModal(false)}
+                disabled={isCreatingProject}
+                className="text-zinc-500 hover:text-zinc-100 p-1 rounded-lg hover:bg-white/[0.06] transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+                  Project Name
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newProjectName}
+                  onChange={(e) => setNewProjectName(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  placeholder={`Project ${projects.length + 1}`}
+                  disabled={isCreatingProject}
+                  className="w-full bg-[#0d0e11] border border-white/[0.1] focus:border-zinc-400 focus:outline-none rounded-lg px-3 py-2 text-[13px] text-zinc-100 placeholder:text-zinc-600 transition"
+                />
+              </div>
+
+              {createProjectError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-[11.5px]">
+                  {createProjectError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/[0.07] bg-[#111216] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateProjectModal(false)}
+                disabled={isCreatingProject}
+                className="px-3 py-1.5 rounded-lg border border-white/[0.1] text-zinc-300 hover:text-zinc-100 hover:bg-white/[0.05] text-[12px] transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isCreatingProject}
+                className="px-4 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-[12px] flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+              >
+                {isCreatingProject ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Creating...</span>
+                  </>
+                ) : (
+                  <span>Create Project</span>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
     </div>
 

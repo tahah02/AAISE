@@ -302,6 +302,11 @@ class PreLLMGuardrailService:
             ),
         }
 
+        if agent_key == "agent3" and re.search(
+            r"\b(?:fix|patch|remediat(?:e|ion)|resolve|correct)\b", lower
+        ):
+            return GuardrailResult(passed=True, sanitized_text=user_text)
+
         scores = {
             k: sum(1 for pat in pats if re.search(pat, lower))
             for k, pats in domain_patterns.items()

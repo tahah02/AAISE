@@ -451,3 +451,46 @@ def test_framework_classification_uses_strict_tokens_and_honest_verification_lab
     assert MainCodingAgent._verification_label_for_stack("nextjs") == "Next.js / TypeScript config check (JSON)"
     assert vault.get_coder_prompt_for_framework("internet_app") == vault.MAIN_CODER_PYTHON_PROMPT
     assert vault.get_coder_prompt_for_framework("assets_service") == vault.MAIN_CODER_PYTHON_PROMPT
+
+
+def test_surgical_target_file_lock_extracts_explicit_targets_only_when_constrained():
+    existing = [
+        "Services/TransferValidationService.cs",
+        "Services/FundTransferService.cs",
+        "Controllers/TransfersController.cs",
+    ]
+    locked = MainCodingAgent._extract_explicit_target_files(
+        "Fix UT-05 in TransferValidationService without changing any other files.",
+        existing,
+    )
+    assert locked == {"Services/TransferValidationService.cs"}
+
+    locked_only = MainCodingAgent._extract_explicit_target_files(
+        "In FundTransferService.cs only: run balance check before OTP.",
+        existing,
+    )
+    assert locked_only == {"Services/FundTransferService.cs"}
+
+    unconstrained = MainCodingAgent._extract_explicit_target_files(
+        "Update TransferValidationService and wire TransfersController.",
+        existing,
+    )
+    assert unconstrained == set()
+
+
+def test_unit_test_regression_check_catches_python_pytest_failures_and_passes_when_fixed(tmp_path):
+    (tmp_path / "calc.py").write_text("def fee(): return 25\n", encoding="utf-8")
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_calc.py").write_text(
+        "from calc import fee\ndef test_fee(): assert fee() == 50\n", encoding="utf-8"
+    )
+
+    agent = MainCodingAgent(resolver=LLMProviderResolver(litellm_adapter=FakeCoderLLMAdapter()), git_service=None)
+    ok_fail, out_fail = agent._execute_unit_test_regression_check(str(tmp_path), "PYTHON_FASTAPI")
+    assert ok_fail is False
+    assert "assert 25 == 50" in out_fail
+
+    (tmp_path / "calc.py").write_text("def fee(): return 50\n", encoding="utf-8")
+    ok_pass, _ = agent._execute_unit_test_regression_check(str(tmp_path), "PYTHON_FASTAPI")
+    assert ok_pass is True

@@ -17,6 +17,158 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-14] Step 177: Agent 3 Surgical Target-File Lock & Unit-Test Regression Gate (`dotnet test` / `pytest`) (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Added `_extract_explicit_target_files()` and enforced a **Surgical Target-File Lock** on attempt 1 of patch mode whenever the user constrains target file(s) (`only`, `without changing any other`, `do not modify any other`, `sirf`), filtering out unrequested overwrites of untouched existing files.
+    - Added `_execute_unit_test_regression_check()` running `dotnet test --no-build` (for `.NET`) or `pytest -q` (for `Python`) immediately after build verification inside Agent 3's self-healing loop, feeding any unit-test assertion regression (`Failed `, `Expected `, `AssertionError`) back to Agent 3 before handing off to Agent 4.
+  - `tests/unit/test_main_coder_agent.py`: Added `test_surgical_target_file_lock_extracts_explicit_targets_only_when_constrained` and `test_unit_test_regression_check_catches_python_pytest_failures_and_passes_when_fixed`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_main_coder_agent.py tests/unit/test_brownfield_guard.py -v`: **16 passed in 11.22s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 176: Fix `QA_VERIFICATION` Request Changes Routing (Agent 3 Fix → Agent 4 Retest) (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/orchestration/graph_builder.py`: Updated `route_entry()` so resuming `QA_VERIFICATION` with `qa_approval_comments` routes to `main_coder` first (when Agent 3 is enabled) instead of re-running `qa_engineer` on unchanged code.
+  - `src/application/orchestration/orchestrator_service.py`: Populated `qa_approval_comments` in `initial_state` on `is_qa_revision`, prevented `code_node` from bypassing execution when `qa_approval_comments` is present, and loaded open `DefectORM` records alongside user revision comments before automatically advancing to Agent 4 retesting.
+  - `tests/unit/test_graph_builder.py`: Added `test_qa_verification_request_changes_runs_coder_then_qa`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_graph_builder.py tests/unit/test_modular_mode.py -v`: **30 passed in 3.93s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 175: Fix Agent 3 Boundary Guardrail for QA Defect & Security Remediations (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/pre_llm_guardrail.py`: Updated `evaluate_agent_boundary()` so `target_agent == "agent3"` always allows code remediation requests (`fix`, `patch`, `remediate`, `resolve`, `correct`), preventing false refusals when clicking **`Fix Defects with A3 Coder`** or **`Remediate Security Findings`**.
+  - `tests/unit/test_modular_mode.py`: Extended `test_agent_boundary_refusal_exposes_recommended_agent` to assert Agent 3 accepts both QA defect fixes and Security vulnerability remediations.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_guardrails_redteam.py -v`: **17 passed in 4.02s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 174: Fix Run-Project Intent Hijacking (`Run A4 QA` / Tracebacks / `"ui"` Substring) & Install `greenlet`/`aiosqlite` (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`:
+    - Resolved `solo_agent` before `handle_project_execution_intent()` in both `/start` and `/start-multipart` and bypassed `handle_project_execution_intent()` whenever `solo_agent` is set so Modular Mode buttons (`Run A4 QA`, `Run A5 Security`, etc.) are never hijacked as project launch commands.
+    - Guarded `handle_project_execution_intent()` against long prompts (>160 chars) and error/traceback/fix/test/security prompts, and replaced the substring `"ui"` check (which falsely matched `"requires"`) with word-boundary regex `\b(?:frontend|ui|client|next\.?js)\b`.
+  - `.venv`: Installed `greenlet==3.5.6` and `aiosqlite==0.22.1` so generated async SQLAlchemy FastAPI apps launch cleanly.
+  - `tests/unit/test_modular_mode.py`: Added `test_handle_project_execution_intent_does_not_hijack_qa_or_tracebacks`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -c "import greenlet, aiosqlite; from sqlalchemy.ext.asyncio import create_async_engine; print('OK:', greenlet.__version__, aiosqlite.__version__)"`: `OK: 3.5.6 0.22.1`.
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py -v`: **8 passed in 6.55s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 173: Full-Fledged Agent 1 Standalone Document Modes (`SRS`, `BRD`, `HLD`, `LLD`, `PRD`, `API Spec`) & SRS → TDD Handoff (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`: Added `detect_requested_standalone_doc()` and `DocumentationReviewerAgent._execute_standalone_doc()` supporting standalone generation and revision of `docs/SRS.md`, `docs/BRD.md`, `docs/HLD.md`, `docs/LLD.md`, `docs/PRD.md`, and `docs/API_SPEC.md` (persisted to workspace + `ProjectFileORM`). In standard TDD + Test Spec mode, Agent 1 now auto-ingests any existing `docs/SRS.md` / `docs/BRD.md` / `docs/PRD.md` from workspace so SRS → TDD translation is lossless.
+  - `src/domain/workflow_state.py` & `src/infrastructure/orchestration/graph_builder.py`: Added `standalone_doc` state field and stopped `route_after_spec_approval` cleanly at `END` after standalone doc generation.
+  - `src/application/orchestration/orchestrator_service.py`: Updated `doc_node` to report standalone doc generation cleanly and updated `build_solo_next_agent_suggestions()` to offer **`Generate TDD & Test Spec (from <DOC>)`** and **`Request Changes (Revise <DOC>)`** right after standalone doc creation.
+  - `src/api/routes/workflow.py`: Skipped unnecessary Tech Stack clarification for standalone business/requirements docs (`SRS`, `BRD`, `PRD`) and mapped standalone doc types to `docs/<filename>` in `get_project_artifacts()`.
+  - `tests/unit/test_doc_reviewer_agent.py`: Added `test_detect_requested_standalone_doc_distinguishes_srs_from_tdd` and `test_doc_reviewer_generates_standalone_srs_then_tdd_from_srs`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_doc_reviewer_agent.py tests/unit/test_modular_mode.py tests/unit/test_graph_builder.py -v`: **32 passed in 11.00s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 172: Modular Mode Spec Revision Button & Solo Agent 2 False-Warning Fix (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Added clickable **`Request Changes (Revise Specs)`** suggestion (`agentId: "agent1"`) to `build_solo_next_agent_suggestions()` after Agent 1 completes in Modular Mode, and guarded the `"Agent 2 is currently OFF"` warning in `doc_node` with `elif not solo_agent:` so solo `A1` runs do not emit false warnings when Agent 2 is enabled in project config.
+  - `tests/unit/test_modular_mode.py`: Updated `test_solo_next_agent_suggestions_cover_all_five_agents` to verify the `Request Changes (Revise Specs)` suggestion.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py -v`: **7 passed in 10.30s** (exit code 0).
+
+---
+
+### [2026-12-14] Step 171: New Project Modal, LLM Timeout Cap & Failed Workflow Status Persistence (Completed)
+- **Implemented Changes**:
+  - `frontend/app/page.tsx` & `frontend/components/sidebar/ProjectSidebar.tsx`: Replaced native `window.prompt()` / `alert()` with an Antigravity-styled **New Project Modal** (`showCreateProjectModal`) with auto-focused input and inline backend error reporting.
+  - `src/infrastructure/llm/litellm_adapter.py`: Reduced forced per-attempt timeout from `180s` to `75s` (clamped `75–120s`) and capped `litellm.Timeout` retries to `2` attempts before fallback, preventing 9-minute silent hangs when an upstream LLM stalls.
+  - `src/api/routes/workflow.py`: Updated `_run_orchestrator_job` exception handler to mark `WorkflowRunORM.status = "FAILED"` on unhandled errors so failed runs never remain stuck as `RUNNING` in DB/UI; cleaned stuck Project 27 run (`fba71219c6a54bd79f5b2fde43e5168f`).
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 errors).
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_guardrails_redteam.py -v`: **16 passed in 3.88s**.
+
+---
+
+### [2026-12-14] Step 170: Antigravity-Style UI Redesign — Step 3 (Right Inspector Panes & Modals Neutral-Graphite Polish) (Completed)
+- **Implemented Changes**:
+  - `frontend/components/panes/ArtifactViewer.tsx`, `DiffViewer.tsx`, `TestResultsTable.tsx`, `SecurityReportTable.tsx`, `TelemetryPanel.tsx`: Restyled all 5 Right Inspector panes to Antigravity neutral-graphite surfaces (`#16181d` / `#0e0f13` / `#0b0c0f` with `border-white/[0.07]` hairlines and clean monochrome controls).
+  - `frontend/components/AgentConfigModal.tsx`: Restyled topology configuration modal to `#121317` / `#16181d` neutral-graphite with crisp white `Save Changes` primary action.
+  - `frontend/components/AnalyticsDashboardModal.tsx`: Restyled observability portal shell, header, project filter, Antigravity underline tab bar, and KPI/provider cards to `#121317` / `#16181d` neutral-graphite dark IDE tokens.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-14] Step 169: Antigravity-Style UI Redesign — Step 2 (Open-Canvas Chat Stream, Composer & Interactive Cards) (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/ChatPanel.tsx`: Restyled conversation stream to Antigravity neutral-graphite open-canvas (`#0d0e11` background, centered `max-w-3xl` stream, subtle `#16181d` / `#121317` surfaces with `border-white/[0.07]`), floating rounded-2xl composer with high-contrast white primary Send button, neutral segmented Unified/Modular toggle, clean solo-agent pills, and streamlined Stop button (shown only while active).
+  - `frontend/components/chat/ApprovalCard.tsx`: Restyled human-in-the-loop approval gates (`APPROVED`, `REJECTED`, pending) to calm neutral-graphite cards with crisp white primary `Approve & Continue` action and clean inline revision input.
+  - `frontend/components/chat/ClarificationCard.tsx`: Restyled technical preferences form with high-contrast white active presets and neutral dark inputs.
+  - `frontend/components/chat/FormattedMessageText.tsx`: Restyled markdown code blocks, tables, inline badges, blockquotes, and lists to neutral-graphite dark IDE tones.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-14] Step 168: Antigravity-Style UI Redesign — Step 1 (Neutral Graphite Shell, Collapsible Panels & Resizable Panes) (Completed)
+- **Implemented Changes**:
+  - `frontend/app/globals.css`: Updated theme tokens and scrollbars to Antigravity neutral-graphite dark palette (`#0d0e11`, `#121317`, `#16181d`, `rgba(255,255,255,0.07)` hairline dividers).
+  - `frontend/components/layout/ActivityBar.tsx`: Restyled to sleek `w-12` `#111216` monochrome IDE rail.
+  - `frontend/components/layout/TopHeader.tsx`: Restyled to minimalist `h-11` `#111216` IDE header with `PanelLeft` and `PanelRight` toggle buttons to collapse/expand side panes.
+  - `frontend/components/sidebar/ProjectSidebar.tsx`: Updated to fluid `w-full h-full` layout inside `#121317` with flat project rows, hover-only delete icons (`opacity-0 group-hover:opacity-100`), and compact agent status dots.
+  - `frontend/app/page.tsx`: Implemented draggable `col-resize` splitters between Left Sidebar ↔ Chat (`180–420px`, default `248px`) and Chat ↔ Right Inspector (`280–720px`, default `400px`) with `localStorage` persistence and double-click width reset, wired `showLeftSidebar` / `showRightPanel` toggles, and restyled Right Inspector tabs to Antigravity underline tabs.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: Exited with code 0 (0 TypeScript errors).
+
+---
+
+### [2026-12-14] Step 167: Brownfield Step 4 — Red Team 2 Production Chaos & Legacy-Breaker QA Probes (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/chaos_probes.py`: Created strictly black-box `run_chaos_probes()` executing `CHAOS-01` (Malformed JSON Resilience -> expects `4xx`, fails on `5xx`), `CHAOS-02` (Invalid Resource ID Boundary -> fails on `5xx`), and `CHAOS-03` (Concurrent Burst Stability — 5 simultaneous GET requests detecting race/lock `5xx` crashes).
+  - `src/application/agents/qa_engineer.py`: Wired `run_chaos_probes()` into `_execute_live_http_tests()` (configurable via `AAISE_ENABLE_CHAOS_PROBES=true`, zero source-code access preserved).
+  - `tests/unit/test_chaos_probes.py`: Added tests against ephemeral `ThreadingHTTPServer` verifying resilient `400`/`404`/`200` PASS and `500` crash FAIL detection.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_chaos_probes.py tests/unit/test_qa_engineer_agent.py -v`: **13 passed** (exit code 0).
+
+---
+
+### [2026-12-14] Step 166: Brownfield Step 3 — Red Team 3 Dual-Repo Business Logic & Scope Diff Auditor (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/scope_auditor.py`: Created zero-token deterministic `audit_code_against_tdd()` scanning BOTH `channel-app/` and `mock-vendor-api/` (when present) across C# ASP.NET Core, Python FastAPI, and Next.js API routes, normalizing path parameters (`{id}`, `{id:guid}`, `:id` -> `{param}`), and reporting `matched_routes`, `missing_routes`, `extra_routes`, `score` (`0–100`), and `PASSED` / `DRIFT_DETECTED` status.
+  - `src/application/orchestration/orchestrator_service.py`: Wired `audit_code_against_tdd()` into `coder_node` after successful builds to display the **Red Team 3: Business Logic & Scope Diff Audit** summary in chat and persist `scopeAudit` metadata.
+  - `tests/unit/test_scope_auditor.py`: Added unit tests verifying dual-repo (`channel-app` C# + `mock-vendor-api` FastAPI) 100% pass and missing/out-of-scope route drift detection.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_scope_auditor.py -v`: **2 passed** (exit code 0).
+
+---
+
+### [2026-12-14] Step 165: Brownfield Step 2 — Auto-Maintained Cross-Session Handoff Docs (`STATUS.md`, `TRACKING.md`, `HANDOFF.md`) (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/handoff_writer.py`: Created zero-token `write_project_handoff_docs()` generating/updating `docs/STATUS.md` (phase, framework, commit hashes, approval gate matrix), append-only `docs/TRACKING.md` (chronological execution history), and `docs/HANDOFF.md` (exact stopping point, open defects, and deterministic resume instructions).
+  - `src/application/orchestration/orchestrator_service.py`: Wired `write_project_handoff_docs()` at workflow completion/pause so every project workspace maintains live handoff docs automatically.
+  - `tests/unit/test_handoff_writer.py`: Added unit tests verifying creation, chronological append-only history, and phase-aware resume guidance.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_handoff_writer.py -v`: **1 passed** (exit code 0).
+
+---
+
+### [2026-12-14] Step 164: Brownfield Step 1 — DB/Migration Guard, Dependency Lock, Blast-Radius Cap & Code-DNA Extractor (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/brownfield_guard.py`: Created `BrownfieldGuard` and `extract_codebase_dna()` enforcing:
+    1. **DB & Migration Safety**: Blocks destructive DDL (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `op.drop_*`, `migrationBuilder.Drop*`) unless explicitly authorized in user prompt/TDD, and blocks editing historical migration files (`alembic/versions/*`, `Migrations/*`).
+    2. **Dependency / Pattern Lock**: Detects and blocks unrequested new packages added to existing `requirements.txt`, `package.json`, or `*.csproj` unless mentioned in TDD/prompt.
+    3. **Refactoring Blast-Radius Cap**: Blocks oversized patches touching >`AAISE_MAX_PATCH_FILE_RATIO` (default `60%`) of existing files on brownfield repos unless an explicit rewrite is authorized.
+    4. **Code-DNA Summary**: Extracts existing directory layout, file types, naming convention, migration/test presence, and strict brownfield rules for Agent 3 context.
+  - `src/application/agents/main_coder.py`: Injected `extract_codebase_dna()` into patch-mode prompts and enforced `BrownfieldGuard.enforce_brownfield_patch()` before writing generated files to disk.
+  - `tests/unit/test_brownfield_guard.py`: Added 5 unit tests covering destructive DDL, historical migration lock, unrequested dependency blocking, blast-radius cap, and Code-DNA extraction.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_brownfield_guard.py tests/unit/test_output_guardrail.py tests/unit/test_main_coder_agent.py -v`: **18 passed** (exit code 0).
+
+---
+
 ### [2026-12-11] Step 163: Close Remaining 3 Enterprise Guardrail Gaps (Scoped Keys, Safe Export/Delete & Tool Tracing) (Completed)
 - **Implemented Changes**:
   - `src/ports/llm_gateway.py`, `src/domain/agent_base.py`, & `src/infrastructure/llm/litellm_adapter.py`: Added optional `agent_key` (`AGENT_1`..`AGENT_5`) on `LLMRequest`; `LiteLLMAdapter._get_api_key()` now checks per-agent scoped env keys (e.g., `AGENT_3_GEMINI_API_KEY`) before falling back to shared provider keys, and `_redact_secrets()` masks all `*_API_KEY` env values.

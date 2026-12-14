@@ -694,5 +694,39 @@ def test_solo_agent_mode_runs_only_selected_agent_and_stops(solo_key, expected_n
     assert called == [expected_node]
 
 
+def test_qa_verification_request_changes_runs_coder_then_qa():
+    visited = []
+
+    def coder_fn(state):
+        visited.append("main_coder")
+        return {**state, "current_phase": "DEVELOPMENT", "build_success": True, "qa_approval_comments": None}
+
+    def qa_fn(state):
+        visited.append("qa_engineer")
+        return {**state, "current_phase": "QA_VERIFICATION", "qa_status": "PASSED", "qa_approved": False}
+
+    builder = WorkflowGraphBuilder(
+        main_coder_fn=coder_fn,
+        qa_engineer_fn=qa_fn,
+    )
+    graph = builder.build_graph()
+
+    state: WorkflowState = {
+        "project_id": str(uuid.uuid4()),
+        "workflow_run_id": str(uuid.uuid4()),
+        "user_requirement": "Requested Changes for QA_VERIFICATION: Fix the defects found by QA",
+        "current_phase": "QA_VERIFICATION",
+        "spec_approved": True,
+        "mock_approved": True,
+        "code_approved": True,
+        "qa_approved": False,
+        "qa_approval_comments": "Fix the defects found by QA",
+        "defect_remediation_count": 2,
+        "enabled_agents": {"AGENT_1": True, "AGENT_2": True, "AGENT_3": True, "AGENT_4": True, "AGENT_5": True},
+    }
+    graph.invoke(state)
+    assert visited == ["main_coder", "qa_engineer"]
+
+
 
 
