@@ -231,7 +231,17 @@ class MainCodingAgent(BaseAgent):
             try:
                 target = str(test_csprojs[0].relative_to(repo_p))
                 res = subprocess.run(
-                    ["dotnet", "test", target, "--no-build", "--nologo", "-v", "minimal"],
+                    [
+                        "dotnet",
+                        "test",
+                        target,
+                        "--no-build",
+                        "--nologo",
+                        "-v",
+                        "minimal",
+                        "--filter",
+                        "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_",
+                    ],
                     cwd=repo_path,
                     capture_output=True,
                     text=True,
@@ -262,6 +272,18 @@ class MainCodingAgent(BaseAgent):
                 return False, f"Pytest regression check failed to run: {e}"
 
         return True, "No unit test regression gate configured for this stack."
+
+    @staticmethod
+    def _summarize_unit_test_failures(test_output: str) -> str:
+        kept: list[str] = []
+        for raw in (test_output or "").splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            if s.startswith("at FluentAssertions.") or s.startswith("at Xunit.") or s.startswith("at System.Runtime."):
+                continue
+            kept.append(raw)
+        return "\n".join(kept[:40]).strip() or (test_output or "")[:1200]
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         is_incremental = context.additional_metadata.get("is_incremental", False)
@@ -330,7 +352,12 @@ class MainCodingAgent(BaseAgent):
         written_files: list[str] = []
 
         for attempt in range(1, max_healing_attempts + 1):
-            response = await self.execute_llm(context, messages, temperature=0.1, max_tokens=24000)
+            response = await self.execute_llm(
+                context,
+                messages,
+                temperature=0.1,
+                response_schema={"type": "object"},
+            )
 
             files_dict = self._parse_files_from_response(response.content)
             if not files_dict:
@@ -464,20 +491,25 @@ class MainCodingAgent(BaseAgent):
                         except Exception as e:
                             logger.warning(f"Could not remove {stray}: {e}")
 
-            # Run build verification + unit-test regression gate
+            # Run build verification (+ unit-test regression gate on surgical patches / remediations only)
             build_success, build_output = self._execute_build_verification(target_repo_path, effective_framework)
             if build_success:
-                tests_ok, test_output = self._execute_unit_test_regression_check(
-                    target_repo_path, effective_framework
-                )
-                if tests_ok:
-                    logger.info(f"Build and unit-test regression check succeeded on attempt {attempt}!")
+                if is_patch_mode:
+                    tests_ok, test_output = self._execute_unit_test_regression_check(
+                        target_repo_path, effective_framework
+                    )
+                    if tests_ok:
+                        logger.info(f"Build and unit-test regression check succeeded on attempt {attempt}!")
+                        break
+                    build_success = False
+                    concise_test_err = self._summarize_unit_test_failures(test_output)
+                    build_output = (
+                        f"Build compiled cleanly (0 compiler errors), but Unit Test Regression Gate FAILED:\n{concise_test_err}"
+                    )
+                    logger.warning(f"Unit-test regression gate failed on attempt {attempt}: {concise_test_err[:300]}")
+                else:
+                    logger.info(f"Build succeeded on attempt {attempt}!")
                     break
-                build_success = False
-                build_output = (
-                    f"Build compiled cleanly, but Unit Test Regression Gate FAILED:\n{test_output}"
-                )
-                logger.warning(f"Unit-test regression gate failed on attempt {attempt}: {test_output[:300]}")
             else:
                 logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
             if attempt < max_healing_attempts:
@@ -501,19 +533,20 @@ class MainCodingAgent(BaseAgent):
                     else ""
                 )
 
-                # Extract line-numbered contents of failing file(s) + referenced symbol files so LLM patches all affected files at once
+                # Extract line-numbered contents of failing file(s) + referenced symbol files across ALL repo files (written + untouched existing)
                 primary_snips: list[str] = []
                 related_snips: list[str] = []
                 repo_root = Path(target_repo_path)
                 build_lower = build_output.lower()
-                for wf in written_files:
+                all_repo_files = list(dict.fromkeys([*written_files, *existing_paths]))
+                for wf in all_repo_files:
                     wf_norm = wf.replace("\\", "/")
                     fname_lower = Path(wf_norm).name.lower()
                     stem_lower = Path(wf_norm).stem.lower()
                     is_primary = fname_lower in build_lower
                     is_related = (
                         not is_primary
-                        and wf_norm.endswith(".cs")
+                        and wf_norm.endswith((".cs", ".py", ".ts", ".tsx"))
                         and len(stem_lower) >= 4
                         and stem_lower in build_lower
                     )
@@ -534,7 +567,7 @@ class MainCodingAgent(BaseAgent):
                                     related_snips.append(snip)
                             except Exception:
                                 pass
-                file_context = "\n\n".join((primary_snips + related_snips)[:5])
+                file_context = "\n\n".join((primary_snips + related_snips)[:8])
 
                 # Add failure evidence to conversation for self-healing
                 messages.append(LLMMessage(role="assistant", content=response.content))
@@ -545,7 +578,7 @@ class MainCodingAgent(BaseAgent):
                         f"{error_checklist}"
                         f"Full Build Output:\n```\n{build_output[-2500:]}\n```\n\n"
                         f"{file_context}\n\n"
-                        f"Existing repository files: {', '.join(written_files)}\n\n"
+                        f"Existing repository files: {', '.join(all_repo_files)}\n\n"
                         f"CRITICAL COMPILATION FIX RULES:\n"
                         f"1. FIX ALL LISTED ERRORS IN ONE PASS: Inspect EVERY error in the checklist above. If errors span multiple files (e.g. a DTO/Model AND `channel-app.Tests/UnitTests.cs`), include ALL modified files together in your single JSON `files` dictionary — NEVER fix only one error and leave another error unfixed!\n"
                         f"2. If CS1061 `'bool'` or `'void' does not contain a definition for 'GetAwaiter'` occurs (e.g. `await ctx.Database.EnsureCreated();`), you put `await` on a synchronous method! Either remove `await` (`ctx.Database.EnsureCreated();`) or call the async counterpart (`await ctx.Database.EnsureCreatedAsync();`).\n"

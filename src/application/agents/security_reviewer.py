@@ -179,7 +179,7 @@ class SecurityReviewerAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, user_content)
 
-        response = await self.execute_llm(context, messages, temperature=0.0, max_tokens=4000)
+        response = await self.execute_llm(context, messages, temperature=0.0)
 
         from src.application.guardrails.output_guardrail import OutputGuardrailService
 

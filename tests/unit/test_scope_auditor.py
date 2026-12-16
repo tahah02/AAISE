@@ -82,3 +82,11 @@ def secret_admin():
     assert "POST /api/v1/items" in result["missing_routes"]
     assert "DELETE /api/v1/admin/nuke" in result["extra_routes"]
     assert result["score"] < 100
+
+
+def test_scope_auditor_normalizes_sample_ids_in_tdd_examples():
+    from src.application.agents.scope_auditor import normalize_route
+
+    assert normalize_route("/api/v1/accounts/acc-0001-usd") == "/api/v1/accounts/{param}"
+    assert normalize_route("/api/v1/transfers/receipt/TXN-20231024-893A4B") == "/api/v1/transfers/receipt/{param}"
+    assert normalize_route("/api/v2/transfers/name-inquiry") == "/api/v2/transfers/name-inquiry"

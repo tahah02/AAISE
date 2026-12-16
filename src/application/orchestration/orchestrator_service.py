@@ -276,6 +276,16 @@ class OrchestratorService:
                 w in cleaned_req
                 for w in [
                     "proceed with full application",
+                    "proceed with implementation",
+                    "proceed with channel application",
+                    "proceed with qa",
+                    "proceed with security",
+                    "proceed with release",
+                    "specifications approved",
+                    "mock vendor api approved",
+                    "channel application implementation approved",
+                    "qa verification approved",
+                    "security audit approved",
                     "start coding",
                     "write code",
                 ]
@@ -353,7 +363,14 @@ class OrchestratorService:
         if is_security_revision:
             is_security_approved = False
 
-        if not tdd_check.exists():
+        is_fresh_feature_request = (
+            not solo_agent
+            and not is_approved_intent
+            and not is_revision_intent
+            and len(cleaned_req) >= 20
+        )
+
+        if not tdd_check.exists() or is_fresh_feature_request:
             is_spec_approved = False
             target_phase = "SPECIFICATION"
         else:
@@ -713,6 +730,27 @@ class OrchestratorService:
                 else:
                     checklist_items.append("Automated spec cross-check skipped (manual review recommended)")
 
+                req_loopholes = res.metadata.get("requirement_loopholes") or []
+                if req_loopholes:
+                    review_lines.append("")
+                    review_lines.append(
+                        f"#### Requirements Loopholes & Assumptions Detected ({len(req_loopholes)})"
+                    )
+                    review_lines.append("| Gap / Loophole | Impact | Assumed Baseline / Action |")
+                    review_lines.append("| :--- | :--- | :--- |")
+                    for lp in req_loopholes:
+                        lcat = str(lp.get("category", "")).replace("|", "/")
+                        ldet = str(lp.get("detail", "")).replace("|", "/")
+                        lass = str(lp.get("assumption", "")).replace("|", "/")
+                        review_lines.append(f"| **{lcat}** | {ldet} | {lass} |")
+                    review_lines.append("")
+                    review_lines.append(
+                        "> Review these requirement gaps before approving. Click **Approve & Continue** to proceed with the assumed baseline, or **Request Changes** to add the missing endpoints."
+                    )
+                    checklist_items.append(
+                        f"Flagged {len(req_loopholes)} requirement loophole(s) / assumption(s) for human review"
+                    )
+
                 save_chat_message(
                     self.db,
                     project_id,
@@ -721,6 +759,7 @@ class OrchestratorService:
                     metadata={
                         "checklist": checklist_items,
                         "spec_review": spec_review,
+                        "requirement_loopholes": req_loopholes,
                         "telemetry": telemetry,
                     },
                 )
@@ -1066,12 +1105,20 @@ class OrchestratorService:
                     self.db.query(DefectORM).filter_by(project_id=project_id, status="OPEN").all()
                 )
                 if defects:
-                    defect_lines = "\n".join(f"- [{d.severity}] {d.description}" for d in defects)
+                    total_defs = len(defects)
+                    defect_lines = "\n".join(
+                        f"{idx}. [{d.severity}] {d.description}"
+                        for idx, d in enumerate(defects, 1)
+                    )
                     coding_input = (
-                        f"## Defect Remediation Directive (Attempt {remediation_count}):\n"
-                        f"Agent 4 Black-Box QA identified the following test defects that must be resolved:\n\n"
+                        f"## Defect Remediation Directive (Attempt {remediation_count}) — FIX ALL {total_defs} OF {total_defs} DEFECTS IN ONE PASS:\n"
+                        f"Agent 4 Black-Box QA identified {total_defs} failing test(s) that MUST ALL be fixed together in this single response:\n\n"
+                        f"### MANDATORY DEFECT CHECKLIST (DO NOT SKIP ANY ITEM — FIX EVERY SINGLE ONE BELOW):\n"
                         f"{defect_lines}\n\n"
-                        f"CRITICAL REMEDIATION CONSTRAINT: You MUST modify and overwrite the EXACT existing file paths in the project (e.g. existing Services/<Entity>Service.cs, Repositories/<Entity>Repository.cs, Data/AppDbContext.cs). NEVER invent new alternate file names (e.g. `IService.cs` or `ServiceImplementation.cs`) as duplicate definitions in the same namespace will cause CS0101 compilation errors.\n\n"
+                        f"CRITICAL REMEDIATION CONSTRAINTS:\n"
+                        f"1. FIX ALL {total_defs} DEFECTS TOGETHER: Inspect EVERY numbered defect above (1 through {total_defs}) and include ALL required file patches in your single JSON `files` dictionary. NEVER fix only one defect and leave the others unfixed!\n"
+                        f"2. PRESERVE PASSING BEHAVIOR: Only change what is needed to fix the {total_defs} listed defects; do NOT break any currently passing endpoints, validation order, or unit tests.\n"
+                        f"3. EXACT FILE PATHS ONLY: Modify and overwrite the EXACT existing file paths in the project (e.g. existing Services/<Entity>Service.cs, Repositories/<Entity>Repository.cs, Data/AppDbContext.cs). NEVER invent duplicate alternate file names.\n\n"
                         f"## Original Implementation Directive:\n{s['user_requirement']}"
                     )
             save_chat_message(

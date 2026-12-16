@@ -297,3 +297,43 @@ async def test_doc_reviewer_generates_standalone_srs_then_tdd_from_srs(test_setu
     assert "docs/TECHNICAL_DESIGN.md" in tdd_res.artifacts_created
     assert "docs/XUNIT_TEST_SPEC.md" in tdd_res.artifacts_created
     assert any("BR-01: Daily Limit 50000" in p for p in seen_prompts)
+
+
+def test_route_normalizer_and_table_extractor_handle_sample_ids_without_false_mismatch():
+    from src.application.agents.doc_reviewer import _normalize_route_path, _run_deterministic_spec_audit
+
+    assert _normalize_route_path("/api/v1/accounts/acc-0001-usd") == "/api/v1/accounts/{param}"
+    assert _normalize_route_path("/api/v1/accounts/{accountId}") == "/api/v1/accounts/{param}"
+    assert _normalize_route_path("/api/v1/transfers/receipt/TXN-20231024-893A4B") == "/api/v1/transfers/receipt/{param}"
+    assert _normalize_route_path("/api/v1/transfers/name-inquiry") == "/api/v1/transfers/name-inquiry"
+
+    tdd = "| Method | Path |\n| :--- | :--- |\n| GET | `/api/v1/accounts/{accountId}` |\n| GET | `/api/v1/transfers/receipt/{ref}` |"
+    spec = "IT-01: GET /api/v1/accounts/acc-0001-usd returns 200\nIT-02: GET /api/v1/transfers/receipt/TXN-20231024-893A4B returns 200"
+    findings = _run_deterministic_spec_audit("Transfer flow", tdd, spec)
+    assert findings == []
+
+
+def test_detect_requirement_loopholes_flags_missing_auth_provisioning_and_reconciliation():
+    from src.application.agents.doc_reviewer import detect_requirement_loopholes
+
+    prompt = """
+    | Method | Endpoint | Purpose |
+    |---|---|---|
+    | GET | `/api/accounts` | Retrieve customer accounts and balances |
+    | POST | `/api/transfers/execute` | Execute authenticated fund transfer |
+    Implement secure authentication and authorization and reconciliation for pending transfers.
+    """
+    gaps = detect_requirement_loopholes(prompt)
+    cats = [g["category"] for g in gaps]
+    assert any("Auth / Token" in c for c in cats)
+    assert any("Accounts" in c for c in cats)
+    assert any("Reconciliation" in c for c in cats)
+
+    complete_prompt = """
+    | POST | `/api/auth/login` | Login |
+    | POST | `/api/accounts` | Create account |
+    | GET | `/api/accounts` | List accounts |
+    | POST | `/api/transfers/reconcile` | Reconcile pending |
+    Implement secure authentication and reconciliation.
+    """
+    assert detect_requirement_loopholes(complete_prompt) == []

@@ -36,6 +36,30 @@ function parseInline(text: string): React.ReactNode[] {
       const inner = part.slice(1, -1);
       const isPass = inner === "PASSED" || inner.startsWith("PASSED (") || inner.startsWith("VERIFIED");
       const isFail = inner === "FAILED" || inner.startsWith("FAILED (") || inner === "CRITICAL" || inner === "HIGH";
+      const httpMatch = inner.match(/^(GET|POST|PUT|PATCH|DELETE)\s+(\/.*)$/);
+      if (httpMatch) {
+        const method = httpMatch[1];
+        const route = httpMatch[2];
+        const methodTone =
+          method === "GET"
+            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/25"
+            : method === "POST"
+            ? "bg-sky-500/15 text-sky-300 border-sky-500/25"
+            : method === "DELETE"
+            ? "bg-rose-500/15 text-rose-300 border-rose-500/25"
+            : "bg-amber-500/15 text-amber-300 border-amber-500/25";
+        return (
+          <span
+            key={i}
+            className="inline-flex items-center gap-1.5 align-middle font-mono text-[11px] bg-white/[0.04] border border-white/[0.08] rounded px-1.5 py-0.5"
+          >
+            <span className={`${methodTone} px-1 py-0 rounded text-[9.5px] font-semibold border`}>
+              {method}
+            </span>
+            <span className="text-zinc-200">{route}</span>
+          </span>
+        );
+      }
       const badgeTone = isPass
         ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/25 font-medium"
         : isFail
@@ -94,6 +118,7 @@ export function FormattedMessageText({ text }: { text: string }) {
     }
 
     if (trimmed.startsWith("```")) {
+      const lang = trimmed.slice(3).trim();
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].trim().startsWith("```")) {
@@ -102,12 +127,19 @@ export function FormattedMessageText({ text }: { text: string }) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre
+        <div
           key={`code-${i}`}
-          className="my-2 p-3 rounded-lg bg-[#0a0b0e] border border-white/[0.08] text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-56 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words"
+          className="my-2 rounded-lg bg-[#0a0b0e] border border-white/[0.08] overflow-hidden"
         >
-          {codeLines.join("\n")}
-        </pre>
+          {lang && (
+            <div className="px-3 py-1 border-b border-white/[0.06] bg-white/[0.02] text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+              {lang}
+            </div>
+          )}
+          <pre className="p-3 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-72 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words select-text">
+            {codeLines.join("\n")}
+          </pre>
+        </div>
       );
       continue;
     }
@@ -177,7 +209,7 @@ export function FormattedMessageText({ text }: { text: string }) {
 
     if (trimmed.startsWith("#### ")) {
       blocks.push(
-        <h5 key={`h4-${i}`} className="font-semibold text-zinc-200 text-[12px] uppercase tracking-wider mt-3 mb-1.5">
+        <h5 key={`h4-${i}`} className="font-semibold text-zinc-200 text-[12.5px] mt-3 mb-1.5 tracking-tight">
           {parseInline(trimmed.slice(5))}
         </h5>
       );
@@ -186,7 +218,7 @@ export function FormattedMessageText({ text }: { text: string }) {
     }
     if (trimmed.startsWith("### ")) {
       blocks.push(
-        <h4 key={`h3-${i}`} className="font-semibold text-zinc-100 text-[13.5px] mt-2 mb-1 tracking-tight">
+        <h4 key={`h3-${i}`} className="font-semibold text-zinc-100 text-[13.5px] mt-3.5 mb-1.5 tracking-tight">
           {parseInline(trimmed.slice(4))}
         </h4>
       );
@@ -195,9 +227,18 @@ export function FormattedMessageText({ text }: { text: string }) {
     }
     if (trimmed.startsWith("## ")) {
       blocks.push(
-        <h3 key={`h2-${i}`} className="font-semibold text-zinc-100 text-[14px] mt-2.5 mb-1 tracking-tight">
+        <h3 key={`h2-${i}`} className="font-semibold text-zinc-100 text-[15px] mt-4 mb-2 pb-1 border-b border-white/[0.07] tracking-tight">
           {parseInline(trimmed.slice(3))}
         </h3>
+      );
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith("# ")) {
+      blocks.push(
+        <h2 key={`h1-${i}`} className="font-semibold text-white text-[17px] mt-2 mb-2.5 pb-1.5 border-b border-white/[0.09] tracking-tight">
+          {parseInline(trimmed.slice(2))}
+        </h2>
       );
       i += 1;
       continue;

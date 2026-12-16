@@ -1,5 +1,8 @@
-import React from "react";
-import { FileCode2, FlaskConical } from "lucide-react";
+"use client";
+
+import React, { useState } from "react";
+import { Check, Code2, Copy, Eye, FileCode2, FileText, FlaskConical } from "lucide-react";
+import { FormattedMessageText } from "../chat/FormattedMessageText";
 
 interface ViewingFile {
   path: string;
@@ -24,30 +27,88 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
   artifacts,
   handleOpenArtifact,
 }) => {
+  const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
+  const [copied, setCopied] = useState(false);
+
   if (viewingFile) {
+    const isMarkdown = viewingFile.path.toLowerCase().endsWith(".md");
+    const showPreview = isMarkdown && viewMode === "preview";
+
+    const handleCopy = () => {
+      navigator.clipboard.writeText(viewingFile.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    };
+
     return (
       <div className="flex flex-col h-full space-y-2 text-[11.5px]">
-        <div className="flex items-center justify-between pb-2 border-b border-white/[0.07]">
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.07]">
           <button
             onClick={() => setViewingFile(null)}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-zinc-200 font-medium transition cursor-pointer"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-zinc-200 font-medium transition cursor-pointer shrink-0"
           >
             <span>&larr; Back</span>
           </button>
-          <span className="font-mono text-zinc-300 truncate max-w-[200px]" title={viewingFile.path}>
+          <span className="font-mono text-zinc-300 truncate flex-1 text-center" title={viewingFile.path}>
             {viewingFile.path}
           </span>
-          <button
-            onClick={() => navigator.clipboard.writeText(viewingFile.content)}
-            className="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
-          >
-            Copy
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isMarkdown && (
+              <div className="flex items-center rounded-md bg-white/[0.04] border border-white/[0.08] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("preview")}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium transition cursor-pointer ${
+                    viewMode === "preview"
+                      ? "bg-white/[0.12] text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("raw")}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium transition cursor-pointer ${
+                    viewMode === "raw"
+                      ? "bg-white/[0.12] text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  Raw
+                </button>
+              </div>
+            )}
+            <button
+              onClick={handleCopy}
+              className="flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-400" />
+                  <span className="text-emerald-300">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-        <div className="flex-1 overflow-auto bg-[#0b0c0f] p-3 rounded-lg border border-white/[0.07]">
-          <pre className="font-mono text-[11px] text-zinc-300 whitespace-pre-wrap select-text leading-relaxed">
-            {viewingFile.content}
-          </pre>
+        <div className="flex-1 overflow-auto bg-[#0b0c0f] p-4 rounded-lg border border-white/[0.07]">
+          {showPreview ? (
+            <div className="max-w-none select-text">
+              <FormattedMessageText text={viewingFile.content} />
+            </div>
+          ) : (
+            <pre className="font-mono text-[11px] text-zinc-300 whitespace-pre-wrap select-text leading-relaxed">
+              {viewingFile.content}
+            </pre>
+          )}
         </div>
       </div>
     );
@@ -78,6 +139,8 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
           <div className="flex items-center gap-2 overflow-hidden">
             {art.file_path.includes("TEST") ? (
               <FlaskConical className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+            ) : art.file_path.toLowerCase().endsWith(".md") ? (
+              <FileText className="h-3.5 w-3.5 text-sky-400 shrink-0" />
             ) : (
               <FileCode2 className="h-3.5 w-3.5 text-zinc-400 group-hover:text-zinc-200 shrink-0" />
             )}

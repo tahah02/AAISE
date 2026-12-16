@@ -22,17 +22,35 @@ class ProviderConfig(BaseModel):
     pricing: dict[str, ModelPricing] = Field(default_factory=dict)
 
 
+class TokenLimitsConfig(BaseModel):
+    default_max_tokens: int = Field(default=16000, ge=1)
+    spec_critic_max_tokens: int = Field(default=8192, ge=1)
+    gemini3_min_output_tokens: int = Field(default=65536, ge=1)
+    gemini3_reasoning_effort: str = Field(default="low")
+    project_max_tokens: int = Field(default=1_000_000_000, ge=1)
+    request_timeout_seconds: float = Field(default=120.0, ge=10.0)
+
+
 class AgentModelAssignment(BaseModel):
     provider: LLMProvider
     model: str
     fallback_provider: LLMProvider | None = None
     fallback_model: str | None = None
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 class LLMConfigFile(BaseModel):
     version: str = "1.0.0"
     providers: dict[LLMProvider, ProviderConfig]
+    token_limits: TokenLimitsConfig = Field(default_factory=TokenLimitsConfig)
     agent_assignments: dict[str, AgentModelAssignment] = Field(default_factory=dict)
+
+    def get_agent_max_tokens(self, agent_key: str | None) -> int:
+        if agent_key:
+            assignment = self.agent_assignments.get(agent_key)
+            if assignment and assignment.max_tokens is not None:
+                return assignment.max_tokens
+        return self.token_limits.default_max_tokens
 
 
 class Settings(BaseSettings):

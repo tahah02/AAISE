@@ -494,3 +494,87 @@ def test_unit_test_regression_check_catches_python_pytest_failures_and_passes_wh
     (tmp_path / "calc.py").write_text("def fee(): return 50\n", encoding="utf-8")
     ok_pass, _ = agent._execute_unit_test_regression_check(str(tmp_path), "PYTHON_FASTAPI")
     assert ok_pass is True
+
+
+@pytest.mark.asyncio
+async def test_self_healing_includes_untouched_existing_files_in_patch_mode(coder_agent_setup, monkeypatch):
+    session, project, task, execution, tmp_workspace, git_service = coder_agent_setup
+    channel_repo_path = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+    (channel_repo_path / "Services").mkdir(parents=True, exist_ok=True)
+    (channel_repo_path / "DTOs").mkdir(parents=True, exist_ok=True)
+    (channel_repo_path / "Services" / "IBankingServices.cs").write_text(
+        "public interface IBeneficiaryService { Task GetAsync(); }", encoding="utf-8"
+    )
+    (channel_repo_path / "DTOs" / "ExternalClearingResponse.cs").write_text(
+        "public record ExternalClearingResponse(bool Ok, string Code);", encoding="utf-8"
+    )
+    (channel_repo_path / "Services" / "InterbankGatewayClient.cs").write_text(
+        "public class InterbankGatewayClient {}", encoding="utf-8"
+    )
+
+    healing_prompts: list[str] = []
+    calls = 0
+
+    class PatchHealAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                healing_prompts.append(request.messages[-1].content)
+            payload = {"files": {"Services/InterbankGatewayClient.cs": "public class InterbankGatewayClient { /* fixed */ }"}}
+            return LLMResponse(
+                provider=request.provider,
+                model="fake-coder",
+                finish_reason="stop",
+                content=json.dumps(payload),
+                usage=TokenUsage(prompt_tokens=40, completion_tokens=40, total_tokens=80),
+                latency_ms=10,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake-coder"]
+
+    agent = MainCodingAgent(resolver=LLMProviderResolver(litellm_adapter=PatchHealAdapter()), git_service=git_service, db=session)
+    build_calls = 0
+
+    def fake_build(repo_path: str, target_framework: str) -> tuple[bool, str]:
+        nonlocal build_calls
+        build_calls += 1
+        if build_calls == 1:
+            return False, (
+                "Services/InterbankGatewayClient.cs(10,5): error CS1729: 'ExternalClearingResponse' does not contain a constructor that takes 5 arguments\n"
+                "Services/IBankingServices.cs(1,1): error CS0111: duplicate member"
+            )
+        return True, "Build succeeded."
+
+    monkeypatch.setattr(agent, "_execute_build_verification", fake_build)
+    monkeypatch.setattr(agent, "_execute_unit_test_regression_check", lambda r, f: (True, "ok"))
+
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp_workspace,
+        target_framework="DOTNET_CSHARP",
+    )
+    res = await agent.execute(context, "Fix InterbankGatewayClient.cs")
+    assert res.success is True
+    assert len(healing_prompts) == 1
+    assert "### Current `Services/IBankingServices.cs`:" in healing_prompts[0]
+    assert "### Current `DTOs/ExternalClearingResponse.cs`:" in healing_prompts[0]
+
+
+def test_summarize_unit_test_failures_strips_fluent_assertions_stack_noise():
+    raw = (
+        "Failed ChannelApp.Tests.UnitTests.UT_05_FeeCalculation [12 ms]\n"
+        "  Error Message:\n"
+        "   Expected res.Fee to be 50.00M, but found 25.00M.\n"
+        "  Stack Trace:\n"
+        "     at FluentAssertions.Execution.XUnit2TestFramework.Throw(String message)\n"
+        "     at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)\n"
+        "     at ChannelApp.Tests.UnitTests.UT_05_FeeCalculation() in UnitTests.cs:line 88\n"
+    )
+    summary = MainCodingAgent._summarize_unit_test_failures(raw)
+    assert "UT_05_FeeCalculation" in summary
+    assert "Expected res.Fee to be 50.00M" in summary
+    assert "FluentAssertions.Execution" not in summary

@@ -146,19 +146,28 @@ class LiteLLMAdapter(ILLMGateway):
                 ]
             messages_payload.append(m)
 
+        token_limits = settings.llm_config.token_limits
+        configured_timeout = max(request.timeout_seconds, token_limits.request_timeout_seconds)
         kwargs: dict[str, Any] = {
             "model": litellm_model,
             "messages": messages_payload,
             "api_key": api_key,
             "temperature": request.temperature,
-            "timeout": min(max(request.timeout_seconds, 75.0), 120.0),
+            "timeout": configured_timeout,
         }
 
         if settings.CUSTOM_LLM_API_BASE:
             kwargs["api_base"] = settings.CUSTOM_LLM_API_BASE
 
         if request.max_tokens is not None:
-            kwargs["max_tokens"] = request.max_tokens
+            if "gemini-3" in litellm_model.lower():
+                # Gemini 3+ thinking tokens count toward max_tokens; enforce configured floor and reasoning effort
+                kwargs["max_tokens"] = max(request.max_tokens, token_limits.gemini3_min_output_tokens)
+                kwargs["reasoning_effort"] = token_limits.gemini3_reasoning_effort
+            else:
+                kwargs["max_tokens"] = request.max_tokens
+        elif "gemini-3" in litellm_model.lower():
+            kwargs["reasoning_effort"] = token_limits.gemini3_reasoning_effort
 
         if request.tools:
             kwargs["tools"] = [

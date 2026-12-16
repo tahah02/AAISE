@@ -146,3 +146,29 @@ def test_qa_and_coder_prompts_prevent_truncation_and_addforwardedheaders_cs1061(
     long_tdd = ("# Header\n" + ("A" * 8000) + "\n## 3.2 Mock Vendor\nPK33SCBL0000001234567801")
     test_p = prompt_wrapper.build_doc_reviewer_test_prompt("DOTNET_CSHARP", "SRS", long_tdd)
     assert "PK33SCBL0000001234567801" in test_p
+
+
+def test_qa_prompt_emits_test_plan_without_simulated_status():
+    qa_p = prompt_wrapper.get_system_prompt(AgentType.QA_ENGINEER)
+    assert '"test_plan"' in qa_p
+    assert '"actual_status": 201' not in qa_p
+    assert '"status": "PASSED"' not in qa_p
+    assert "STRICT TEST-PLAN-ONLY OUTPUT" in qa_p
+
+
+def test_doc_reviewer_tdd_prompt_is_stack_aware_and_test_ids_aligned():
+    py_tdd = prompt_wrapper.build_doc_reviewer_tdd_prompt("PYTHON_FASTAPI", "Build Transfer API")
+    assert "SQLAlchemy 2.x" in py_tdd
+    assert "Pydantic v2" in py_tdd
+    assert "EF Core" not in py_tdd
+    assert "Program.cs" not in py_tdd
+    assert "SqlitePragmaInterceptor" not in py_tdd
+
+    cs_tdd = prompt_wrapper.build_doc_reviewer_tdd_prompt("DOTNET_CSHARP", "Build Transfer API")
+    assert "SqlitePragmaInterceptor" in cs_tdd
+    assert "Program.cs" in cs_tdd
+
+    cs_coder = prompt_wrapper.get_coder_prompt_for_framework("DOTNET_CSHARP")
+    assert "UT-01..UT-12" not in cs_coder
+    assert "IT-01..IT-14" not in cs_coder
+    assert "exact test IDs" in cs_coder

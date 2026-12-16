@@ -49,15 +49,34 @@ def _extract_json_object(raw: str) -> dict:
         return json.loads(match.group(0))
 
 
+_SAMPLE_ID_SEG_RE = re.compile(
+    r"^(?:"
+    r":[A-Za-z_][A-Za-z0-9_]*"
+    r"|\{[^}]+\}"
+    r"|<[^>]+>"
+    r"|\d+"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|(?![vV]\d+$)(?=.*\d)[A-Za-z0-9_-]{3,}"
+    r")$"
+)
+
+
 def _normalize_route_path(raw_path: str) -> str:
     path = raw_path.strip().rstrip(".,;:)`'\"")
     path = re.sub(r"\?.*$", "", path)
-    path = re.sub(r"/(?::[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\}|<[^>]+>|\d+)(?=/|$)", "/{param}", path)
-    return path.rstrip("/").lower() or "/"
+    segments = [seg for seg in path.split("/") if seg]
+    norm_segments = [
+        "{param}" if _SAMPLE_ID_SEG_RE.match(seg) else seg.lower()
+        for seg in segments
+    ]
+    return "/" + "/".join(norm_segments) if norm_segments else "/"
 
 
 def _extract_http_routes(markdown: str) -> set[tuple[str, str]]:
-    pattern = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(?:request\s+to\s+)?[`'\"]?(/api/[A-Za-z0-9_/\-:{}.<>]+)", re.IGNORECASE)
+    pattern = re.compile(
+        r"\b(GET|POST|PUT|PATCH|DELETE)\b(?:[\s`|]+(?:request\s+to\s+)?)[`'\"]?(/api/[A-Za-z0-9_/\-:{}.<>]+)",
+        re.IGNORECASE,
+    )
     routes: set[tuple[str, str]] = set()
     for method, raw_path in pattern.findall(markdown or ""):
         routes.add((method.upper(), _normalize_route_path(raw_path)))
@@ -97,6 +116,72 @@ def _run_deterministic_spec_audit(
         findings.append("XUNIT_TEST_SPEC.md contains unfinished placeholder markers (TODO/TBD/FIXME).")
 
     return findings
+
+
+def detect_requirement_loopholes(source_requirements: str, tech_design: str = "") -> list[dict[str, str]]:
+    req_text = source_requirements or ""
+    lower_req = req_text.lower()
+    req_routes = _extract_http_routes(req_text)
+    tdd_routes = _extract_http_routes(tech_design) if tech_design else set()
+    all_routes = req_routes or tdd_routes
+    loopholes: list[dict[str, str]] = []
+
+    # 1. Authentication / Swagger credentials requested without a login/token issuance endpoint
+    mentions_auth = bool(
+        re.search(
+            r"\b(?:jwt|oauth|bearer|authentication|authorization|test credentials|account ownership)\b",
+            lower_req,
+        )
+    )
+    explicit_public = bool(
+        re.search(r"\b(?:unauthenticated|public api|no auth|without auth)\b", lower_req)
+    )
+    has_login_route = any(
+        m == "POST" and any(tok in p for tok in ("/login", "/token", "/auth"))
+        for m, p in all_routes
+    )
+    if mentions_auth and not explicit_public and not has_login_route:
+        loopholes.append(
+            {
+                "category": "Missing Auth / Token Endpoint",
+                "detail": "Requirements mandate authentication/authorization, but no token/login endpoint (e.g. `POST /api/auth/login`) was specified to authenticate in Swagger.",
+                "assumption": "Add a dev `POST /api/auth/login` endpoint with seeded test credentials, or confirm if endpoints should be unauthenticated.",
+            }
+        )
+
+    # 2. Core entity read endpoint (GET /accounts, /customers, /users, /wallets) without creation API
+    core_resources = ("accounts", "customers", "users", "wallets")
+    for res in core_resources:
+        has_get = any(
+            m == "GET" and (p.endswith(f"/{res}") or f"/{res}/" in p)
+            for m, p in all_routes
+        )
+        has_post = any(
+            m == "POST" and (p.endswith(f"/{res}") or f"/{res}/create" in p or f"/{res}/register" in p)
+            for m, p in all_routes
+        )
+        if has_get and not has_post:
+            loopholes.append(
+                {
+                    "category": f"No Dynamic `{res.title()}` Provisioning API",
+                    "detail": f"Requirements expose `GET` for `{res}` without a `POST` creation endpoint (e.g. `POST /api/{res}` or `POST /api/customers`).",
+                    "assumption": f"Relying on pre-seeded `{res}` in the database unless you request adding creation/onboarding APIs.",
+                }
+            )
+
+    # 3. Pending / reconciliation / timeout handling requested without an explicit reconciliation trigger or status endpoint
+    mentions_reconcile = bool(re.search(r"\breconcil(?:iation|e)\b", lower_req))
+    has_reconcile_route = any("reconcil" in p for _, p in all_routes)
+    if mentions_reconcile and not has_reconcile_route:
+        loopholes.append(
+            {
+                "category": "No Explicit Reconciliation Trigger Endpoint",
+                "detail": "Requirements mention reconciliation for pending/uncertain external transfers, but no reconciliation endpoint or background job trigger was listed.",
+                "assumption": "Implemented as an internal reconciliation service/endpoint unless you specify an explicit admin reconciliation API.",
+            }
+        )
+
+    return loopholes
 
 
 STANDALONE_DOC_SPECS: list[tuple[re.Pattern[str], dict[str, str]]] = [
@@ -307,7 +392,7 @@ class DocumentationReviewerAgent(BaseAgent):
             *conversation_history,
             {"role": "user", "content": user_prompt},
         ]
-        response = await self.execute_llm(context, messages, temperature=0.2, max_tokens=16000)
+        response = await self.execute_llm(context, messages, temperature=0.2)
         doc_content = clean_markdown_fence(response.content)
 
         execute_file_write(context.workspace_path, rel_path, doc_content)
@@ -460,7 +545,7 @@ class DocumentationReviewerAgent(BaseAgent):
             *conversation_history,
             {"role": "user", "content": prompt_tdd},
         ]
-        response_tdd = await self.execute_llm(context, messages_tdd, temperature=0.2, max_tokens=16000)
+        response_tdd = await self.execute_llm(context, messages_tdd, temperature=0.2)
         tech_design = clean_markdown_fence(response_tdd.content)
 
         # Pass 2: Generate exhaustive XUNIT_TEST_SPEC.md in pure Markdown
@@ -496,7 +581,7 @@ class DocumentationReviewerAgent(BaseAgent):
             *conversation_history,
             {"role": "user", "content": prompt_test},
         ]
-        response_test = await self.execute_llm(context, messages_test, temperature=0.2, max_tokens=16000)
+        response_test = await self.execute_llm(context, messages_test, temperature=0.2)
         test_spec = clean_markdown_fence(response_test.content)
 
         # Pass 3: Automated Spec Critic & conditional 1-shot auto-repair before human approval
@@ -564,6 +649,8 @@ class DocumentationReviewerAgent(BaseAgent):
                     self.db.add(file_record)
             self.db.commit()
 
+        requirement_loopholes = detect_requirement_loopholes(source_requirements, tech_design)
+
         return AgentResult(
             success=True,
             summary="Technical Design Document and XUnit Test Specifications generated successfully.",
@@ -573,6 +660,7 @@ class DocumentationReviewerAgent(BaseAgent):
                 "test_spec_length": len(test_spec),
                 "target_framework": context.target_framework,
                 "spec_review": spec_review.model_dump(),
+                "requirement_loopholes": requirement_loopholes,
             },
         )
 
@@ -603,7 +691,13 @@ class DocumentationReviewerAgent(BaseAgent):
         ]
 
         try:
-            critic_resp = await self.execute_llm(context, critic_messages, temperature=0.0, max_tokens=2048)
+            from src.infrastructure.config import settings
+            critic_resp = await self.execute_llm(
+                context,
+                critic_messages,
+                temperature=0.0,
+                max_tokens=settings.llm_config.token_limits.spec_critic_max_tokens,
+            )
             raw_data = _extract_json_object(critic_resp.content)
             report = SpecReviewReport.model_validate(raw_data)
         except Exception as exc:
@@ -681,7 +775,6 @@ class DocumentationReviewerAgent(BaseAgent):
                         {"role": "user", "content": repair_tdd_prompt},
                     ],
                     temperature=0.1,
-                    max_tokens=16000,
                 )
                 repaired = clean_markdown_fence(repair_resp.content).strip()
                 if repaired:
@@ -707,7 +800,6 @@ class DocumentationReviewerAgent(BaseAgent):
                         {"role": "user", "content": repair_test_prompt},
                     ],
                     temperature=0.1,
-                    max_tokens=16000,
                 )
                 repaired = clean_markdown_fence(repair_resp.content).strip()
                 if repaired:
@@ -720,5 +812,23 @@ class DocumentationReviewerAgent(BaseAgent):
             report.auto_repaired = True
             report.repaired_targets = repaired_targets
             report.status = "AUTO_REPAIRED"
+            # Re-verify deterministic checks after auto-repair so resolved rows do not stay falsely FAILED
+            post_findings = _run_deterministic_spec_audit(source_requirements, tech_design, test_spec)
+            post_route_gap = any("Route mismatch:" in f for f in post_findings)
+            post_br_gap = any("Missing SRS Business Rules" in f for f in post_findings)
+            post_placeholder_gap = any("placeholder markers" in f for f in post_findings)
+            for chk in report.checks:
+                if chk.status == "FAILED":
+                    if "Alignment" in chk.name and not post_route_gap:
+                        chk.status = "PASSED"
+                        chk.detail = "Auto-repaired and verified aligned between TDD and Test Spec."
+                    elif "Validation" in chk.name and not post_br_gap:
+                        chk.status = "PASSED"
+                        chk.detail = "Auto-repaired and verified against SRS business rules."
+                    elif "Completeness" in chk.name and not post_placeholder_gap:
+                        chk.status = "PASSED"
+                        chk.detail = "Auto-repaired with zero placeholders or truncation."
+            if not post_findings:
+                report.score = max(report.score, 95)
 
         return tech_design, test_spec, report

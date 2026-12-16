@@ -7,20 +7,28 @@ _SKIP_DIRS = frozenset({".git", "bin", "obj", "node_modules", "__pycache__", ".v
 _HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 
+_SAMPLE_ID_SEG_RE = re.compile(
+    r"^(?:"
+    r":[A-Za-z_][A-Za-z0-9_]*"
+    r"|\{[^}]+\}"
+    r"|<[^>]+>"
+    r"|\d+"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|(?![vV]\d+$)(?=.*\d)[A-Za-z0-9_-]{3,}"
+    r")$"
+)
+
+
 def normalize_route(path: str) -> str:
     clean = (path or "").strip().split("?", 1)[0].strip()
     if not clean:
         return "/"
-    if not clean.startswith("/"):
-        clean = "/" + clean
-    # Normalize parameter placeholders: {id}, {id:guid}, :id, <id> -> {param}
-    clean = re.sub(r"\{[^}]+\}", "{param}", clean)
-    clean = re.sub(r"<[^>]+>", "{param}", clean)
-    clean = re.sub(r":[a-zA-Z_][a-zA-Z0-9_]*", "{param}", clean)
-    clean = re.sub(r"/{2,}", "/", clean)
-    if len(clean) > 1 and clean.endswith("/"):
-        clean = clean[:-1]
-    return clean.lower()
+    segments = [seg for seg in clean.split("/") if seg]
+    norm_segments = [
+        "{param}" if _SAMPLE_ID_SEG_RE.match(seg) else seg.lower()
+        for seg in segments
+    ]
+    return "/" + "/".join(norm_segments) if norm_segments else "/"
 
 
 def extract_tdd_routes(tdd_text: str) -> set[tuple[str, str]]:

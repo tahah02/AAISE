@@ -48,8 +48,9 @@ class BaseAgent(ABC, IAgent):
         context: AgentContext,
         messages: list[Any],
         temperature: float = 0.2,
-        max_tokens: int = 4096,
+        max_tokens: int | None = None,
         tools: list[ToolDefinition] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         resolved_config = self.resolver.resolve_agent_config(
             session=self.db,
@@ -84,16 +85,24 @@ class BaseAgent(ABC, IAgent):
             AgentType.QA_ENGINEER: "AGENT_4",
             AgentType.SECURITY_REVIEWER: "AGENT_5",
         }
+        agent_key = agent_key_map.get(self.agent_type)
+        if max_tokens is None:
+            from src.infrastructure.config import settings
+            effective_max_tokens = settings.llm_config.get_agent_max_tokens(agent_key)
+        else:
+            effective_max_tokens = max_tokens
+
         request = LLMRequest(
             provider=resolved_config.provider,
             model=resolved_config.model,
             fallback_provider=resolved_config.fallback_provider,
             fallback_model=resolved_config.fallback_model,
-            agent_key=agent_key_map.get(self.agent_type),
+            agent_key=agent_key,
             messages=effective_messages,
             temperature=temperature,
-            max_tokens=max_tokens,
+            max_tokens=effective_max_tokens,
             tools=allowed_tools,
+            response_schema=response_schema,
         )
         response = await adapter.complete(request)
         if self.tracker and context.agent_execution_id:

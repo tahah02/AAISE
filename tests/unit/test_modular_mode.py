@@ -179,3 +179,9 @@ def test_handle_project_execution_intent_does_not_hijack_qa_or_tracebacks():
     db.close()
 
 
+def test_fresh_feature_request_resets_to_specification_instead_of_jumping_to_security():
+    src = inspect.getsource(OrchestratorService.start_workflow)
+    assert "is_fresh_feature_request" in src
+    assert "if not tdd_check.exists() or is_fresh_feature_request:" in src
+
+

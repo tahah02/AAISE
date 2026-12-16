@@ -7,6 +7,8 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from typing import Any
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 import httpx
 
@@ -24,6 +26,202 @@ from src.ports.agent import AgentContext, AgentResult
 from src.ports.llm_gateway import LLMMessage, ToolDefinition
 
 logger = logging.getLogger(__name__)
+
+
+class PlannedHTTPTestCase(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    test_key: str = "TC-00"
+    test_name: str = ""
+    category: str = "CONTRACT"
+    endpoint: str = "/health"
+    http_method: str = "GET"
+    headers: dict[str, str] | None = None
+    payload: Any = None
+    expected_status: int = 200
+    details: str = ""
+
+
+def parse_planned_http_tests(content_data: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(content_data, dict):
+        return []
+    raw_items = content_data.get("test_plan")
+    if not isinstance(raw_items, list) or not raw_items:
+        raw_items = content_data.get("test_results")
+    if not isinstance(raw_items, list):
+        return []
+
+    planned: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            case = PlannedHTTPTestCase.model_validate(item)
+            planned.append(case.model_dump())
+        except Exception:
+            continue
+    return planned
+
+
+_SAMPLE_ID_SEG_RE = re.compile(
+    r"^(?:\{[^}]+\}|:[A-Za-z_]\w*|\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?=.*\d)[A-Za-z0-9_-]{4,})$"
+)
+_VERSION_SEG_RE = re.compile(r"^v\d+$", re.IGNORECASE)
+
+
+def _is_sample_id_value(val: object) -> bool:
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or _VERSION_SEG_RE.match(s):
+        return False
+    return bool(_SAMPLE_ID_SEG_RE.match(s))
+
+
+def _singularize_resource(name: str) -> str:
+    low = name.strip().lower()
+    if low.endswith("ies") and len(low) > 3:
+        return f"{low[:-3]}y"
+    if low.endswith("s") and not low.endswith("ss") and len(low) > 2:
+        return low[:-1]
+    return low
+
+
+def _capture_created_ids(
+    ep: str,
+    resp_json: object,
+    created_ids_by_base: dict[str, str],
+    created_ids_by_resource: dict[str, str],
+) -> None:
+    if not isinstance(resp_json, dict):
+        return
+    inner = resp_json.get("data") if isinstance(resp_json.get("data"), dict) else resp_json
+    lowered = {str(k).lower(): v for k, v in inner.items()}
+
+    base_ep = ep.split("?", 1)[0].rstrip("/").lower()
+    segs = [s for s in base_ep.split("/") if s]
+    resource_seg = ""
+    for seg in reversed(segs):
+        if not _is_sample_id_value(seg) and not _VERSION_SEG_RE.match(seg) and seg != "api":
+            resource_seg = seg
+            break
+    singular = _singularize_resource(resource_seg) if resource_seg else ""
+
+    preferred_keys = [
+        "transactionreference",
+        "reference",
+        "receiptnumber",
+        f"{singular}id" if singular else "",
+        "id",
+        "transactionid",
+        "customerid",
+        "accountid",
+        "beneficiaryid",
+    ]
+    created_ref = None
+    for key in preferred_keys:
+        if key and lowered.get(key) not in (None, ""):
+            created_ref = str(lowered[key]).strip()
+            break
+
+    if created_ref:
+        created_ids_by_base[base_ep] = created_ref
+        if resource_seg:
+            created_ids_by_resource[resource_seg] = created_ref
+            created_ids_by_resource[singular] = created_ref
+
+    for k_low, val in lowered.items():
+        if val in (None, "") or isinstance(val, (dict, list, bool)):
+            continue
+        if k_low.endswith("id") and len(k_low) > 2:
+            res = _singularize_resource(k_low[:-2])
+            if res:
+                created_ids_by_resource.setdefault(res, str(val).strip())
+
+
+def _chain_endpoint_ids(
+    ep: str,
+    method: str,
+    exp_status: int,
+    created_ids_by_base: dict[str, str],
+    created_ids_by_resource: dict[str, str],
+) -> str:
+    if exp_status == 404 or (not created_ids_by_base and not created_ids_by_resource):
+        return ep
+    path, sep, query = ep.partition("?")
+    segs = path.split("/")
+    changed = False
+    for idx in range(1, len(segs)):
+        seg = segs[idx]
+        prev = segs[idx - 1].lower()
+        if _is_sample_id_value(seg) and prev in created_ids_by_resource:
+            segs[idx] = created_ids_by_resource[prev]
+            changed = True
+    chained = "/".join(segs)
+    if not changed and method == "GET" and exp_status == 200 and created_ids_by_base:
+        ep_parts = path.rstrip("/").rsplit("/", 1)
+        if len(ep_parts) == 2:
+            ep_prefix = ep_parts[0].lower()
+            parent_prefix = ep_prefix.rsplit("/", 1)[0] if "/" in ep_prefix else ""
+            if ep_prefix in created_ids_by_base:
+                chained = f"{ep_parts[0]}/{created_ids_by_base[ep_prefix]}"
+            elif _is_sample_id_value(ep_parts[1]) and parent_prefix in created_ids_by_base:
+                chained = f"{ep_parts[0]}/{created_ids_by_base[parent_prefix]}"
+    return f"{chained}{sep}{query}" if sep else chained
+
+
+def _chain_payload_ids(
+    payload: object,
+    exp_status: int,
+    test_label: str,
+    created_ids_by_resource: dict[str, str],
+) -> object:
+    if exp_status == 404 or not created_ids_by_resource or payload is None:
+        return payload
+    label_low = (test_label or "").lower()
+
+    def _resolve_resource_for_key(key_low: str) -> str | None:
+        if any(skip in key_low for skip in ("destination", "target", "toaccount", "recipient")):
+            return None
+        if not key_low.endswith("id") or len(key_low) <= 2:
+            return None
+        base = key_low[:-2]
+        for prefix in ("source", "from", "sender", "origin", "primary"):
+            if base.startswith(prefix) and len(base) > len(prefix):
+                base = base[len(prefix):]
+                break
+        res = _singularize_resource(base)
+        if res == "transaction" and "transfer" in created_ids_by_resource and "transaction" not in created_ids_by_resource:
+            return "transfer"
+        return res
+
+    def _walk(obj: object) -> object:
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                k_low = str(k).lower()
+                res = _resolve_resource_for_key(k_low)
+                is_source_key = k_low.startswith(("source", "from", "sender", "origin"))
+                neg_tokens = (
+                    (f"invalid source {res}", f"unknown source {res}", f"missing source {res}", f"non-existent source {res}", f"nonexistent source {res}")
+                    if is_source_key
+                    else (f"invalid {res}", f"unknown {res}", f"missing {res}", f"non-existent {res}", f"nonexistent {res}")
+                )
+                if (
+                    res
+                    and res in created_ids_by_resource
+                    and _is_sample_id_value(v)
+                    and not (exp_status >= 400 and any(neg in label_low for neg in neg_tokens))
+                ):
+                    out[k] = created_ids_by_resource[res]
+                else:
+                    out[k] = _walk(v)
+            return out
+        if isinstance(obj, list):
+            return [_walk(item) for item in obj]
+        return obj
+
+    return _walk(payload)
 
 
 QA_SYSTEM_PROMPT = prompt_wrapper.get_system_prompt(AgentType.QA_ENGINEER, None)
@@ -322,6 +520,7 @@ class QAEngineerAgent(BaseAgent):
             # Execute real HTTP contract calls
             consumed_post_identities: set[tuple[str, str]] = set()
             created_ids_by_base: dict[str, str] = {}
+            created_ids_by_resource: dict[str, str] = {}
             non_identity_fields = {"nickname", "description", "notes", "label", "remarks", "comment"}
 
             def _payload_identity(ep_path: str, body: object) -> tuple[str, str] | None:
@@ -374,11 +573,7 @@ class QAEngineerAgent(BaseAgent):
                         or "/vendor/" in ep.lower()
                     )
                     target_base_url = mock_base_url if is_mock_target else base_url
-                    # Chain real created ID from earlier 201 POST into subsequent GET /<resource>/<placeholder-id> (expecting 200)
-                    if method == "GET" and exp_status == 200 and "?" not in ep and created_ids_by_base:
-                        ep_parts = ep.rstrip("/").rsplit("/", 1)
-                        if len(ep_parts) == 2 and ep_parts[0].lower() in created_ids_by_base:
-                            ep = f"{ep_parts[0]}/{created_ids_by_base[ep_parts[0].lower()]}"
+                    ep = _chain_endpoint_ids(ep, method, exp_status, created_ids_by_base, created_ids_by_resource)
                     full_url = f"{target_base_url}{ep}"
                     is_conflict_test = (exp_status == 409) or any(k in (t_name + t_key).lower() for k in ("conflict", "duplicate"))
                     is_large_payload_test = (exp_status == 413) or "413" in t_name or ("payload" in t_name.lower() and exp_status == 413)
@@ -409,6 +604,7 @@ class QAEngineerAgent(BaseAgent):
                                     new_obj[k] = f"{parts[0]}_{rand_suffix}@{parts[1]}"
                                 elif (
                                     not mock_launched
+                                    and not kl.endswith("id")
                                     and isinstance(v, str)
                                     and v.strip()
                                     and not v.startswith("conflict_")
@@ -424,6 +620,12 @@ class QAEngineerAgent(BaseAgent):
                         return obj
 
                     effective_payload = payload if is_conflict_test else (_randomize_payload(payload) if payload else payload)
+                    effective_payload = _chain_payload_ids(
+                        effective_payload,
+                        exp_status,
+                        f"{t_name} {tc.get('details', '')}",
+                        created_ids_by_resource,
+                    )
                     payload_ident = _payload_identity(ep, effective_payload)
                     is_public_access_test = any(
                         tok in f"{t_name} {tc.get('details', '')}".lower()
@@ -492,12 +694,7 @@ class QAEngineerAgent(BaseAgent):
                             consumed_post_identities.add(payload_ident)
                         if method == "POST" and actual_status in (200, 201) and resp.text:
                             try:
-                                resp_json = resp.json()
-                                if isinstance(resp_json, dict):
-                                    created_id = resp_json.get("id") or resp_json.get("Id")
-                                    if created_id is not None and str(created_id).strip():
-                                        base_ep = ep.split("?", 1)[0].rstrip("/").lower()
-                                        created_ids_by_base[base_ep] = str(created_id).strip()
+                                _capture_created_ids(ep, resp.json(), created_ids_by_base, created_ids_by_resource)
                             except Exception:
                                 pass
                     except Exception as exc:
@@ -604,28 +801,29 @@ class QAEngineerAgent(BaseAgent):
 
         messages = self.build_initial_messages(context, user_content)
 
-        response = await self.execute_llm(context, messages, temperature=0.0, max_tokens=12000)
+        response = await self.execute_llm(context, messages, temperature=0.0)
 
         content_data = extract_json_object(response.content) or {}
-        results_list = content_data.get("test_results", [])
+        results_list = parse_planned_http_tests(content_data)
         if not results_list:
             retry_msgs = list(messages) + [
                 LLMMessage(role="assistant", content=response.content),
                 LLMMessage(
                     role="user",
-                    content="Your response could not be parsed or omitted `test_results`. Return ONLY compact valid JSON `{\"test_results\": [...], \"overall_summary\": \"...\"}` with NO `test_files` and NO markdown prose.",
+                    content='Your response could not be parsed or omitted `test_plan`. Return ONLY compact valid JSON `{"test_plan": [...], "overall_summary": "..."}` with NO `test_files`, NO `actual_status`, NO `status`, and NO markdown prose.',
                 ),
             ]
-            response = await self.execute_llm(context, retry_msgs, temperature=0.0, max_tokens=12000)
+            response = await self.execute_llm(context, retry_msgs, temperature=0.0)
             content_data = extract_json_object(response.content) or {}
-            results_list = content_data.get("test_results", [])
+            results_list = parse_planned_http_tests(content_data)
 
         test_files = content_data.get("test_files", {})
         summary = content_data.get("overall_summary", "Black-box contract testing completed.")
 
-        passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
-        failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
-        overall_status = "PASSED" if (failed_count == 0 and passed_count > 0) else "FAILED"
+        # Never trust LLM-predicted pass/fail; runner execution below is the sole source of truth
+        passed_count = 0
+        failed_count = len(results_list)
+        overall_status = "FAILED"
 
         # Locate channel repo path
         channel_repo_path: Path | None = None
@@ -823,6 +1021,15 @@ class QAEngineerAgent(BaseAgent):
 
         # Persist test run and test results in database
         if self.db:
+            # Resolve prior OPEN defects for this project so Agent 3 only sees current failing tests
+            prior_open = (
+                self.db.query(DefectORM)
+                .filter_by(project_id=context.project_id, status="OPEN")
+                .all()
+            )
+            for old_def in prior_open:
+                old_def.status = "RESOLVED"
+
             test_run = TestRunORM(
                 project_id=context.project_id,
                 execution_type="BLACK_BOX_CONTRACT",
@@ -854,18 +1061,36 @@ class QAEngineerAgent(BaseAgent):
                 test_res = TestResultORM(
                     test_run_id=test_run.id,
                     test_case_id=test_case.id,
-                    status=r.get("status", "PASSED"),
-                    actual_status_code=r.get("actual_status", 200),
+                    status=r.get("status", "FAILED"),
+                    actual_status_code=r.get("actual_status", 0),
                     response_body=r.get("details", ""),
                 )
                 self.db.add(test_res)
 
                 if r.get("status") != "PASSED":
+                    act_code = r.get("actual_status")
+                    derived_severity = (
+                        "CRITICAL"
+                        if isinstance(act_code, int) and (act_code >= 500 or act_code == 0)
+                        else "HIGH"
+                    )
+                    method_str = r.get("http_method") or "HTTP"
+                    exp_code = r.get("expected_status")
+                    payload_obj = r.get("payload")
+                    payload_snippet = ""
+                    if payload_obj is not None:
+                        try:
+                            payload_snippet = f" | Payload: {json.dumps(payload_obj)[:240]}"
+                        except Exception:
+                            payload_snippet = f" | Payload: {str(payload_obj)[:240]}"
                     defect = DefectORM(
                         project_id=context.project_id,
                         assigned_agent=AgentType.MAIN_CODING.value,
-                        severity=r.get("severity", "HIGH"),
-                        description=f"Test {r.get('test_key')} failed on {r.get('endpoint')}: {r.get('details')}",
+                        severity=r.get("severity") or derived_severity,
+                        description=(
+                            f"Test {r.get('test_key')} [{method_str} {r.get('endpoint')}] "
+                            f"(Expected HTTP {exp_code}, Actual HTTP {act_code}){payload_snippet}: {r.get('details')}"
+                        ),
                         status="OPEN",
                     )
                     self.db.add(defect)

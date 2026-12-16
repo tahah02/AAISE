@@ -11,7 +11,7 @@ from src.infrastructure.db.models import (
     TokenUsageORM,
 )
 
-DEFAULT_MAX_PROJECT_TOKENS = 10_000_000
+DEFAULT_MAX_PROJECT_TOKENS = 1_000_000_000
 DEFAULT_MAX_PROJECT_COST_USD = 5.0
 DEFAULT_GRAPH_RECURSION_LIMIT = 25
 DEFAULT_WORKFLOW_TIMEOUT_SECONDS = 900.0
@@ -52,9 +52,16 @@ class BudgetSnapshot:
 class ExecutionLimitsGuard:
     @staticmethod
     def get_max_project_tokens() -> int:
+        env_val = os.getenv("AAISE_MAX_PROJECT_TOKENS")
+        if env_val is not None:
+            try:
+                return int(env_val)
+            except ValueError:
+                pass
         try:
-            return int(os.getenv("AAISE_MAX_PROJECT_TOKENS", str(DEFAULT_MAX_PROJECT_TOKENS)))
-        except ValueError:
+            from src.infrastructure.config import settings
+            return settings.llm_config.token_limits.project_max_tokens
+        except Exception:
             return DEFAULT_MAX_PROJECT_TOKENS
 
     @staticmethod

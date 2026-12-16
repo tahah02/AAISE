@@ -125,13 +125,26 @@ def qa_setup():
 
 
 @pytest.mark.asyncio
-async def test_qa_agent_executes_specs_and_records_passed_run(qa_setup):
+async def test_qa_agent_executes_specs_and_records_passed_run(qa_setup, monkeypatch):
     session, project, task, execution, tmp = qa_setup
+
+    channel_dir = Path(tmp) / "channel-app"
+    channel_dir.mkdir(parents=True, exist_ok=True)
+    (channel_dir / "main.py").write_text("# runnable stub", encoding="utf-8")
 
     resolver = LLMProviderResolver(litellm_adapter=FakeQALLMAdapter(simulate_failure=False))
     tracker = TokenTrackerService(db=session)
 
     agent = QAEngineerAgent(resolver=resolver, tracker=tracker, db=session)
+
+    async def fake_live_run(project_id, target_framework, test_cases, workspace_path):
+        executed = [
+            {**tc, "actual_status": 200, "status": "PASSED", "latency": "12ms"}
+            for tc in test_cases
+        ]
+        return True, executed, "Live runner passed"
+
+    monkeypatch.setattr(agent, "_execute_live_http_tests", fake_live_run)
 
     context = AgentContext(
         project_id=project.id,
@@ -159,13 +172,26 @@ async def test_qa_agent_executes_specs_and_records_passed_run(qa_setup):
 
 
 @pytest.mark.asyncio
-async def test_qa_agent_records_failure_and_creates_defect(qa_setup):
+async def test_qa_agent_records_failure_and_creates_defect(qa_setup, monkeypatch):
     session, project, task, execution, tmp = qa_setup
+
+    channel_dir = Path(tmp) / "channel-app"
+    channel_dir.mkdir(parents=True, exist_ok=True)
+    (channel_dir / "main.py").write_text("# runnable stub", encoding="utf-8")
 
     resolver = LLMProviderResolver(litellm_adapter=FakeQALLMAdapter(simulate_failure=True))
     tracker = TokenTrackerService(db=session)
 
     agent = QAEngineerAgent(resolver=resolver, tracker=tracker, db=session)
+
+    async def fake_live_fail(project_id, target_framework, test_cases, workspace_path):
+        executed = [
+            {**tc, "actual_status": 500, "status": "FAILED", "details": "Internal server error"}
+            for tc in test_cases
+        ]
+        return False, executed, "Live runner failed with 500"
+
+    monkeypatch.setattr(agent, "_execute_live_http_tests", fake_live_fail)
 
     context = AgentContext(
         project_id=project.id,
@@ -216,7 +242,8 @@ async def test_qa_agent_scaffolds_physical_xunit_test_project(qa_setup):
 
     result = await agent.execute(context, "Verify contract conformance.")
 
-    assert result.success is True
+    assert result.metadata["live_executed"] is False
+    assert result.metadata["passed_count"] == 0
     # Verify physical test project files created dynamically
     tests_dir = Path(tmp) / "channel-app.Tests"
     assert tests_dir.exists()
@@ -939,3 +966,184 @@ async def test_qa_startup_failure_never_reports_false_pass(qa_setup, monkeypatch
     assert live_results[0]["status"] == "FAILED"
     assert "0 live HTTP tests executed" in live_results[0]["details"]
     assert "Simulated port binding" in live_log
+
+
+def test_parse_planned_http_tests_strips_hallucinated_status_fields():
+    from src.application.agents.qa_engineer import parse_planned_http_tests
+
+    raw = {
+        "test_plan": [
+            {
+                "test_key": "IT-01",
+                "test_name": "Create Transfer",
+                "category": "INTEGRATION",
+                "endpoint": "/api/v1/transfers",
+                "http_method": "POST",
+                "expected_status": 201,
+                "actual_status": 201,
+                "status": "PASSED",
+                "details": "Returns 201 Created",
+            }
+        ]
+    }
+    planned = parse_planned_http_tests(raw)
+    assert len(planned) == 1
+    assert planned[0]["test_key"] == "IT-01"
+    assert "actual_status" not in planned[0]
+    assert "status" not in planned[0]
+
+
+@pytest.mark.asyncio
+async def test_qa_resolves_stale_open_defects_and_records_payload_details(qa_setup, monkeypatch):
+    session, project, task, execution, tmp = qa_setup
+
+    # Seed a stale OPEN defect from a prior QA attempt
+    stale = DefectORM(
+        project_id=project.id,
+        assigned_agent=AgentType.MAIN_CODING.value,
+        severity="HIGH",
+        description="Stale IT-99 defect from prior attempt",
+        status="OPEN",
+    )
+    session.add(stale)
+    session.commit()
+
+    channel_dir = Path(tmp) / "channel-app"
+    channel_dir.mkdir(parents=True, exist_ok=True)
+    (channel_dir / "main.py").write_text("# runnable stub", encoding="utf-8")
+
+    resolver = LLMProviderResolver(litellm_adapter=FakeQALLMAdapter(simulate_failure=True))
+    agent = QAEngineerAgent(resolver=resolver, tracker=TokenTrackerService(db=session), db=session)
+
+    async def fake_live_fail(project_id, target_framework, test_cases, workspace_path):
+        return False, [
+            {
+                **tc,
+                "payload": {"amount": 50000},
+                "actual_status": 400,
+                "status": "FAILED",
+                "details": "Expected 201 got 400",
+            }
+            for tc in test_cases
+        ], "Live runner failed"
+
+    monkeypatch.setattr(agent, "_execute_live_http_tests", fake_live_fail)
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+    )
+    await agent.execute(context, "Run QA")
+
+    open_defs = session.query(DefectORM).filter_by(project_id=project.id, status="OPEN").all()
+    resolved_defs = session.query(DefectORM).filter_by(project_id=project.id, status="RESOLVED").all()
+    assert len(resolved_defs) == 1
+    assert "IT-99" in resolved_defs[0].description
+    assert len(open_defs) == 1
+    assert "POST /api/v1/auth/login" in open_defs[0].description
+    assert '"amount": 50000' in open_defs[0].description
+
+
+def test_qa_multi_step_id_chaining_handles_nested_post_urls_and_payloads_while_preserving_404():
+    from src.application.agents.qa_engineer import (
+        _capture_created_ids,
+        _chain_endpoint_ids,
+        _chain_payload_ids,
+    )
+
+    by_base: dict[str, str] = {}
+    by_resource: dict[str, str] = {}
+
+    # IT-01 creates a customer
+    _capture_created_ids("/api/v1/customers", {"customerId": "real-cust-1111"}, by_base, by_resource)
+    assert by_resource["customers"] == "real-cust-1111"
+    assert by_resource["customer"] == "real-cust-1111"
+
+    # IT-02 nested POST /customers/<fake-uuid>/accounts chains real customer ID
+    ep2 = _chain_endpoint_ids(
+        "/api/v1/customers/c7b322a8-1234-4b56-890a-1234567890ab/accounts",
+        "POST",
+        201,
+        by_base,
+        by_resource,
+    )
+    assert ep2 == "/api/v1/customers/real-cust-1111/accounts"
+    _capture_created_ids(ep2, {"id": "real-acct-2222"}, by_base, by_resource)
+    assert by_resource["accounts"] == "real-acct-2222"
+    assert by_resource["account"] == "real-acct-2222"
+
+    # IT-03 nested POST /customers/<fake-uuid>/beneficiaries chains real customer ID
+    ep3 = _chain_endpoint_ids(
+        "/api/v1/customers/c7b322a8-1234-4b56-890a-1234567890ab/beneficiaries",
+        "POST",
+        201,
+        by_base,
+        by_resource,
+    )
+    assert ep3 == "/api/v1/customers/real-cust-1111/beneficiaries"
+    _capture_created_ids(ep3, {"beneficiaryId": "real-ben-3333"}, by_base, by_resource)
+
+    # IT-04 nested POST /accounts/<fake-uuid>/deposit chains real account ID
+    ep4 = _chain_endpoint_ids(
+        "/api/v1/accounts/99999999-1234-4b56-890a-1234567890ab/deposit",
+        "POST",
+        200,
+        by_base,
+        by_resource,
+    )
+    assert ep4 == "/api/v1/accounts/real-acct-2222/deposit"
+
+    # IT-06 POST /transfers/preview chains sourceAccountId, customerId, beneficiaryId but NOT destinationAccountId
+    chained_body = _chain_payload_ids(
+        {
+            "customerId": "c7b322a8-1234-4b56-890a-1234567890ab",
+            "sourceAccountId": "99999999-1234-4b56-890a-1234567890ab",
+            "beneficiaryId": "88888888-1234-4b56-890a-1234567890ab",
+            "destinationAccountId": "77777777-1234-4b56-890a-1234567890ab",
+            "amount": 500,
+        },
+        200,
+        "IT-06: Transfer Preview",
+        by_resource,
+    )
+    assert chained_body["customerId"] == "real-cust-1111"
+    assert chained_body["sourceAccountId"] == "real-acct-2222"
+    assert chained_body["beneficiaryId"] == "real-ben-3333"
+    assert chained_body["destinationAccountId"] == "77777777-1234-4b56-890a-1234567890ab"
+
+    # Negative 404 test MUST keep fake UUID untouched
+    ep_404 = _chain_endpoint_ids(
+        "/api/v1/customers/c7b322a8-1234-4b56-890a-1234567890ab/accounts",
+        "POST",
+        404,
+        by_base,
+        by_resource,
+    )
+    assert ep_404 == "/api/v1/customers/c7b322a8-1234-4b56-890a-1234567890ab/accounts"
+
+    # Negative invalid-beneficiary 400 test preserves invalid beneficiaryId while chaining sourceAccountId
+    neg_body = _chain_payload_ids(
+        {
+            "sourceAccountId": "99999999-1234-4b56-890a-1234567890ab",
+            "beneficiaryId": "88888888-1234-4b56-890a-1234567890ab",
+        },
+        400,
+        "Invalid beneficiary ID returns 400",
+        by_resource,
+    )
+    assert neg_body["sourceAccountId"] == "real-acct-2222"
+    assert neg_body["beneficiaryId"] == "88888888-1234-4b56-890a-1234567890ab"
+
+    # Negative 422 test mentioning "unknown account" for destination MUST still chain sourceAccountId
+    insufficient_body = _chain_payload_ids(
+        {
+            "sourceAccountId": "6fb23c12-9811-4770-9821-4d1122334455",
+            "destinationAccountNumber": "ACC-UNKNOWN-999",
+            "amount": 100000.0,
+        },
+        422,
+        "Insufficient Balance and Invalid Beneficiary Error Handling (unknown account ACC-UNKNOWN-999)",
+        by_resource,
+    )
+    assert insufficient_body["sourceAccountId"] == "real-acct-2222"

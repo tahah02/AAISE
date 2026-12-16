@@ -47,6 +47,39 @@ def build_doc_reviewer_tdd_prompt(
             f"   - State Management & Validation (matching domain validation rules in Section 5)\n\n"
             f"Output pure Markdown containing the full document with Section 9 appended. Do NOT wrap in JSON."
         )
+    fw_lower = (framework or "").lower()
+    is_dotnet = any(k in fw_lower for k in ("c#", "csharp", "dotnet", ".net", "aspnet"))
+    is_python = any(k in fw_lower for k in ("python", "fastapi", "flask", "django"))
+    is_node_ts = any(k in fw_lower for k in ("next", "typescript", "node", "express", "react"))
+
+    if is_dotnet:
+        stack_normative_rules = (
+            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable C# classes, methods, interceptor implementations, or code snippets inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and rules purely through prose, Markdown tables, and interface definitions. Actual code implementation belongs strictly to Agent 3.\n"
+            f"   - SQLite PRAGMA & Interceptor: Mandate 'SqlitePragmaInterceptor' (DbConnectionInterceptor) in EF Core configuration to strictly enforce PRAGMA foreign_keys = ON; and PRAGMA journal_mode = WAL; on every connection.\n"
+            f"   - Reverse Proxy & Headers: Mandate app.UseForwardedHeaders() at the very top of Program.cs middleware pipeline.\n"
+            f"   - Strict JSON & Duplicate Key Check: Mandate Utf8JsonReader duplicate-property validation or strict System.Text.Json options (JsonUnmappedMemberHandling.Disallow, JsonNumberHandling.Strict) to reject duplicate JSON keys with HTTP 400 Bad Request.\n"
+            f"   - DateTime Persistence: Mandate explicit UTC roundtrip 'ValueConverter<DateTime, DateTime>' for all entity DateTime properties.\n"
+            f"   - Unicode Counting: Validate string length boundaries using Unicode scalar counting (EnumerateRunes().Count()).\n"
+        )
+    elif is_python:
+        stack_normative_rules = (
+            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable Python source files or full function implementations inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and contracts through prose, Markdown tables, and Pydantic/interface signatures. Actual code implementation belongs strictly to Agent 3.\n"
+            f"   - Persistence & SQLite PRAGMAs: Mandate SQLAlchemy 2.x declarative models with explicit engine connect event enforcing `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL` (when using SQLite) and clean session lifecycle management.\n"
+            f"   - Request Validation & Strict Schemas: Mandate Pydantic v2 request/response models with `extra='forbid'`, strict field constraints, and timezone-aware UTC `datetime` serialization.\n"
+            f"   - Middleware & Proxy Headers: Mandate FastAPI middleware for correlation IDs, structured logging, and global exception handling.\n"
+        )
+    elif is_node_ts:
+        stack_normative_rules = (
+            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable TypeScript/JavaScript source files inside docs/TECHNICAL_DESIGN.md. Specify component hierarchy, API contracts, schemas, and validation rules through prose and Markdown tables. Actual code implementation belongs strictly to Agent 3.\n"
+            f"   - Strict Typing & Validation: Mandate strict TypeScript interfaces and runtime schema validation (e.g. Zod) for all API request/response payloads.\n"
+            f"   - Error Handling & Middleware: Mandate centralized error handling emitting consistent JSON error payloads and structured request logging.\n"
+        )
+    else:
+        stack_normative_rules = (
+            f"   - ARCHITECTURAL SPECIFICATION RULE: Specify architectural patterns, schemas, tables, and API contracts purely through prose and Markdown tables appropriate for {framework}. Actual code implementation belongs strictly to Agent 3.\n"
+            f"   - Strict Input Validation & UTC Timestamps: Mandate strict payload validation, relational integrity constraints, and ISO-8601 UTC timestamps.\n"
+        )
+
     return (
         f"You are a Principal Enterprise Software Architect.\n"
         f"Generate the complete, exhaustive, production-grade Technical Design Document (docs/TECHNICAL_DESIGN.md) for {framework}.\n\n"
@@ -57,29 +90,26 @@ def build_doc_reviewer_tdd_prompt(
         f"   - 1. System Architecture & Component Design (Layered pattern appropriate for {framework}, DI registrations, async flow)\n"
         f"   - 2. Database Design & Domain Model (All entity fields, types, constraints, indexes, ORM migrations, persistence lifecycle strictly per SRS)\n"
         f"   - 3. API Specifications (Exact endpoints, HTTP methods, request/response DTOs, payload constraints, status codes, RFC 9457 Problem Details strictly per SRS)\n"
-        f"   - 4. Security, Authentication & Authorization (If the user requirements/SRS do NOT explicitly request authentication, login, JWT, or authorization, or if the user asks for simple CRUD / 'do not do anything else', explicitly mandate unauthenticated/public API endpoints with NO JWT or [Authorize] attributes. Only mandate JWT/OAuth when explicitly requested)\n"
+        f"   - 4. Security, Authentication & Authorization (If the user requirements/SRS do NOT explicitly request authentication, login, JWT, or authorization, or if the user asks for simple CRUD / 'do not do anything else', explicitly mandate unauthenticated/public API endpoints with NO JWT or auth guards. Only mandate JWT/OAuth when explicitly requested)\n"
         f"   - 5. Audit & Validation Rules (Field lifecycle, validation rules, normalization strictly per SRS)\n"
         f"   - 6. Production Readiness (Rate limiting, structured logging, correlation IDs, health checks)\n"
         f"   - 7. Git Workflow & Branching Strategy\n"
         f"   - 8. Requirement Traceability Matrix (Mapping every FR-xx and NFR-xx from the SRS)\n\n"
         f"3. NORMATIVE ENTERPRISE IMPLEMENTATION SPECIFICATIONS:\n"
-        f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable C# classes, methods, interceptor implementations, or code snippets inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and rules purely through prose, Markdown tables, and interface definitions. Actual code implementation belongs strictly to Agent 3.\n"
-        f"   - SQLite PRAGMA & Interceptor: Mandate 'SqlitePragmaInterceptor' (DbConnectionInterceptor) in EF Core configuration to strictly enforce PRAGMA foreign_keys = ON; and PRAGMA journal_mode = WAL; on every connection.\n"
-        f"   - Reverse Proxy & Headers: Mandate app.UseForwardedHeaders() at the very top of Program.cs middleware pipeline.\n"
-        f"   - Strict JSON & Duplicate Key Check: Mandate Utf8JsonReader duplicate-property validation or strict System.Text.Json options (JsonUnmappedMemberHandling.Disallow, JsonNumberHandling.Strict) to reject duplicate JSON keys with HTTP 400 Bad Request.\n"
-        f"   - DateTime Persistence: Mandate explicit UTC roundtrip 'ValueConverter<DateTime, DateTime>' for all entity DateTime properties.\n"
-        f"   - Unicode Counting: Validate string length boundaries using Unicode scalar counting (EnumerateRunes().Count()).\n"
+        f"{stack_normative_rules}"
         f"   - RFC 9457 Problem Details: Ensure all error responses including 400, 401, 403, 404, 409, 422, 500, 502, 503, 504 emit application/problem+json.\n"
         f"   - Permissions Claims & Auth Scope: Only mandate permissions claims when authentication is explicitly required. If authentication was not requested, state explicitly: 'Authentication: Public / Unauthenticated API (Bypassed)'.\n"
         f"   - EXTERNAL VENDOR & DUAL-REPOSITORY TOPOLOGY (MANDATORY HEADER AT TOP OF DOCUMENT):\n"
-        f"     Immediately below the document title, ALWAYS include a '## 0. Topology & Mock Vendor Scope' section with these exact two fields:\n"
+        f"     Immediately below the document title, ALWAYS include:\n"
+        f"     1. '## 0. Topology & Mock Vendor Scope' with these exact two fields:\n"
         f"     * If the user requirements call for ANY external third-party vendor, banking core, 1LINK, payment gateway, or mock vendor API:\n"
         f"       - **Mock Vendor API Required:** YES (Separate Repository: `mock-vendor-api` on dynamically assigned port)\n"
         f"       - **Mock Vendor Framework:** <DOTNET_CSHARP | PYTHON_FASTAPI | NODE_EXPRESS> (use the framework explicitly requested by the user for the mock service; otherwise default to `{framework}`)\n"
         f"       - STRICT DUAL-REPO ISOLATION: Even if the Channel App itself uses a monolithic architecture, the Channel App (`channel-app/`) and Mock Vendor API (`mock-vendor-api/`) MUST be designed as TWO separate runnable services/repositories communicating over HTTP using a dynamically configurable base URL (`MockVendor:BaseUrl` / `MOCK_VENDOR_URL`, never hardcoded to a fixed port in code). NEVER place `MockVendorController` inside `channel-app/`. Document AT LEAST FOUR (4) distinct valid (`200 OK`) deterministic synthetic test records (distinct account/identifier + bank/code pairs with titles so multiple positive creation, persistence, and public-access integration tests never collide on unique constraints) PLUS explicit unknown (`404`) and inactive/rejected (`422`) negative test records in Section 3.\n"
         f"     * If the system has NO external third-party vendor APIs:\n"
         f"       - **Mock Vendor API Required:** NO (Agent 2 Skipped — Standalone Channel App)\n"
-        f"       - **Mock Vendor Framework:** NONE\n\n"
+        f"       - **Mock Vendor Framework:** NONE\n"
+        f"     2. '## 0.1 Requirements Gaps, Loopholes & Assumptions': Critically audit the input requirements like a Principal BA. Explicitly list any missing lifecycle endpoints (e.g., authentication requested without a login/token endpoint, read-only `GET /accounts` without `POST /accounts` or `POST /customers`, undefined fee/limit rules, or missing reconciliation triggers), state the safe assumption adopted for this baseline, and note what the user can request to expand.\n\n"
         f"Output pure Markdown only. Do not wrap in JSON."
     )
 
@@ -359,7 +389,7 @@ Target Framework: C# ASP.NET Core Web API (.NET 8 / 9) with SQLite, EF Core, and
 Your responsibility:
 1. READ AND STRICTLY ADHERE TO:
    - `## Technical Design Document`: Contains the authoritative system architecture, domain models (Section 2), API specifications and DTOs (Section 3), security (Section 4), and persistence rules.
-   - `## Authoritative Test Specifications`: Contains the exact Unit Tests (UT-01..UT-12) and Integration Tests (IT-01..IT-14) that MUST be implemented in the test suite.
+   - `## Authoritative Test Specifications`: Contains the exact Unit Tests (`UT-xx`) and Integration Tests (`IT-xx`) defined in `docs/XUNIT_TEST_SPEC.md` that MUST be implemented in the test suite using their exact test IDs.
 2. STRICT ARCHITECTURAL & SCOPE CONSTRAINTS:
    - Implement ONLY the entities, controllers, services, repositories, and external clients specified in the Technical Design Document.
    - NEVER create internal mock controllers (e.g. `MockVendorController.cs`) inside channel-app. All external vendor/mock APIs must be consumed via a typed `HttpClient` registered in `Program.cs` and configured with `MockVendor:BaseUrl` in `appsettings.json`.
@@ -568,9 +598,13 @@ Your responsibility:
    - DISTINCT RECORD PER POSITIVE CREATION TEST: NEVER reuse the same unique record/account/identifier across multiple positive `POST` creation tests (e.g. `IT-01` Creation, `IT-02` Persistence, `IT-05` Unauthenticated Access). Assign a DIFFERENT valid synthetic record from `TECHNICAL_DESIGN.md` Section 3 to each `201 Created` test; ONLY reuse an already-created record for the explicit `409 Conflict` duplicate test (e.g. `IT-03`).
    - GET QUERY PARAMETERS IN ENDPOINT: For HTTP `GET` endpoints that accept query parameters (e.g. `/api/v1/vendor/accounts/verify?accountNumber=1234567890123&bankCode=1LINK01`), ALWAYS include the full query string directly inside `"endpoint"` and set `"payload": null`.
 
+5. STRICT TEST-PLAN-ONLY OUTPUT (NO SIMULATED RESULTS):
+   - You are authoring the black-box HTTP **test plan** ONLY. NEVER invent or include `"actual_status"` or `"status"` (`"PASSED"` / `"FAILED"`).
+   - The live HTTP test runner executes each planned request against the running service and records the real HTTP status code, latency, response body, and pass/fail verdict.
+
 Respond strictly with a compact, valid JSON object (no markdown commentary, no `test_files`):
 {
-  "test_results": [
+  "test_plan": [
     {
       "test_key": "<Exact test ID, e.g. IT-01, IT-02, MT-01>",
       "test_name": "<Short scenario name>",
@@ -580,12 +614,10 @@ Respond strictly with a compact, valid JSON object (no markdown commentary, no `
       "headers": {"Content-Type": "application/json"},
       "payload": { ... } or null,
       "expected_status": 201,
-      "actual_status": 201,
-      "status": "PASSED",
-      "details": "<Brief contract assertion>"
+      "details": "<Brief contract assertion describing expected response>"
     }
   ],
-  "overall_summary": "<Concise summary of HTTP contract test cases>"
+  "overall_summary": "<Concise summary of planned HTTP contract test cases>"
 }
 """
 

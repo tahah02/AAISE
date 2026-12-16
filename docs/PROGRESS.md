@@ -17,6 +17,198 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-16] Step 195: Refine `sourceAccountId` Chaining Guard for `422` Negative Tests (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`: Scoped the negative-test skip check in `_chain_payload_ids()` for `source*`/`from*`/`sender*`/`origin*` keys to match `invalid/unknown/missing source <resource>` only, so `422` tests mentioning `"unknown account"` for a destination account still chain the real `sourceAccountId`.
+  - `tests/unit/test_qa_engineer_agent.py`: Added regression assertion covering `422` insufficient-balance/unknown-destination-account `sourceAccountId` chaining.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_qa_engineer_agent.py -v`: **14 passed in 5.29s** (exit code 0).
+
+---
+
+### [2026-12-16] Step 194: Increase Configurable LiteLLM Request Timeout to `120s` (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json` & `src/infrastructure/config.py`: Added `token_limits.request_timeout_seconds = 120.0`.
+  - `src/infrastructure/llm/litellm_adapter.py`: Updated per-call read timeout from `75s` to `max(request.timeout_seconds, token_limits.request_timeout_seconds)` (`120.0s`) so large Agent 3 code synthesis/remediation responses are not prematurely cut off.
+  - `tests/unit/test_token_limits_config.py`: Added assertion for `request_timeout_seconds == 120.0`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py -v`: **3 passed in 3.17s** (exit code 0).
+
+---
+
+### [2026-12-16] Step 193: Enable Strict JSON Mode (`response_format: json_object`) for Agent 2 & Agent 3 (Completed)
+- **Implemented Changes**:
+  - `src/domain/agent_base.py`: Added optional `response_schema: dict[str, Any] | None = None` parameter to `BaseAgent.execute_llm()` and forwarded it to `LLMRequest` (which `LiteLLMAdapter` maps to `response_format={"type": "json_object"}`).
+  - `src/application/agents/mock_developer.py`: Enabled `response_schema={"type": "object"}` on Agent 2 synthesis calls, recorded honest `build_log` diagnostics when 0 files parse instead of generic compilation fallback text, and avoided re-appending broken raw responses on retry.
+  - `src/application/agents/main_coder.py`: Enabled `response_schema={"type": "object"}` on Agent 3 synthesis calls.
+  - `tests/unit/test_token_limits_config.py`: Added assertion verifying `response_schema` forwarding through `BaseAgent.execute_llm()`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py tests/unit/test_agent_base.py tests/unit/test_main_coder_agent.py -v`: **21 passed in 12.17s** (exit code 0).
+
+---
+
+### [2026-12-16] Step 192: Rich Markdown Preview & Raw Toggle in Artifacts Viewer (Completed)
+- **Implemented Changes**:
+  - `frontend/components/panes/ArtifactViewer.tsx`: Upgraded `.md` artifact rendering to default to rich Markdown **Preview** using `FormattedMessageText`, added a `Preview | Raw` segmented toggle in the file header, added `Copied` feedback on the Copy button, and differentiated `.md` doc icons (`FileText`) from code/test files.
+  - `frontend/components/chat/FormattedMessageText.tsx`: Added H1 (`# `) heading support, subtle section dividers on H1/H2, language header bar on fenced code blocks (`json`, `csharp`, `python`, etc.), and color-coded HTTP method pills (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) for inline route code spans.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+
+---
+
+### [2026-12-15] Step 191: Multi-Step Live HTTP ID-Chaining for Nested POST Routes & JSON Payloads in Agent 4 QA (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`:
+    - Added generic `_capture_created_ids()`, `_chain_endpoint_ids()`, and `_chain_payload_ids()` helpers so IDs created by earlier `200`/`201` `POST` responses (`customerId`, `accountId`, `beneficiaryId`, `id`, `transactionReference`) automatically chain into nested parent URL segments (e.g. `POST /api/v1/customers/<real-id>/accounts`, `POST /api/v1/accounts/<real-id>/deposit`) and JSON body foreign-key fields (`customerId`, `sourceAccountId`, `beneficiaryId`), while preserving `destinationAccountId` and leaving `404` / invalid-entity negative tests untouched.
+    - Prevented `_randomize_payload()` from mutating foreign-key `*Id` fields (`not kl.endswith("id")`).
+  - `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_multi_step_id_chaining_handles_nested_post_urls_and_payloads_while_preserving_404`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_qa_engineer_agent.py -v`: **14 passed in 5.44s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 190: Set `gemini-flash-lite-latest` as Primary Model Across All 5 Agents (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`, `src/api/routes/projects.py`, & `data/aaise.db`: Set all 5 agents (`AGENT_1..AGENT_5`) to primary `gemini-flash-lite-latest` (fallback `gemini-flash-latest`).
+- **Verification Evidence**:
+  - SQLite verification: all 31 projects' `project_agent_configs` rows updated to `gemini-flash-lite-latest` across `AGENT_1..AGENT_5`.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py -v`: **3 passed in 3.09s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 189: Switch Agent Models Back to `gemini-flash-lite-latest` & `gemini-flash-latest` (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`, `src/api/routes/projects.py`, & `data/aaise.db`: Restored previous Gemini assignments — `AGENT_1`, `AGENT_4`, `AGENT_5` → `gemini-flash-lite-latest` (fallback `gemini-flash-latest`); `AGENT_2`, `AGENT_3` → `gemini-flash-latest` (fallback `gemini-flash-lite-latest`).
+- **Verification Evidence**:
+  - SQLite verification: all 36 projects' `project_agent_configs` rows updated (`AGENT_1/4/5 = gemini-flash-lite-latest`, `AGENT_2/3 = gemini-flash-latest`).
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py -v`: **3 passed in 3.06s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 188: Centralized Token Limits Configuration in `config/llm_config.json` (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`: Added top-level `token_limits` (`default_max_tokens`, `spec_critic_max_tokens`, `gemini3_min_output_tokens`, `gemini3_reasoning_effort`, `project_max_tokens`) and per-agent `max_tokens` under `agent_assignments.AGENT_1..AGENT_5`.
+  - `src/infrastructure/config.py`: Added `TokenLimitsConfig`, optional `max_tokens` on `AgentModelAssignment`, and `LLMConfigFile.get_agent_max_tokens(agent_key)`.
+  - `src/domain/agent_base.py`: Updated `BaseAgent.execute_llm(..., max_tokens: int | None = None)` to resolve each agent's `max_tokens` from `settings.llm_config.get_agent_max_tokens(agent_key)` when omitted.
+  - `src/application/agents/doc_reviewer.py`, `mock_developer.py`, `main_coder.py`, `qa_engineer.py`, `security_reviewer.py`: Removed hardcoded per-agent `max_tokens` literals (Spec Critic reads `token_limits.spec_critic_max_tokens`).
+  - `src/infrastructure/llm/litellm_adapter.py`: Replaced hardcoded Gemini 3+ floor (`65536`) and `"low"` reasoning effort with `settings.llm_config.token_limits`.
+  - `src/application/guardrails/limits.py`: Wired `ExecutionLimitsGuard.get_max_project_tokens()` to `settings.llm_config.token_limits.project_max_tokens` while preserving `AAISE_MAX_PROJECT_TOKENS` env override.
+  - `tests/unit/test_token_limits_config.py`: Added unit tests verifying config loading, per-agent resolution, env override, and `BaseAgent.execute_llm()` wiring.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py tests/unit/test_agent_base.py tests/unit/test_guardrails_redteam.py -v`: **17 passed in 3.49s** (exit code 0).
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_doc_reviewer_agent.py tests/unit/test_main_coder_agent.py tests/unit/test_qa_engineer_agent.py -v`: **32 passed** (exit code 0).
+
+---
+
+### [2026-12-15] Step 187: Fix Gemini 3 Thinking-Token JSON Truncation (`65536` Output Window + `reasoning_effort="low"`) (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/llm/litellm_adapter.py`: For Gemini 3+ thinking models (`gemini-3*`), set `max_tokens = max(request.max_tokens, 65536)` (full Gemini output window) and `reasoning_effort = "low"` so internal thinking tokens never truncate JSON outputs mid-string.
+  - `src/application/agents/doc_reviewer.py`: Increased Spec Critic `max_tokens` from `2048` to `8192`.
+  - `config/llm_config.json` & `src/api/routes/projects.py`: Switched all 5 agents to low-traffic `gemini-3-flash-preview` (fallback `gemini-3.5-flash`).
+- **Verification Evidence**:
+  - Live ping via `LiteLLMAdapter().complete(model='gemini-3-flash-preview')`: `LIVE OK: '```json\n{\n  "ok": true\n}\n```' 3065 ms`.
+  - `.venv\Scripts\pytest tests/unit/test_doc_reviewer_agent.py -v`: **6 passed in 3.50s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 186: Agent 1 Requirements Loophole & Assumptions Detector (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`: Added deterministic `detect_requirement_loopholes()` auditing incoming requirements for missing lifecycle endpoints (Auth/JWT without a login/token endpoint, read-only `GET /accounts|customers|users|wallets` without dynamic `POST` creation APIs, and reconciliation mentioned without an explicit reconciliation trigger) and attached `requirement_loopholes` to `AgentResult.metadata`.
+  - `src/application/prompt_engine/vault.py` + compiled `vault.pyc`: Added mandatory `## 0.1 Requirements Gaps, Loopholes & Assumptions` audit subsection to `build_doc_reviewer_tdd_prompt()`.
+  - `src/application/orchestration/orchestrator_service.py`: Surfaced `#### Requirements Loopholes & Assumptions Detected` table directly inside Agent 1's chat card above the Human Approval Gate so reviewers can approve the assumed baseline or click **Request Changes** to add missing endpoints.
+  - `tests/unit/test_doc_reviewer_agent.py`: Added `test_detect_requirement_loopholes_flags_missing_auth_provisioning_and_reconciliation`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `.venv\Scripts\pytest tests/unit/test_doc_reviewer_agent.py tests/unit/test_prompt_engine.py -v`: **18 passed in 3.87s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 185: Route Fresh Feature Expansion Requests Back to Agent 1 (`SPECIFICATION`) Instead of Jumping to Security (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py`: Added `is_fresh_feature_request` guard before phase resolution so when a user sends a brand-new feature expansion requirement (`>= 20 chars`, not an approval, not a gate revision, not solo mode, not incremental frontend) on a project that already passed QA, `target_phase` resets cleanly to `"SPECIFICATION"` (`is_spec_approved = False`) for Agent 1 to update the TDD & Test Spec instead of jumping straight to `SECURITY_AUDIT`.
+  - `tests/unit/test_modular_mode.py`: Added `test_fresh_feature_request_resets_to_specification_instead_of_jumping_to_security`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_modular_mode.py tests/unit/test_graph_builder.py -v`: **31 passed in 4.19s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 184: Filter Agent 3 `dotnet test` to Offline Unit Tests & Chain `transactionReference` in Agent 4 QA (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`: Added `--filter "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_"` to `dotnet test` in `_execute_unit_test_regression_check()` so Agent 3 never runs live-mock-dependent `IntegrationTests` while `mock-vendor-api` is offline.
+  - `src/application/agents/qa_engineer.py`: Extended live HTTP ID-chaining to capture `transactionReference` / `reference` / `receiptNumber` / `transactionId` (including nested `data.*`) from `200`/`201` `POST` responses and dynamically substitute sample IDs on nested receipt/status `GET` routes (e.g. `GET /api/v1/transfers/receipt/TXN-20231024-893A4B`).
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_qa_engineer_agent.py tests/unit/test_main_coder_agent.py -v`: **26 passed in 13.28s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 183: Fix Route Sample-ID Normalization, Markdown Table Route Extraction & Post-Repair Spec Audit Re-Check (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/doc_reviewer.py`:
+    - Upgraded `_normalize_route_path()` with `_SAMPLE_ID_SEG_RE` so UUIDs and alphanumeric/hyphenated sample IDs (`acc-0001-usd`, `TXN-20231024-893A4B`) normalize to `/{param}` while preserving API version segments (`v1`, `v2`).
+    - Upgraded `_extract_http_routes()` to parse both inline routes (`GET /api/...`) and Markdown table rows (`| GET | /api/... |`).
+    - Re-ran `_run_deterministic_spec_audit()` after auto-repair in `_review_and_repair_specs()` so resolved checks flip cleanly from `FAILED` to `PASSED` instead of displaying stale red failures.
+  - `src/application/agents/scope_auditor.py`: Applied the same `_SAMPLE_ID_SEG_RE` normalization to `normalize_route()` so Red Team 3 never emits false `DRIFT_DETECTED` alerts on example URLs in TDD.
+  - `tests/unit/test_doc_reviewer_agent.py` & `tests/unit/test_scope_auditor.py`: Added unit tests verifying sample-ID normalization and Markdown table route extraction.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_doc_reviewer_agent.py tests/unit/test_scope_auditor.py tests/unit/test_prompt_engine.py tests/unit/test_qa_engineer_agent.py tests/unit/test_main_coder_agent.py tests/unit/test_modular_mode.py tests/unit/test_graph_builder.py -v`: **76 passed in 13.83s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 182: Scope Agent 3 Unit-Test Regression Gate to Patch Mode & Strip Stack-Trace Noise (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`:
+    - Scoped `_execute_unit_test_regression_check()` to run ONLY during `is_patch_mode` (remediation / surgical fixes) so fresh greenfield builds do not burn extra LLM quota on unit tests before Agent 4 QA executes.
+    - Added `_summarize_unit_test_failures()` stripping `FluentAssertions.*`, `Xunit.*`, and `System.Runtime.*` stack frames so Agent 3 and the UI see the exact `Failed <TestName>` and assertion error message instead of stack trace noise.
+  - `tests/unit/test_main_coder_agent.py`: Added `test_summarize_unit_test_failures_strips_fluent_assertions_stack_noise`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_main_coder_agent.py -v`: **13 passed in 10.93s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 181: Fix Blind Self-Healing in Patch Mode (Include Untouched Existing Repo Files) (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`: Updated self-healing file snippet extraction from `written_files` only to `all_repo_files = list(dict.fromkeys([*written_files, *existing_paths]))` (and raised snippet cap from `5` to `8` across `.cs`/`.py`/`.ts`/`.tsx`), ensuring Agent 3 sees the exact line-numbered contents of untouched existing interfaces, DTOs, services, and unit tests referenced in compiler/test errors during patch & remediation passes.
+  - `tests/unit/test_main_coder_agent.py`: Added `test_self_healing_includes_untouched_existing_files_in_patch_mode`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_main_coder_agent.py -v`: **12 passed in 11.41s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 180: All-in-One-Pass QA Defect Remediation Checklist & Stale Defect Resolution (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`: Resolved prior `OPEN` `DefectORM` records before persisting new QA run defects (preventing stale defect pileup across remediation cycles) and enriched each new defect description with exact `http_method`, `endpoint`, `expected_status`, `actual_status`, request `payload` snippet, and error details.
+  - `src/application/orchestration/orchestrator_service.py`: Upgraded `code_node` defect remediation prompt to a numbered **`MANDATORY DEFECT CHECKLIST (FIX ALL N OF N IN THIS SINGLE PASS)`** instructing Agent 3 to fix every failing test together in one multi-file patch while preserving passing behavior.
+  - `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_resolves_stale_open_defects_and_records_payload_details`.
+- **Verification Evidence**:
+  - `.venv\Scripts\pytest tests/unit/test_qa_engineer_agent.py tests/unit/test_graph_builder.py -v`: **35 passed in 5.76s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 179: Stack-Aware Agent 1 TDD Prompt & Agent 1/Agent 3 Test ID Alignment (Completed)
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + compiled `vault.pyc`:
+    - Made `build_doc_reviewer_tdd_prompt()` stack-aware: `.NET/C#` retains EF Core / `SqlitePragmaInterceptor` / `Program.cs` normative rules, while `PYTHON_FASTAPI` receives SQLAlchemy 2.x + Pydantic v2 rules (zero C# leakage) and `TYPESCRIPT_NEXTJS` receives strict TypeScript/Zod rules.
+    - Aligned `MAIN_CODER_CSHARP_PROMPT` to implement the exact `UT-xx` / `IT-xx` IDs defined in `docs/XUNIT_TEST_SPEC.md` instead of conflicting hardcoded `UT-01..UT-12` / `IT-01..IT-14` ranges.
+  - `tests/unit/test_prompt_engine.py`: Added `test_doc_reviewer_tdd_prompt_is_stack_aware_and_test_ids_aligned`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `.venv\Scripts\pytest tests/unit/test_prompt_engine.py -v`: **12 passed in 0.07s** (exit code 0).
+
+---
+
+### [2026-12-15] Step 178: Clean Agent 4 QA Prompt (`test_plan` Only) & Typed `PlannedHTTPTestCase` Contract (Completed)
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py` + compiled `vault.pyc`: Updated `QA_SYSTEM_PROMPT` to emit a pure `"test_plan"` JSON schema without simulated `"actual_status"` or `"status": "PASSED"` fields, explicitly delegating all pass/fail verdicts and HTTP status recording to the live runner.
+  - `src/application/agents/qa_engineer.py`:
+    - Added Pydantic `PlannedHTTPTestCase` (`extra="ignore"`) and `parse_planned_http_tests()` to validate LLM test plans and automatically strip any hallucinated `actual_status` / `status` fields (accepting both `"test_plan"` and legacy `"test_results"`).
+    - Removed LLM-trusted pre-runner `PASSED` counting; runner execution (`_execute_live_http_tests` / `_execute_cli_tests`) is now the sole source of truth for `passed_count`, `failed_count`, `overall_status`, and `DefectORM` severity (`CRITICAL` for `5xx` or startup `0`).
+  - `tests/unit/test_prompt_engine.py` & `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_prompt_emits_test_plan_without_simulated_status` and `test_parse_planned_http_tests_strips_hallucinated_status_fields`, and updated legacy QA unit tests to verify runner-backed verdicts.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS]` & `[VERIFIED]`.
+  - `.venv\Scripts\pytest tests/unit/test_prompt_engine.py tests/unit/test_qa_engineer_agent.py -v`: **23 passed in 5.27s** (exit code 0).
+
+---
+
 ### [2026-12-14] Step 177: Agent 3 Surgical Target-File Lock & Unit-Test Regression Gate (`dotnet test` / `pytest`) (Completed)
 - **Implemented Changes**:
   - `src/application/agents/main_coder.py`:

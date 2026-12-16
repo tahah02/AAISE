@@ -380,17 +380,24 @@ class MockVendorDeveloperAgent(BaseAgent):
 
         for attempt in range(1, max_attempts + 1):
             attempts_taken = attempt
-            response = await self.execute_llm(context, messages, temperature=0.15, max_tokens=16000)
+            response = await self.execute_llm(
+                context,
+                messages,
+                temperature=0.15,
+                response_schema={"type": "object"},
+            )
 
             content_data = extract_json_object(response.content) or {}
             files_dict = content_data.get("files", {})
             if not files_dict:
                 logger.warning(f"Agent 2 attempt {attempt}: no files parsed from LLM response.")
-                messages.append(LLMMessage(role="assistant", content=response.content))
+                build_log = (
+                    f"Attempt {attempt}: LLM response did not contain valid JSON with a top-level 'files' dictionary."
+                )
                 messages.append(
                     LLMMessage(
                         role="user",
-                        content="Your response was not valid JSON with a top-level `files` dictionary. Return ONLY valid JSON: {\"files\": {...}}.",
+                        content="Your previous response was not valid JSON with a top-level `files` dictionary. Return ONLY a single valid JSON object: {\"files\": {\"Program.cs\": \"...\"}} with properly escaped strings and no markdown prose.",
                     )
                 )
                 continue
