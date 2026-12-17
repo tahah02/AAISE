@@ -1,10 +1,14 @@
 from src.application.chat.chat_service import save_chat_message
 
+import logging
+import re
 import uuid
 
 from typing import Any
 
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from src.application.agents.doc_reviewer import DocumentationReviewerAgent
 
@@ -15,6 +19,7 @@ from src.application.agents.mock_developer import MockVendorDeveloperAgent
 from src.application.agents.qa_engineer import QAEngineerAgent
 
 from src.application.agents.security_reviewer import SecurityReviewerAgent
+from src.application.prompt_engine import prompt_wrapper
 
 from src.domain.enums import AgentType, RepositoryType
 
@@ -47,6 +52,68 @@ from src.infrastructure.orchestration.graph_builder import WorkflowGraphBuilder
 from src.ports.agent import AgentContext
 
 
+def _classify_revision_gate(
+    cleaned_req: str,
+    current_phase: str | None = None,
+) -> tuple[bool, bool, bool, bool, bool]:
+    is_spec_revision = False
+    is_mock_revision = False
+    is_dev_revision = False
+    is_qa_revision = False
+    is_security_revision = False
+
+    explicit_prefixes = (
+        ("specification", ("requested changes for specification", "please revise specification")),
+        ("mock_development", ("requested changes for mock_development", "please revise mock_development")),
+        ("qa_verification", ("requested changes for qa_verification", "please revise qa_verification")),
+        ("security_audit", ("requested changes for security_audit", "please revise security_audit")),
+        ("development", ("requested changes for development", "please revise development")),
+    )
+    for gate, markers in explicit_prefixes:
+        if any(m in cleaned_req for m in markers):
+            if gate == "specification":
+                is_spec_revision = True
+            elif gate == "mock_development":
+                is_mock_revision = True
+            elif gate == "qa_verification":
+                is_qa_revision = True
+            elif gate == "security_audit":
+                is_security_revision = True
+            elif gate == "development":
+                is_dev_revision = True
+                if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
+                    is_mock_revision = True
+            return is_spec_revision, is_mock_revision, is_dev_revision, is_qa_revision, is_security_revision
+
+    if any(k in cleaned_req for k in ("qa_verification", "test it again", "retest", "test again", "qa again", "run qa")):
+        is_qa_revision = True
+    elif "mock_development" in cleaned_req:
+        is_mock_revision = True
+    elif "development" in cleaned_req:
+        is_dev_revision = True
+        if any(k in cleaned_req for k in ("mock-vendor-api", "mock vendor", "mock api")):
+            is_mock_revision = True
+    elif "mock vendor" in cleaned_req or "mock-vendor-api" in cleaned_req:
+        is_mock_revision = True
+    elif "security_audit" in cleaned_req or "security" in cleaned_req:
+        is_security_revision = True
+    elif "specification" in cleaned_req or "update spec" in cleaned_req or "change database" in cleaned_req:
+        is_spec_revision = True
+    else:
+        if current_phase == "QA_VERIFICATION":
+            is_qa_revision = True
+        elif current_phase == "DEVELOPMENT":
+            is_dev_revision = True
+        elif current_phase == "MOCK_DEVELOPMENT":
+            is_mock_revision = True
+        elif current_phase == "SECURITY_AUDIT":
+            is_security_revision = True
+        else:
+            is_spec_revision = True
+
+    return is_spec_revision, is_mock_revision, is_dev_revision, is_qa_revision, is_security_revision
+
+
 class OrchestratorService:
     def __init__(
         self,
@@ -70,35 +137,7 @@ class OrchestratorService:
 
     @staticmethod
     def _inspect_tdd_for_mock_vendor(tdd_text: str) -> bool:
-        if not tdd_text:
-            return False
-        lower = tdd_text.lower()
-        # 1. Explicit skip signals
-        if "agent 2" in lower and any(
-            k in lower for k in ("skipped", "not applicable", "bypassed", "excluded")
-        ):
-            return False
-        if "mock api developer" in lower and any(
-            k in lower for k in ("skipped", "not applicable", "bypassed", "excluded")
-        ):
-            return False
-        if "mock vendor" in lower and any(
-            k in lower for k in ("excluded", "not applicable", "bypassed", "none", "not required", "skipped")
-        ):
-            return False
-
-        # 2. Positive presence check: Does TDD define any third-party vendor APIs or external contracts?
-        vendor_indicators = (
-            "mock vendor",
-            "vendor api",
-            "external vendor",
-            "third-party api",
-            "third party api",
-            "upstream service",
-            "banking core",
-            "payment gateway",
-        )
-        return any(v in lower for v in vendor_indicators)
+        return not MockVendorDeveloperAgent.is_vendor_mock_skipped(tdd_text)
 
     def _get_enabled_agents(self, project_id: uuid.UUID) -> dict[str, bool]:
 
@@ -124,15 +163,13 @@ class OrchestratorService:
                 enabled_map[AgentType.MAIN_CODING.name] = c.is_enabled
                 enabled_map["AGENT_3"] = c.is_enabled
 
-        # Mandatory invariants
-        enabled_map[AgentType.DOC_REVIEWER.name] = True
-        enabled_map["AGENT_1"] = True
-        enabled_map[AgentType.MAIN_CODING.name] = True
-        enabled_map["AGENT_3"] = True
-
-        # Defaults for optional agents if not explicitly configured
+        # Defaults for agents if not explicitly configured in database
+        enabled_map.setdefault(AgentType.DOC_REVIEWER.name, True)
+        enabled_map.setdefault("AGENT_1", True)
         enabled_map.setdefault(AgentType.MOCK_DEVELOPER.name, True)
         enabled_map.setdefault("AGENT_2", True)
+        enabled_map.setdefault(AgentType.MAIN_CODING.name, True)
+        enabled_map.setdefault("AGENT_3", True)
         enabled_map.setdefault(AgentType.QA_ENGINEER.name, True)
         enabled_map.setdefault("AGENT_4", True)
         enabled_map.setdefault(AgentType.SECURITY_REVIEWER.name, True)
@@ -145,7 +182,13 @@ class OrchestratorService:
         project_id: uuid.UUID,
         user_requirement: str,
         workflow_run_id: uuid.UUID | None = None,
+        target_agent: str | None = None,
     ) -> WorkflowState:
+        solo_agent = (
+            target_agent.strip().lower()
+            if target_agent and target_agent.strip().lower() in ("agent1", "agent2", "agent3", "agent4", "agent5")
+            else None
+        )
 
         project = self.db.query(ProjectORM).filter_by(id=project_id).first()
 
@@ -163,7 +206,13 @@ class OrchestratorService:
             .first()
         )
 
-        cleaned_req = user_requirement.strip().lower().rstrip("!.,?")
+        user_directive = user_requirement
+        if "## Attached Specifications:" in user_directive:
+            user_directive = user_directive.split("## Attached Specifications:")[0].strip()
+        elif "### Document:" in user_directive:
+            user_directive = user_directive.split("### Document:")[0].strip()
+
+        cleaned_req = user_directive.strip().lower().rstrip("!.,?")
 
         is_revision_intent = any(
             w in cleaned_req
@@ -183,6 +232,23 @@ class OrchestratorService:
                 "change karo",
                 "revising",
                 "please revise",
+            ]
+        )
+
+        is_qa_or_sec_only = any(
+            re.search(rf"\b{re.escape(w)}\b", cleaned_req)
+            for w in [
+                "run qa",
+                "run test",
+                "run tests",
+                "test it",
+                "test application",
+                "agent4",
+                "agent 4",
+                "agent5",
+                "agent 5",
+                "run security",
+                "security scan",
             ]
         )
 
@@ -209,43 +275,33 @@ class OrchestratorService:
             or any(
                 w in cleaned_req
                 for w in [
-                    "approved",
                     "proceed with full application",
-                    "continue",
+                    "proceed with implementation",
+                    "proceed with channel application",
+                    "proceed with qa",
+                    "proceed with security",
+                    "proceed with release",
+                    "specifications approved",
+                    "mock vendor api approved",
+                    "channel application implementation approved",
+                    "qa verification approved",
+                    "security audit approved",
                     "start coding",
                     "write code",
-                    "agent4",
-                    "agent 4",
-                    "qa",
-                    "test",
-                    "agent5",
-                    "agent 5",
-                    "security",
-                    "audit",
                 ]
             )
+            or is_qa_or_sec_only
         )
 
-        is_qa_or_sec_only = any(
-            w in cleaned_req
-            for w in ["agent4", "agent 4", "qa", "test", "agent5", "agent 5", "security", "audit"]
-        )
+        from src.domain.workspace_utils import ensure_project_workspace
 
-        tdd_check = (
-            Path(self.git_service.base_workspace_dir)
-            / str(project_id)
-            / "docs"
-            / "TECHNICAL_DESIGN.md"
+        proj_workspace_dir = ensure_project_workspace(
+            project_id=project_id,
+            project_name=project.name,
+            db=self.db,
+            base_dir=self.git_service.base_workspace_dir,
         )
-
-        if is_revision_intent:
-            is_spec_approved = False
-        elif latest_spec_approval and latest_spec_approval.status == "REJECTED":
-            is_spec_approved = False
-        else:
-            is_spec_approved = (
-                latest_spec_approval is not None and latest_spec_approval.status == "APPROVED"
-            ) or (is_approved_intent and tdd_check.exists())
+        tdd_check = proj_workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
 
         run = None
 
@@ -260,10 +316,114 @@ class OrchestratorService:
                 .first()
             )
 
+        # Determine specific revision target gate if user requested changes
+        is_spec_revision = False
+        is_mock_revision = False
+        is_dev_revision = False
+        is_qa_revision = False
+        is_security_revision = False
+
+        if is_revision_intent:
+            (
+                is_spec_revision,
+                is_mock_revision,
+                is_dev_revision,
+                is_qa_revision,
+                is_security_revision,
+            ) = _classify_revision_gate(cleaned_req, run.current_phase if run else None)
+
+        existing_approvals = []
+        if run:
+            existing_approvals = (
+                self.db.query(HumanApprovalORM)
+                .filter_by(workflow_run_id=run.id)
+                .all()
+            )
+
+        is_spec_approved = (
+            any(a.gate_type == "SPECIFICATION" and a.status == "APPROVED" for a in existing_approvals)
+            or (is_approved_intent and tdd_check.exists())
+        )
+        if is_spec_revision:
+            is_spec_approved = False
+
+        is_mock_approved = any(a.gate_type == "MOCK_DEVELOPMENT" and a.status == "APPROVED" for a in existing_approvals)
+        if is_mock_revision:
+            is_mock_approved = False
+
+        is_code_approved = any(a.gate_type == "DEVELOPMENT" and a.status == "APPROVED" for a in existing_approvals)
+        if is_dev_revision:
+            is_code_approved = False
+
+        is_qa_approved = any(a.gate_type == "QA_VERIFICATION" and a.status == "APPROVED" for a in existing_approvals)
+        if is_qa_revision:
+            is_qa_approved = False
+
+        is_security_approved = any(a.gate_type == "SECURITY_AUDIT" and a.status == "APPROVED" for a in existing_approvals)
+        if is_security_revision:
+            is_security_approved = False
+
+        from src.application.routing.intent_classifier import is_code_fix_intent
+
+        channel_code_dir = proj_workspace_dir / "channel-app"
+        has_existing_channel_code = channel_code_dir.exists() and any(
+            p.is_file() and p.suffix.lower() in (".cs", ".py", ".ts", ".tsx", ".js")
+            for p in channel_code_dir.rglob("*")
+            if ".git" not in p.parts and "obj" not in p.parts and "bin" not in p.parts
+        )
+        is_direct_code_fix = (
+            not solo_agent
+            and not is_approved_intent
+            and not is_revision_intent
+            and tdd_check.exists()
+            and has_existing_channel_code
+            and is_code_fix_intent(requirements)
+        )
+        if is_direct_code_fix:
+            is_spec_approved = True
+            if any(k in cleaned_req for k in ("qa", "blackbox", "black-box", "retest", "contract test", "it-", "ut-")):
+                is_qa_revision = True
+                is_qa_approved = False
+            else:
+                is_dev_revision = True
+                is_code_approved = False
+
+        is_fresh_feature_request = (
+            not solo_agent
+            and not is_approved_intent
+            and not is_revision_intent
+            and not is_direct_code_fix
+            and len(cleaned_req) >= 20
+        )
+
+        if not tdd_check.exists() or is_fresh_feature_request:
+            is_spec_approved = False
+            target_phase = "SPECIFICATION"
+        else:
+            target_phase = "SPECIFICATION"
+            if is_qa_revision:
+                target_phase = "QA_VERIFICATION"
+            elif is_mock_revision:
+                target_phase = "MOCK_DEVELOPMENT"
+            elif is_dev_revision:
+                target_phase = "DEVELOPMENT"
+            elif is_security_revision:
+                target_phase = "SECURITY_AUDIT"
+            elif is_security_approved:
+                target_phase = "RELEASE"
+            elif is_qa_approved:
+                target_phase = "SECURITY_AUDIT"
+            elif is_code_approved:
+                target_phase = "QA_VERIFICATION"
+            elif is_mock_approved:
+                target_phase = "DEVELOPMENT"
+            elif is_spec_approved:
+                target_phase = "DEVELOPMENT"
+
         if not run or run.status in ("COMPLETED", "FAILED"):
             run = WorkflowRunORM(
                 project_id=project_id,
-                current_phase="DEVELOPMENT" if is_spec_approved else "SPECIFICATION",
+                current_phase=target_phase,
                 status="RUNNING",
             )
 
@@ -273,13 +433,33 @@ class OrchestratorService:
 
         else:
             run.status = "RUNNING"
-
-            if is_spec_approved:
-                run.current_phase = "DEVELOPMENT"
+            run.current_phase = target_phase
 
             self.db.flush()
 
         enabled_agents = self._get_enabled_agents(project_id)
+        if solo_agent:
+            solo_map = {
+                "agent1": (AgentType.DOC_REVIEWER.name, AgentType.DOC_REVIEWER.value, "AGENT_1", "AGENT1"),
+                "agent2": (AgentType.MOCK_DEVELOPER.name, AgentType.MOCK_DEVELOPER.value, "AGENT_2", "AGENT2"),
+                "agent3": (AgentType.MAIN_CODING.name, AgentType.MAIN_CODING.value, "AGENT_3", "AGENT3"),
+                "agent4": (AgentType.QA_ENGINEER.name, AgentType.QA_ENGINEER.value, "AGENT_4", "AGENT4"),
+                "agent5": (AgentType.SECURITY_REVIEWER.name, AgentType.SECURITY_REVIEWER.value, "AGENT_5", "AGENT5"),
+            }
+            for k in list(enabled_agents.keys()):
+                enabled_agents[k] = False
+            for k in solo_map[solo_agent][:3]:
+                enabled_agents[k] = True
+
+            solo_cfg = (
+                self.db.query(ProjectAgentConfigORM)
+                .filter_by(project_id=project_id)
+                .filter(ProjectAgentConfigORM.agent_type.in_(solo_map[solo_agent]))
+                .first()
+            )
+            if solo_cfg and not solo_cfg.is_enabled:
+                solo_cfg.is_enabled = True
+                self.db.flush()
 
         # Initialize Channel App repo (always required)
 
@@ -289,11 +469,7 @@ class OrchestratorService:
             target_framework=project.target_framework,
         )
 
-        tdd_disk = (
-            Path(self.git_service.base_workspace_dir / str(project_id))
-            / "docs"
-            / "TECHNICAL_DESIGN.md"
-        )
+        tdd_disk = proj_workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
         tdd_existing_text = ""
         if tdd_disk.exists():
             try:
@@ -302,6 +478,25 @@ class OrchestratorService:
                 pass
 
         requires_mock = self._inspect_tdd_for_mock_vendor(tdd_existing_text)
+        if solo_agent == "agent2":
+            requires_mock = True
+        if is_mock_revision:
+            requires_mock = True
+            enabled_agents[AgentType.MOCK_DEVELOPER.name] = True
+            enabled_agents["AGENT_2"] = True
+            cfg = (
+                self.db.query(ProjectAgentConfigORM)
+                .filter_by(project_id=project_id)
+                .filter(
+                    ProjectAgentConfigORM.agent_type.in_(
+                        [AgentType.MOCK_DEVELOPER.name, "AGENT_2", "AGENT2"]
+                    )
+                )
+                .first()
+            )
+            if cfg and not cfg.is_enabled:
+                cfg.is_enabled = True
+                self.db.flush()
 
         mock_repo_path = None
 
@@ -312,7 +507,7 @@ class OrchestratorService:
                 target_framework=project.target_framework,
             )
 
-        workspace_path = str(self.git_service.base_workspace_dir / str(project_id))
+        workspace_path = str(proj_workspace_dir)
 
         # Check for incremental client/frontend extension on an existing project
         channel_app_dir = Path(workspace_path) / "channel-app"
@@ -342,9 +537,12 @@ class OrchestratorService:
                 user_requirement, default="TYPESCRIPT_NEXTJS"
             )
 
+        persisted_iterations = run.iteration_count or 0
+
         initial_state: WorkflowState = {
             "project_id": str(project_id),
             "workflow_run_id": str(run.id),
+            "current_phase": run.current_phase,
             "workspace_path": workspace_path,
             "target_framework": project.target_framework,
             "user_requirement": user_requirement,
@@ -352,15 +550,21 @@ class OrchestratorService:
             "requires_mock_vendor": requires_mock,
             "channel_repo_path": channel_repo_path,
             "mock_repo_path": mock_repo_path,
-            "defect_remediation_count": 0,
+            "defect_remediation_count": persisted_iterations,
             "spec_approved": is_spec_approved,
-            "spec_approval_comments": user_requirement if is_revision_intent else None,
+            "spec_approval_comments": user_requirement if is_spec_revision else None,
+            "mock_approved": is_mock_approved,
+            "code_approved": is_code_approved,
+            "qa_approved": is_qa_approved,
+            "qa_approval_comments": user_requirement if is_qa_revision else None,
+            "security_approved": is_security_approved,
             "release_approved": True,
-            "iteration": 0,
+            "iteration": persisted_iterations,
             "is_completed": False,
             "is_incremental": is_incremental,
             "target_subsystem": "frontend" if is_incremental else "channel-app",
             "subsystem_framework": subsystem_framework,
+            "solo_agent": solo_agent,
         }
 
         # Build agents
@@ -418,15 +622,24 @@ class OrchestratorService:
                 },
             )
 
+        def _is_run_cancelled() -> bool:
+            try:
+                self.db.refresh(run)
+                return run.status == "CANCELLED"
+            except Exception:
+                return False
+
         async def doc_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled():
+                s["is_cancelled"] = True
+                return s
 
             tdd_disk = Path(s["workspace_path"]) / "docs" / "TECHNICAL_DESIGN.md"
 
             xunit_disk = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
 
             # Fast-path bypass to coding if TDD exists and user approved / continued
-
-            if tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
+            if not solo_agent and tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
                 s["tdd_path"] = "docs/TECHNICAL_DESIGN.md"
 
                 s["xunit_spec_path"] = "docs/XUNIT_TEST_SPEC.md"
@@ -446,22 +659,134 @@ class OrchestratorService:
             if not tdd_disk.exists() or not is_approved_intent:
                 ctx = _make_context(s, "Agent 1: Documentation Reviewer", "SPECIFICATION")
 
-                res = await agent1.execute(ctx, s["user_requirement"])
+                prompt_input = s["user_requirement"]
+                comments = s.get("spec_approval_comments")
+                if is_revision_intent and comments:
+                    prompt_input = (
+                        f"### User Requested Changes for SPECIFICATION:\n{comments}\n\n"
+                        f"Please revise the specifications accordingly, strictly preserving the established base scope."
+                    )
+
+                res = await agent1.execute(ctx, prompt_input)
                 if res.metadata.get("target_framework"):
                     s["target_framework"] = res.metadata["target_framework"]
+
+                telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+
+                standalone_doc = res.metadata.get("standalone_doc")
+                if standalone_doc:
+                    doc_title = standalone_doc.get("title", "Specification Document")
+                    doc_path = standalone_doc.get("file_path", "docs/SRS.md")
+                    was_rev = bool(res.metadata.get("was_revision"))
+                    action_verb = "revised" if was_rev else "generated"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent1",
+                        f"I have {action_verb} the **{doc_title}** at `{doc_path}`.\n\n"
+                        f"Open `{doc_path}` in the **Artifacts** panel on the right to review it. "
+                        f"When you are ready, you can request revisions or generate `TECHNICAL_DESIGN.md` & `XUNIT_TEST_SPEC.md` directly from this document.",
+                        metadata={
+                            "checklist": [
+                                f"{'Revised' if was_rev else 'Generated'} {doc_title} (`{doc_path}`)",
+                                "Saved artifact to project workspace and Artifacts panel",
+                            ],
+                            "telemetry": telemetry,
+                            "standalone_doc": standalone_doc,
+                        },
+                    )
+                    s["standalone_doc"] = standalone_doc
+                    s["current_phase"] = "SPECIFICATION"
+                    self.checkpoint_service.save_checkpoint(run.id, "SPECIFICATION", s)
+                    self.db.commit()
+                    return s
+
+                spec_review = res.metadata.get("spec_review") or {}
+                review_status = spec_review.get("status", "SKIPPED")
+                review_score = spec_review.get("score", 0)
+                review_checks = spec_review.get("checks") or []
+                critical_gaps = spec_review.get("critical_gaps") or []
+                repaired_targets = spec_review.get("repaired_targets") or []
+
+                checklist_items = [
+                    "Analyzed architecture boundaries & target framework",
+                    "Extracted functional requirements & API contracts",
+                    "Created test specifications",
+                    "Generated Technical Design Document (TDD)",
+                ]
+
+                review_lines = [
+                    "I have analyzed your software requirements and generated technical specifications."
+                ]
+                if review_status in ("PASSED", "AUTO_REPAIRED", "ISSUES_FOUND"):
+                    status_label = (
+                        f"AUTO-REPAIRED ({len(critical_gaps)} gap(s) fixed)"
+                        if review_status == "AUTO_REPAIRED"
+                        else review_status
+                    )
+                    review_lines.append("")
+                    review_lines.append(
+                        f"#### Automated Spec Cross-Check Review (`{status_label}` — Score: {review_score}/100)"
+                    )
+                    if review_checks:
+                        review_lines.append("| Audit Dimension | Status | Verification Summary |")
+                        review_lines.append("| :--- | :--- | :--- |")
+                        for chk in review_checks:
+                            cname = str(chk.get("name", "")).replace("|", "/")
+                            cstatus = str(chk.get("status", "PASSED"))
+                            cdetail = str(chk.get("detail", "")).replace("|", "/")
+                            review_lines.append(f"| {cname} | `{cstatus}` | {cdetail} |")
+                    if review_status == "AUTO_REPAIRED" and repaired_targets:
+                        targets_str = ", ".join(f"`{t}`" for t in repaired_targets)
+                        review_lines.append("")
+                        review_lines.append(
+                            f"> Auto-repaired {len(critical_gaps)} gap(s) in {targets_str} prior to human approval."
+                        )
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements (Auto-repaired {len(critical_gaps)} gap(s))"
+                        )
+                    elif review_status == "PASSED":
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements (PASSED — {review_score}/100)"
+                        )
+                    else:
+                        checklist_items.append(
+                            f"Cross-checked specs against requirements ({len(critical_gaps)} issue(s) flagged)"
+                        )
+                else:
+                    checklist_items.append("Automated spec cross-check skipped (manual review recommended)")
+
+                req_loopholes = res.metadata.get("requirement_loopholes") or []
+                if req_loopholes:
+                    review_lines.append("")
+                    review_lines.append(
+                        f"#### Requirements Loopholes & Assumptions Detected ({len(req_loopholes)})"
+                    )
+                    review_lines.append("| Gap / Loophole | Impact | Assumed Baseline / Action |")
+                    review_lines.append("| :--- | :--- | :--- |")
+                    for lp in req_loopholes:
+                        lcat = str(lp.get("category", "")).replace("|", "/")
+                        ldet = str(lp.get("detail", "")).replace("|", "/")
+                        lass = str(lp.get("assumption", "")).replace("|", "/")
+                        review_lines.append(f"| **{lcat}** | {ldet} | {lass} |")
+                    review_lines.append("")
+                    review_lines.append(
+                        "> Review these requirement gaps before approving. Click **Approve & Continue** to proceed with the assumed baseline, or **Request Changes** to add the missing endpoints."
+                    )
+                    checklist_items.append(
+                        f"Flagged {len(req_loopholes)} requirement loophole(s) / assumption(s) for human review"
+                    )
 
                 save_chat_message(
                     self.db,
                     project_id,
                     "agent1",
-                    "I have analyzed your software requirements and generated technical specifications.",
+                    "\n".join(review_lines),
                     metadata={
-                        "checklist": [
-                            "Analyzed architecture boundaries & target framework",
-                            "Extracted functional requirements & API contracts",
-                            "Created test specifications",
-                            "Generated Technical Design Document (TDD)",
-                        ]
+                        "checklist": checklist_items,
+                        "spec_review": spec_review,
+                        "requirement_loopholes": req_loopholes,
+                        "telemetry": telemetry,
                     },
                 )
 
@@ -480,7 +805,23 @@ class OrchestratorService:
                     pass
             requires_mock = self._inspect_tdd_for_mock_vendor(fresh_tdd_text)
             s["requires_mock_vendor"] = requires_mock
-            if not requires_mock:
+            if requires_mock:
+                if s["enabled_agents"].get(AgentType.MOCK_DEVELOPER.name, False) or s["enabled_agents"].get("AGENT_2", False):
+                    if not s.get("mock_repo_path"):
+                        s["mock_repo_path"] = self.git_service.initialize_repository(
+                            project_id=project_id,
+                            repo_type=RepositoryType.MOCK_VENDOR_API,
+                            target_framework=project.target_framework,
+                        )
+                elif not solo_agent:
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent2",
+                        "⚠️ **Agent 2 (Mock Vendor API Developer) is currently OFF** in Project Configuration even though the Technical Design requires a Mock Vendor API. Enable **Agent 2** in **Configure** before approving specs if you want `mock-vendor-api` generated.",
+                        metadata={"warning": True},
+                    )
+            else:
                 s["enabled_agents"][AgentType.MOCK_DEVELOPER.name] = False
                 s["enabled_agents"]["AGENT_2"] = False
                 s["mock_repo_path"] = None
@@ -514,7 +855,7 @@ class OrchestratorService:
                 .first()
             )
 
-            if not existing_app:
+            if not solo_agent and not existing_app:
                 new_app = self.approval_engine.create_approval_request(
                     workflow_run_id=run.id,
                     gate_type="SPECIFICATION",
@@ -549,6 +890,9 @@ class OrchestratorService:
             return s
 
         async def mock_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled():
+                s["is_cancelled"] = True
+                return s
 
             tdd_content = ""
             tdd_path_candidate = Path(s["workspace_path"]) / "docs" / "TECHNICAL_DESIGN.md"
@@ -581,22 +925,45 @@ class OrchestratorService:
                 self.db.commit()
                 return s
 
+            mock_framework = MockVendorDeveloperAgent.resolve_mock_framework(
+                tdd_content, project.target_framework
+            )
+
+            mock_repo_dir = Path(
+                self.git_service.get_repository_path(project_id, RepositoryType.MOCK_VENDOR_API)
+            )
+            if not (mock_repo_dir / ".git").exists():
+                s["mock_repo_path"] = self.git_service.initialize_repository(
+                    project_id=project_id,
+                    repo_type=RepositoryType.MOCK_VENDOR_API,
+                    target_framework=mock_framework,
+                )
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent2",
-                "Starting Mock Vendor API implementation and external contract simulation...",
+                f"Starting Mock Vendor API implementation ({mock_framework}) with dynamic port binding, Swagger & unit tests...",
             )
 
             ctx = _make_context(s, "Agent 2: Mock Vendor API Developer", "MOCK_DEVELOPMENT")
+            ctx.additional_metadata["mock_framework"] = mock_framework
 
-            mock_prompt = (
-                f"## Technical Design Document:\n\n{tdd_content}\n\n"
-                f"## Directive:\n"
-                f"Analyze the Technical Design Document above. Identify all third-party/external mock vendor specifications, "
-                f"endpoints, HTTP methods, request parameters, response schemas, and error behavior. "
-                f"Implement a standalone, runnable FastAPI mock vendor server that satisfies these external contracts."
+            test_spec_content = ""
+            test_spec_candidate = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
+            if test_spec_candidate.exists():
+                try:
+                    test_spec_content = test_spec_candidate.read_text(encoding="utf-8")
+                except Exception:
+                    pass
+
+            mock_prompt = prompt_wrapper.build_mock_developer_user_prompt(
+                workspace_tdd=tdd_content,
+                target_framework=mock_framework,
+                test_spec=test_spec_content,
             )
+            if is_mock_revision and user_requirement:
+                mock_prompt = f"{mock_prompt}\n\n## Revision Feedback:\n{user_requirement}"
 
             res = await agent2.execute(ctx, mock_prompt)
 
@@ -621,19 +988,101 @@ class OrchestratorService:
 
             s["current_phase"] = "MOCK_DEVELOPMENT"
 
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            mock_fw_label = res.metadata.get("effective_framework", mock_framework)
+            mock_build_ok = res.metadata.get("build_success", True)
+            mock_tests_ok = res.metadata.get("tests_passed", True)
+            mock_attempts = res.metadata.get("attempts", 1)
+            mock_swagger_verified = res.metadata.get("swagger_verified", False)
+            mock_swagger_url = res.metadata.get("swagger_url")
+            mock_all_ok = bool(mock_build_ok and mock_tests_ok)
+
+            if mock_all_ok:
+                swagger_line = (
+                    f"- **Live Swagger UI**: {mock_swagger_url} (`VERIFIED 200 OK` — ready for inspection)\n"
+                    if mock_swagger_verified and mock_swagger_url
+                    else f"- **Swagger Path**: `{'/swagger' if mock_fw_label == 'DOTNET_CSHARP' else '/docs'}` *(bound dynamically to next available port on launch)*\n"
+                )
+                mock_msg = (
+                    f"**Mock Vendor API Verified Successfully** (`{mock_fw_label}`, Attempt {mock_attempts}/3)\n\n"
+                    f"Standalone mock vendor service synthesized, compiled, and unit-tested in `mock-vendor-api/` (`{res.metadata.get('branch', 'mock-apis')}`).\n\n"
+                    f"- **Status**: `PASSED (Build & Unit Tests Verified)`\n"
+                    f"{swagger_line}"
+                    f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
+                )
+                mock_checklist = [
+                    f"Synthesized mock API endpoints in {mock_fw_label} (dynamic runtime port)",
+                    "Implemented Swagger UI, deterministic records & rejection states",
+                    "Verified compilation & unit tests: PASSED",
+                    "Committed changes to mock-vendor-api repository",
+                ]
+            else:
+                mock_log = (res.metadata.get("build_log") or "").strip()
+                mock_err_summary = mock_log[-800:] if mock_log else "Compilation or unit test errors detected."
+                mock_msg = (
+                    f"**Mock Vendor API Verification Failed** (`{mock_fw_label}`, Attempt {mock_attempts}/3)\n\n"
+                    f"Mock service code was synthesized, but build or unit tests failed:\n\n"
+                    f"```text\n{mock_err_summary}\n```\n\n"
+                    f"Human review required before proceeding to Agent 3."
+                )
+                mock_checklist = [
+                    f"Synthesized mock API endpoints in {mock_fw_label} (dynamic runtime port)",
+                    f"Build: {'PASSED' if mock_build_ok else 'FAILED'} | Unit Tests: {'PASSED' if mock_tests_ok else 'FAILED'}",
+                ]
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent2",
-                f"Mock Vendor API synthesized and committed to repository ({res.metadata.get('branch', 'mock-apis')}).",
+                mock_msg,
                 metadata={
-                    "checklist": [
-                        "Synthesized mock API endpoints in FastAPI",
-                        "Created schema-compliant responses & error states",
-                        "Committed changes to mock-vendor-api repository",
-                    ]
+                    "checklist": mock_checklist,
+                    "buildInfo": {
+                        "buildSuccess": mock_all_ok,
+                        "testsPassed": mock_tests_ok,
+                        "wasRepaired": res.metadata.get("was_repaired", False),
+                        "attempts": mock_attempts,
+                        "framework": mock_fw_label,
+                        "errorSummary": mock_err_summary if not mock_all_ok else None,
+                    },
+                    "telemetry": telemetry,
                 },
             )
+
+            if not s.get("mock_approved"):
+                existing_app = (
+                    self.db.query(HumanApprovalORM)
+                    .filter_by(workflow_run_id=run.id, gate_type="MOCK_DEVELOPMENT", status="PENDING")
+                    .first()
+                )
+                if not solo_agent and not existing_app:
+                    if mock_all_ok:
+                        mock_prompt_text = f"Agent 2 has synthesized and verified the Mock Vendor API ({mock_fw_label}). Shall I proceed with Channel Application implementation?"
+                        mock_card_msg = "Human approval required to proceed with Channel Application implementation."
+                    else:
+                        mock_prompt_text = f"Mock Vendor API ({mock_fw_label}) build or unit tests FAILED after {mock_attempts} attempts. Reject with feedback to fix Agent 2 before proceeding to Agent 3."
+                        mock_card_msg = "Mock Vendor API verification FAILED — human review required before proceeding to Agent 3."
+                    new_app = self.approval_engine.create_approval_request(
+                        workflow_run_id=run.id,
+                        gate_type="MOCK_DEVELOPMENT",
+                        prompt_text=mock_prompt_text,
+                    )
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent2",
+                        mock_card_msg,
+                        metadata={
+                            "isApprovalCard": True,
+                            "approvalRequired": True,
+                            "approvalId": str(new_app.id),
+                            "gateType": "MOCK_DEVELOPMENT",
+                            "status": "PENDING",
+                            "isApproved": False,
+                            "buildSuccess": mock_all_ok,
+                        },
+                    )
+                s["mock_approved"] = False
 
             self.checkpoint_service.save_checkpoint(run.id, "MOCK_DEVELOPMENT", s)
 
@@ -642,6 +1091,16 @@ class OrchestratorService:
             return s
 
         async def code_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled():
+                s["is_cancelled"] = True
+                return s
+
+            try:
+                from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+                ProjectProcessManager.get_instance().stop_project(project_id)
+            except Exception:
+                pass
 
             app_dir = Path(s["workspace_path"]) / "channel-app"
 
@@ -651,7 +1110,8 @@ class OrchestratorService:
                 or any(app_dir.glob("*.csproj"))
             )
 
-            if is_qa_or_sec_only and has_existing_code:
+            has_qa_fix_request = bool(s.get("qa_approval_comments"))
+            if (is_qa_or_sec_only or (is_qa_revision and not has_qa_fix_request)) and has_existing_code and s.get("code_approved"):
                 s["build_success"] = True
 
                 s["current_phase"] = "DEVELOPMENT"
@@ -664,29 +1124,40 @@ class OrchestratorService:
 
             coding_input = s["user_requirement"]
             remediation_count = s.get("defect_remediation_count", 0)
-            if remediation_count > 0:
+            if has_qa_fix_request:
+                s["qa_approval_comments"] = None
+            if remediation_count > 0 or has_qa_fix_request:
                 defects = (
                     self.db.query(DefectORM).filter_by(project_id=project_id, status="OPEN").all()
                 )
                 if defects:
-                    defect_lines = "\n".join(f"- [{d.severity}] {d.description}" for d in defects)
+                    total_defs = len(defects)
+                    defect_lines = "\n".join(
+                        f"{idx}. [{d.severity}] {d.description}"
+                        for idx, d in enumerate(defects, 1)
+                    )
                     coding_input = (
-                        f"## Defect Remediation Directive (Attempt {remediation_count}):\n"
-                        f"Agent 4 Black-Box QA identified the following test defects that must be resolved:\n\n"
+                        f"## Defect Remediation Directive (Attempt {remediation_count}) — FIX ALL {total_defs} OF {total_defs} DEFECTS IN ONE PASS:\n"
+                        f"Agent 4 Black-Box QA identified {total_defs} failing test(s) that MUST ALL be fixed together in this single response:\n\n"
+                        f"### MANDATORY DEFECT CHECKLIST (DO NOT SKIP ANY ITEM — FIX EVERY SINGLE ONE BELOW):\n"
                         f"{defect_lines}\n\n"
-                        f"CRITICAL REMEDIATION CONSTRAINT: You MUST modify and overwrite the EXACT existing file paths in the project (e.g. existing Services/<Entity>Service.cs, Repositories/<Entity>Repository.cs, Data/AppDbContext.cs). NEVER invent new alternate file names (e.g. `IService.cs` or `ServiceImplementation.cs`) as duplicate definitions in the same namespace will cause CS0101 compilation errors.\n\n"
+                        f"CRITICAL REMEDIATION CONSTRAINTS:\n"
+                        f"1. FIX ALL {total_defs} DEFECTS TOGETHER: Inspect EVERY numbered defect above (1 through {total_defs}) and include ALL required file patches in your single JSON `files` dictionary. NEVER fix only one defect and leave the others unfixed!\n"
+                        f"2. PRESERVE PASSING BEHAVIOR: Only change what is needed to fix the {total_defs} listed defects; do NOT break any currently passing endpoints, validation order, or unit tests.\n"
+                        f"3. EXACT FILE PATHS ONLY: Modify and overwrite the EXACT existing file paths in the project (e.g. existing Services/<Entity>Service.cs, Repositories/<Entity>Repository.cs, Data/AppDbContext.cs). NEVER invent duplicate alternate file names.\n\n"
                         f"## Original Implementation Directive:\n{s['user_requirement']}"
                     )
             save_chat_message(
                 self.db,
                 project_id,
                 "agent3",
-                "Starting application implementation, Clean Architecture directory setup, and component synthesis...",
+                "Starting application implementation, synthesizing directory structure from architectural specifications, and building components...",
             )
 
             ctx = _make_context(s, "Agent 3: Main Coding Agent", "DEVELOPMENT")
             res = await agent3.execute(ctx, coding_input)
             if remediation_count > 0:
+                run.iteration_count = remediation_count
                 self.db.query(DefectORM).filter_by(project_id=project_id, status="OPEN").update(
                     {"status": "RESOLVED"}
                 )
@@ -708,28 +1179,53 @@ class OrchestratorService:
             target_folder = "frontend/" if is_frontend else "channel-app/"
             fw_label = res.metadata.get("effective_framework", "Clean Architecture")
 
+            attempts_taken = res.metadata.get("attempts", 1)
+            was_repaired = res.metadata.get("was_repaired", False)
+
             if s["build_success"]:
-                agent3_msg = f"{subsystem_label} synthesized, verified with 0 errors, and committed to repository."
-                checklist = [
-                    f"Synthesized multi-file {fw_label} structure in {target_folder}",
-                    "Generated project configuration",
-                    "Verified build and dependency installation (0 errors)",
-                ]
+                if was_repaired:
+                    agent3_msg = (
+                        f"**Build Verified & Auto-Repaired by Agent 3** (Attempt {attempts_taken}/5)\n\n"
+                        f"Initial compilation encountered errors. Agent 3 analyzed the diagnostics and autonomously corrected the source code.\n\n"
+                        f"- **Status**: `PASSED (0 Errors)`\n"
+                        f"- **Verification Check**: `{res.metadata.get('verification_label') or 'Build verification'}`\n"
+                        f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
+                    )
+                    checklist = [
+                        f"Synthesized multi-file {fw_label} structure in {target_folder}",
+                        f"Auto-repaired errors on attempt {attempts_taken}",
+                        f"{res.metadata.get('verification_label') or 'Build verification'}: PASSED",
+                    ]
+                else:
+                    agent3_msg = (
+                        f"**Verification Passed** (Attempt 1/5)\n\n"
+                        f"{subsystem_label} synthesized and verified.\n\n"
+                        f"- **Status**: `PASSED`\n"
+                        f"- **Verification Check**: `{res.metadata.get('verification_label') or 'Build verification'}`\n"
+                        f"- **Artifacts**: {len(res.artifacts_created or [])} files verified\n"
+                    )
+                    checklist = [
+                        f"Synthesized multi-file {fw_label} structure in {target_folder}",
+                        "Generated project configuration",
+                        f"{res.metadata.get('verification_label') or 'Build verification'}: PASSED",
+                    ]
             else:
                 err_lines = [
                     l.strip()
                     for l in build_log.splitlines()
-                    if "error CS" in l or "Error(s)" in l or "FAILED" in l or "error:" in l
+                    if "error CS" in l or "Error(s)" in l or "FAILED" in l or "error:" in l or "SyntaxError" in l or "MSB" in l
                 ]
+                non_empty_tail = [l.strip() for l in build_log.splitlines() if l.strip()][-15:]
                 err_summary = (
-                    "\n".join(err_lines[:6])
+                    "\n".join(err_lines[:10])
                     if err_lines
-                    else "Compiler errors detected during build verification."
+                    else ("\n".join(non_empty_tail) if non_empty_tail else "Compiler / syntax errors detected during build verification.")
                 )
                 agent3_msg = (
-                    f"⚠️ {subsystem_label} synthesized, but build compilation failed:\n\n"
-                    f"```\n{err_summary}\n```\n\n"
-                    f"Committed code to repository for inspection and defect resolution."
+                    f"**Build Verification Failed** (Attempt {attempts_taken}/5)\n\n"
+                    f"{subsystem_label} synthesized, but compilation failed. Root cause diagnostics:\n\n"
+                    f"```text\n{err_summary}\n```\n\n"
+                    f"Agent 3 attempted self-healing, but compiler errors persisted. Human review required."
                 )
                 checklist = [
                     f"Synthesized multi-file {fw_label} structure in {target_folder}",
@@ -737,13 +1233,75 @@ class OrchestratorService:
                     "Build verification: FAILED (compiler errors detected)",
                 ]
 
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+
+            scope_audit = None
+            if s["build_success"] and not is_frontend:
+                try:
+                    from src.application.agents.scope_auditor import audit_code_against_tdd
+
+                    scope_audit = audit_code_against_tdd(s["workspace_path"])
+                    if scope_audit.get("markdown_summary"):
+                        agent3_msg = f"{agent3_msg}\n{scope_audit['markdown_summary']}"
+                except Exception as scope_exc:
+                    logger.warning(f"Scope audit skipped: {scope_exc}")
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent3",
                 agent3_msg,
-                metadata={"checklist": checklist},
+                metadata={
+                    "checklist": checklist,
+                    "buildInfo": {
+                        "buildSuccess": s["build_success"],
+                        "wasRepaired": was_repaired,
+                        "attempts": attempts_taken,
+                        "framework": fw_label,
+                        "errorSummary": err_summary if not s["build_success"] else None,
+                    },
+                    "scopeAudit": scope_audit,
+                    "telemetry": telemetry,
+                },
             )
+
+            if not s["build_success"]:
+                s["code_approved"] = False
+
+            if not s.get("code_approved"):
+                existing_app = (
+                    self.db.query(HumanApprovalORM)
+                    .filter_by(workflow_run_id=run.id, gate_type="DEVELOPMENT", status="PENDING")
+                    .first()
+                )
+                if not solo_agent and not existing_app:
+                    if s["build_success"]:
+                        dev_prompt_text = "Agent 3 has completed the Channel Application implementation and verified the build. Shall I proceed with Independent QA testing?"
+                        dev_chat_msg = "Human approval required to proceed with Independent QA Verification."
+                    else:
+                        dev_prompt_text = "Agent 3 build verification FAILED with compiler errors after self-healing attempts. Review the diagnostics above and request fixes (Reject with feedback), or override to proceed."
+                        dev_chat_msg = "Build verification FAILED — human review required before proceeding to QA."
+                    new_app = self.approval_engine.create_approval_request(
+                        workflow_run_id=run.id,
+                        gate_type="DEVELOPMENT",
+                        prompt_text=dev_prompt_text,
+                    )
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent3",
+                        dev_chat_msg,
+                        metadata={
+                            "isApprovalCard": True,
+                            "approvalRequired": True,
+                            "approvalId": str(new_app.id),
+                            "gateType": "DEVELOPMENT",
+                            "status": "PENDING",
+                            "isApproved": False,
+                            "buildSuccess": s["build_success"],
+                        },
+                    )
+                s["code_approved"] = False
 
             self.checkpoint_service.save_checkpoint(run.id, "DEVELOPMENT", s)
 
@@ -752,6 +1310,9 @@ class OrchestratorService:
             return s
 
         async def qa_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled():
+                s["is_cancelled"] = True
+                return s
             remediation_count = s.get("defect_remediation_count", 0)
             attempt_num = remediation_count + 1
 
@@ -764,7 +1325,7 @@ class OrchestratorService:
                     self.db,
                     project_id,
                     "agent4",
-                    f"### ❌ Independent QA Test Report (Attempt {attempt_num})\n\n"
+                    f"### Independent QA Test Report (Attempt {attempt_num})\n\n"
                     f"- **Status**: `FAILED (BUILD_FAILED)`\n"
                     f"- **Tests Passed**: `0`\n"
                     f"- **Tests Failed**: `1`\n"
@@ -839,7 +1400,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     ut_rows.append(f"| **{k}** | `{name}` | `{st}` | `{dur}` | {det} |")
                 table_md += (
-                    "\n\n#### 🧪 Isolated Unit Tests (Domain & Logic Assertions)\n"
+                    "\n\n#### Isolated Unit Tests (Domain & Logic Assertions)\n"
                     "| Test ID | Test Scenario | Status | Duration | Verification Assertion |\n"
                     "| :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(ut_rows)
                 )
@@ -857,7 +1418,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     it_rows.append(f"| **{k}** | `{m} {ep}` | `{exp}` | `{act}` | `{st}` | {det} |")
                 table_md += (
-                    "\n\n#### 🌐 Integration Tests (HTTP & Persistence Contracts)\n"
+                    "\n\n#### Integration Tests (HTTP & Persistence Contracts)\n"
                     "| Test ID | Method & Route | Expected | Actual | Status | Verification Evidence |\n"
                     "| :--- | :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(it_rows)
                 )
@@ -871,7 +1432,7 @@ class OrchestratorService:
                     det = tr.get("details", "")
                     ext_rows.append(f"| **{k}** | `{name}` | `{st}` | {det} |")
                 table_md += (
-                    "\n\n#### 🛡️ Supplemental Compliance Tests\n"
+                    "\n\n#### Supplemental Compliance Tests\n"
                     "| Test ID | Test Scenario | Status | Verification Evidence |\n"
                     "| :--- | :--- | :--- | :--- |\n" + "\n".join(ext_rows)
                 )
@@ -898,56 +1459,174 @@ class OrchestratorService:
             if cli_out and "No channel" not in cli_out:
                 cli_md = f"\n\n**Test Runner Execution:**\n```text\n{cli_out[:500]}\n```"
 
+            qa_report_data = {
+                "status": s["qa_status"],
+                "passedCount": s["qa_passed_count"],
+                "failedCount": s["qa_failed_count"],
+                "totalCount": s["qa_passed_count"] + s["qa_failed_count"],
+                "liveExecuted": res.metadata.get("live_executed", False),
+                "testResults": [
+                    {
+                        "testKey": tr.get("test_key", "TC"),
+                        "name": tr.get("test_name") or tr.get("name") or tr.get("test_key", "TC"),
+                        "category": tr.get("category", "CONTRACT"),
+                        "httpMethod": tr.get("http_method", "GET"),
+                        "endpoint": tr.get("endpoint", "/"),
+                        "expectedStatus": tr.get("expected_status", 200),
+                        "actualStatus": tr.get("actual_status", 200),
+                        "latency": tr.get("duration") or tr.get("latency") or "N/A",
+                        "status": tr.get("status", "PASSED"),
+                        "details": tr.get("details", ""),
+                        "curlCommand": tr.get("curl_command", ""),
+                        "requestPayload": tr.get("request_payload"),
+                        "responseBody": tr.get("response_body", ""),
+                    }
+                    for tr in test_results
+                ],
+            }
+
+            qa_checklist = [
+                "Evaluated black-box HTTP contract specifications",
+                f"Tested {len(test_results)} API endpoints & boundary scenarios",
+                "Cleanly terminated test process & verified socket closure",
+                f"QA Contract Test Status: {s['qa_status']} ({s['qa_passed_count']} passed, {s['qa_failed_count']} failed)",
+            ]
+
+            swagger_url = f"http://localhost:{live_port}/swagger"
+            live_server_card = (
+                f"\n\n> **Live Test Server Active**: `http://localhost:{live_port}`\n"
+                f"> **Interactive Swagger Documentation**: [{swagger_url}]({swagger_url}) *(Open to test live endpoints)*\n"
+            )
+
             if s["qa_status"] == "PASSED":
                 if remediation_count > 0:
                     report_msg = (
-                        f"### 🎉 Autonomous QA Remediation SUCCESSFUL (Attempt {attempt_num})\n\n"
+                        f"### Autonomous QA Remediation SUCCESSFUL (Attempt {attempt_num})\n\n"
                         f"- **Status**: `PASSED`\n"
                         f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                         f"- **Tests Failed**: `0`\n"
                         f"- **Specification**: `docs/XUNIT_TEST_SPEC.md`\n\n"
                         f"**Summary**: All contract and validation test cases verified successfully after autonomous code remediation by Agent 3."
+                        f"{live_server_card}"
                         f"{table_md}"
                         f"{cli_md}"
                     )
                 else:
                     report_msg = (
-                        f"### ✅ Independent QA Test Report\n\n"
+                        f"### Independent QA Test Report\n\n"
                         f"- **Status**: `PASSED`\n"
                         f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                         f"- **Tests Failed**: `0`\n"
                         f"- **Specification**: `docs/XUNIT_TEST_SPEC.md`\n\n"
                         f"**Summary**: {res.summary}"
+                        f"{live_server_card}"
                         f"{table_md}"
                         f"{cli_md}"
                     )
-                save_chat_message(self.db, project_id, "agent4", report_msg)
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "agent4",
+                    report_msg,
+                    metadata={
+                        "qaReport": qa_report_data,
+                        "checklist": qa_checklist,
+                        "telemetry": qa_telemetry,
+                        "liveServerUrl": f"http://localhost:{live_port}",
+                        "swaggerUrl": swagger_url,
+                    },
+                )
             else:
                 report_msg = (
-                    f"### ❌ Independent QA Test Report (Attempt {attempt_num})\n\n"
+                    f"### Independent QA Test Report (Attempt {attempt_num})\n\n"
                     f"- **Status**: `FAILED`\n"
                     f"- **Tests Passed**: `{s['qa_passed_count']}`\n"
                     f"- **Tests Failed**: `{s['qa_failed_count']}`\n"
                     f"- **Specification**: `docs/XUNIT_TEST_SPEC.md`\n\n"
                     f"**Summary**: {res.summary}"
+                    f"{live_server_card}"
                     f"{table_md}"
                     f"{cli_md}"
                 )
-                save_chat_message(self.db, project_id, "agent4", report_msg)
-                if remediation_count < 2:
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "agent4",
+                    report_msg,
+                    metadata={
+                        "qaReport": qa_report_data,
+                        "checklist": qa_checklist,
+                        "telemetry": qa_telemetry,
+                        "liveServerUrl": f"http://localhost:{live_port}",
+                        "swaggerUrl": swagger_url,
+                    },
+                )
+                if solo_agent:
                     save_chat_message(
                         self.db,
                         project_id,
                         "assistant",
-                        f"⚠️ **Agent 4 identified {s['qa_failed_count']} contract test defect(s)**.\n\n"
+                        f"**Agent 4 identified {s['qa_failed_count']} contract test defect(s)** in solo QA mode.\n\n"
+                        "Autonomous remediation does not auto-run in Modular Agent mode. Switch to **Agent 3 (Main Coder)** to apply fixes, then re-run QA.",
+                    )
+                elif remediation_count < 2:
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Agent 4 identified {s['qa_failed_count']} contract test defect(s)**.\n\n"
                         f"Initiating **Agent 3 Autonomous QA Defect Remediation** (Attempt {attempt_num}/2)...",
                     )
+                else:
+                    s["qa_status"] = "FAILED (REMEDIATION_EXHAUSTED)"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        "**Maximum autonomous remediation cycles reached (2/2)**.\n\n"
+                        "Agent 4 still identified contract test defects. Autonomous remediation has stopped to prevent infinite looping. Human review required.",
+                    )
+
+            run.iteration_count = remediation_count
+
+            if not solo_agent and not s.get("qa_approved") and (s.get("qa_status") == "PASSED" or remediation_count >= 2):
+                existing_app = (
+                    self.db.query(HumanApprovalORM)
+                    .filter_by(workflow_run_id=run.id, gate_type="QA_VERIFICATION", status="PENDING")
+                    .first()
+                )
+                if not existing_app:
+                    new_app = self.approval_engine.create_approval_request(
+                        workflow_run_id=run.id,
+                        gate_type="QA_VERIFICATION",
+                        prompt_text=f"Agent 4 has completed Independent QA Verification ({s.get('qa_status', 'PASSED')}). Shall I proceed with Security SAST Audit?",
+                    )
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent4",
+                        "Human approval required to proceed with Security SAST Audit.",
+                        metadata={
+                            "isApprovalCard": True,
+                            "approvalRequired": True,
+                            "approvalId": str(new_app.id),
+                            "gateType": "QA_VERIFICATION",
+                            "status": "PENDING",
+                            "isApproved": False,
+                        },
+                    )
+                s["qa_approved"] = False
 
             self.checkpoint_service.save_checkpoint(run.id, "QA_VERIFICATION", s)
             self.db.commit()
             return s
 
         async def sec_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled():
+                s["is_cancelled"] = True
+                return s
 
             ctx = _make_context(s, "Agent 5: Security Reviewer", "SECURITY_AUDIT")
 
@@ -959,12 +1638,94 @@ class OrchestratorService:
 
             s["current_phase"] = "SECURITY_AUDIT"
 
+            sec_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+
+            evaluated_checks = res.metadata.get("evaluated_checks", [])
+            scanned_files = res.metadata.get("scanned_files", [])
+            security_score = res.metadata.get("security_score", 100)
+            owasp_summary = res.metadata.get("owasp_summary", [])
+            repos_scanned = res.metadata.get("repos_scanned", ["channel-app"])
+
+            owasp_md = ""
+            if owasp_summary:
+                owasp_rows = [
+                    f"| **{item.get('category', '')}** | `{item.get('status', 'PASS')}` |"
+                    for item in owasp_summary
+                ]
+                owasp_md = (
+                    "\n\n#### OWASP Top 10 Posture\n"
+                    "| OWASP Category | Status |\n"
+                    "| :--- | :--- |\n" + "\n".join(owasp_rows)
+                )
+
+            # Format detailed evidence table if available
+            evidence_md = ""
+            if evaluated_checks:
+                check_rows = []
+                for ec in evaluated_checks:
+                    cat = ec.get("category", "SECURITY_CHECK")
+                    cwe = ec.get("cwe", "")
+                    fp = ec.get("file_path", "")
+                    ln = ec.get("line_number", "")
+                    st = ec.get("status", "PASSED")
+                    snip = ec.get("scanned_snippet", "")
+                    asrt = ec.get("assertion", "")
+                    file_loc = f"`{fp}:{ln}`" if ln else f"`{fp}`"
+                    check_rows.append(f"| **{cat}** ({cwe}) | {file_loc} | `{st}` | `{snip[:45]}` | {asrt} |")
+                evidence_md = (
+                    "\n\n#### Verifiable AST / Code Analysis Evidence\n"
+                    "| Vulnerability Check | Inspected File & Line | Status | Scanned Code Snippet | Verifiable Proof Assertion |\n"
+                    "| :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(check_rows)
+                )
+
+            files_md = ""
+            if scanned_files:
+                files_md = f"\n- **Scanned Source Files**: `{len(scanned_files)} files` ({', '.join(scanned_files[:5])})"
+
+            repos_md = f"\n- **Repositories Scanned**: `{', '.join(repos_scanned)}`" if repos_scanned else ""
+
             save_chat_message(
                 self.db,
                 project_id,
                 "agent5",
-                f"### 🛡️ Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`\n\n**Summary**: {res.summary}",
+                f"### Security SAST Audit Report\n\n- **Scan Status**: `{s['security_status']}`\n- **Security Score**: `{security_score}/100`\n- **Vulnerabilities Found**: `{s['security_findings_count']}`{repos_md}{files_md}\n\n**Summary**: {res.summary}{owasp_md}{evidence_md}",
+                metadata={
+                    "telemetry": sec_telemetry,
+                    "security_score": security_score,
+                    "owasp_summary": owasp_summary,
+                    "repos_scanned": repos_scanned,
+                    "evaluated_checks": evaluated_checks,
+                    "scanned_files": scanned_files,
+                },
             )
+
+            if not solo_agent and not s.get("security_approved"):
+                existing_app = (
+                    self.db.query(HumanApprovalORM)
+                    .filter_by(workflow_run_id=run.id, gate_type="SECURITY_AUDIT", status="PENDING")
+                    .first()
+                )
+                if not existing_app:
+                    new_app = self.approval_engine.create_approval_request(
+                        workflow_run_id=run.id,
+                        gate_type="SECURITY_AUDIT",
+                        prompt_text=f"Agent 5 has completed Security SAST Audit ({s.get('security_status', 'PASSED')}). Shall I proceed to Release Promotion & Manifest generation?",
+                    )
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "agent5",
+                        "Human approval required to proceed with Release Promotion.",
+                        metadata={
+                            "isApprovalCard": True,
+                            "approvalRequired": True,
+                            "approvalId": str(new_app.id),
+                            "gateType": "SECURITY_AUDIT",
+                            "status": "PENDING",
+                            "isApproved": False,
+                        },
+                    )
+                s["security_approved"] = False
 
             self.checkpoint_service.save_checkpoint(run.id, "SECURITY_AUDIT", s)
 
@@ -973,6 +1734,9 @@ class OrchestratorService:
             return s
 
         async def release_node(s: WorkflowState) -> WorkflowState:
+            if _is_run_cancelled() or s.get("is_cancelled"):
+                s["is_cancelled"] = True
+                return s
 
             # Generate GitReleaseManifest
 
@@ -991,25 +1755,66 @@ class OrchestratorService:
 
             run.current_phase = "COMPLETED"
 
-            if not s.get("build_success", True):
-                run.status = "FAILED"
-                release_msg = "⚠️ Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
-            elif str(s.get("qa_status", "")).startswith("FAILED"):
-                run.status = "FAILED"
-                release_msg = f"⚠️ Project workflow completed with {s.get('qa_failed_count', 0)} unresolved QA defect(s). Code is committed to channel-app for remediation."
-            elif str(s.get("security_status", "")).startswith("FAILED"):
-                run.status = "FAILED"
-                release_msg = f"⚠️ Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
-            else:
-                run.status = "COMPLETED"
-                release_msg = "Project built and verified successfully. Code is ready in channel-app repository."
-
-            # Dynamically synthesize root README.md and startup scripts in workspace
+            # Dynamically determine workspace and mock vendor presence
             workspace_dir = Path(s["workspace_path"])
             tf = (project.target_framework or "").lower()
             has_mock = s.get("requires_mock_vendor", True) and (
                 bool(s.get("mock_commit_hash")) or (workspace_dir / "mock-vendor-api").exists()
             )
+
+            if not s.get("build_success", True):
+                run.status = "FAILED"
+                release_msg = "Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
+            elif str(s.get("qa_status", "")).startswith("FAILED"):
+                run.status = "FAILED"
+                release_msg = f"Project workflow completed with {s.get('qa_failed_count', 0)} unresolved QA defect(s). Code is committed to channel-app for remediation."
+            elif str(s.get("security_status", "")).startswith("FAILED"):
+                run.status = "FAILED"
+                release_msg = f"Project workflow completed with {s.get('security_findings_count', 0)} security vulnerability finding(s). Release promotion blocked."
+            else:
+                run.status = "COMPLETED"
+                qa_skipped = str(s.get("qa_status", "")).upper().startswith("SKIPPED")
+                sec_skipped = str(s.get("security_status", "")).upper().startswith("SKIPPED")
+                bypassed_gates = []
+                if qa_skipped:
+                    bypassed_gates.append("Automated Contract QA (Agent 4 — SKIPPED)")
+                if sec_skipped:
+                    bypassed_gates.append("Automated Security SAST Audit (Agent 5 — SKIPPED)")
+
+                if bypassed_gates:
+                    quality_line = (
+                        f"Specifications & Implementation Verified [PASSED] | "
+                        f"**Bypassed**: {', '.join(bypassed_gates)}"
+                    )
+                    bypass_warning = (
+                        f"\n\n> **High-Risk Release Warning**: The following automated verification gate(s) were disabled/bypassed for this project: "
+                        f"{', '.join(bypassed_gates)}. Perform manual verification before production deployment."
+                    )
+                else:
+                    quality_line = "Specifications, Implementation, Contract QA & Security Audit Verified [PASSED]"
+                    bypass_warning = ""
+
+                if has_mock:
+                    push_instructions = (
+                        "Use the independent **Channel Application** and **Mock Vendor API** inputs below to push either repository individually (in any order), or reply in chat:\n\n"
+                        "- `push channel: https://github.com/your-username/channel-app.git`\n"
+                        "- `push mock: https://github.com/your-username/mock-vendor-api.git`"
+                    )
+                else:
+                    push_instructions = (
+                        "Use the **Push to GitHub** input below, or reply with your repository URL:\n\n"
+                        "`push https://github.com/your-username/your-repo.git`"
+                    )
+                release_msg = (
+                    f"### Release Promotion Completed Successfully!\n\n"
+                    f"- **Release Tag**: `{manifest.release_tag}`\n"
+                    f"- **Target Framework**: `{project.target_framework or 'Generic'}`\n"
+                    f"- **Integration Branch**: `develop`\n"
+                    f"- **Quality Gates**: {quality_line}{bypass_warning}\n\n"
+                    f"---\n\n"
+                    f"### Would you like to push this release to GitHub / GitLab?\n\n"
+                    f"{push_instructions}"
+                )
 
             # Ensure primary integration branch 'develop' is checked out at release
             try:
@@ -1032,7 +1837,7 @@ class OrchestratorService:
                 )
             if has_mock:
                 readme_lines.append(
-                    "- `mock-vendor-api/`: Standalone FastAPI external mock vendor service."
+                    "- `mock-vendor-api/`: Standalone external mock vendor service (port 5100)."
                 )
             readme_lines.append(
                 "- `docs/`: Technical Design Document (TDD) and Test Specifications.\n"
@@ -1040,9 +1845,19 @@ class OrchestratorService:
 
             readme_lines.append("## Quick Start Guide\n")
             if has_mock:
-                readme_lines.append(
-                    "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\npip install -r requirements.txt\nuvicorn main:app --port 5100\n```\n"
-                )
+                mock_dir = workspace_dir / "mock-vendor-api"
+                if any(mock_dir.glob("*.csproj")):
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\ndotnet run --urls http://localhost:5100\n```\nSwagger UI: http://localhost:5100/swagger\n"
+                    )
+                elif (mock_dir / "package.json").exists():
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\nnpm install && npm start\n```\n"
+                    )
+                else:
+                    readme_lines.append(
+                        "### 1. Start External Mock Vendor Service (Port 5100)\n```bash\ncd mock-vendor-api\npip install -r requirements.txt\nuvicorn main:app --port 5100\n```\nSwagger UI: http://localhost:5100/docs\n"
+                    )
 
             if any(k in tf for k in ("cs", "csharp", "dotnet", "net")):
                 readme_lines.append(
@@ -1095,6 +1910,11 @@ class OrchestratorService:
                 project_id,
                 "assistant",
                 release_msg,
+                metadata={
+                    "is_release_completed": True,
+                    "release_tag": manifest.release_tag,
+                    "has_mock_repo": bool(has_mock),
+                },
             )
 
             self.db.flush()
@@ -1114,8 +1934,215 @@ class OrchestratorService:
 
         graph = builder.build_graph()
 
-        final_state = await graph.ainvoke(initial_state)
+        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
+        import asyncio
+
+        recursion_limit = ExecutionLimitsGuard.get_graph_recursion_limit()
+        timeout_sec = ExecutionLimitsGuard.get_workflow_timeout_seconds()
+        try:
+            final_state = await asyncio.wait_for(
+                graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
+                timeout=timeout_sec,
+            )
+        except TokenBudgetExceededError as exc:
+            run.status = "FAILED"
+            save_chat_message(
+                self.db,
+                project_id,
+                "assistant",
+                f"**Execution Limit Reached (Budget Guard)**: {exc}",
+                metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+            )
+            self.db.commit()
+            initial_state["is_cancelled"] = True
+            return initial_state
+        except asyncio.TimeoutError:
+            run.status = "FAILED"
+            save_chat_message(
+                self.db,
+                project_id,
+                "assistant",
+                f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
+                metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
+            )
+            self.db.commit()
+            initial_state["is_cancelled"] = True
+            return initial_state
+
+        if solo_agent and run.status == "RUNNING":
+            run.status = "COMPLETED"
+            final_state["is_completed"] = True
+            suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
+            if suggestions:
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "assistant",
+                    "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
+                    metadata={"nextAgentSuggestions": suggestions},
+                )
+
+        try:
+            from src.application.orchestration.handoff_writer import write_project_handoff_docs
+
+            write_project_handoff_docs(
+                workspace_path=workspace_path,
+                state=final_state,
+                project_name=project.name,
+                step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
+            )
+        except Exception as handoff_exc:
+            logger.warning(f"Could not write project handoff docs: {handoff_exc}")
 
         self.db.commit()
 
         return final_state
+
+
+def build_solo_next_agent_suggestions(
+    solo_agent: str,
+    final_state: dict[str, Any],
+) -> list[dict[str, str]]:
+    agent_key = (solo_agent or "").strip().lower()
+
+    if agent_key == "agent1":
+        standalone_doc = final_state.get("standalone_doc")
+        if isinstance(standalone_doc, dict) and standalone_doc.get("file_path"):
+            doc_type = standalone_doc.get("doc_type", "SRS")
+            doc_path = standalone_doc.get("file_path", "docs/SRS.md")
+            return [
+                {
+                    "agentId": "agent1",
+                    "label": f"Generate TDD & Test Spec (from {doc_type})",
+                    "prompt": f"Generate docs/TECHNICAL_DESIGN.md and docs/XUNIT_TEST_SPEC.md strictly from {doc_path}.",
+                    "reason": f"Translate {doc_path} into implementation-ready Technical Design & Test Specifications",
+                },
+                {
+                    "agentId": "agent1",
+                    "label": f"Request Changes (Revise {doc_type})",
+                    "prompt": f"Revise {doc_path} with the following changes: ",
+                    "reason": f"Update or refine {doc_path} before generating TDD",
+                },
+            ]
+        suggestions: list[dict[str, str]] = []
+        if final_state.get("requires_mock_vendor"):
+            suggestions.append(
+                {
+                    "agentId": "agent2",
+                    "label": "Run A2 Mock",
+                    "prompt": "Implement the mock vendor API endpoints specified in TECHNICAL_DESIGN.md.",
+                    "reason": "External vendor APIs detected in TDD",
+                }
+            )
+        suggestions.append(
+            {
+                "agentId": "agent3",
+                "label": "Run A3 Coder",
+                "prompt": "Implement the channel-app codebase according to docs/TECHNICAL_DESIGN.md.",
+                "reason": "TDD & Test Specs are ready for implementation",
+            }
+        )
+        suggestions.append(
+            {
+                "agentId": "agent1",
+                "label": "Request Changes (Revise Specs)",
+                "prompt": "Revise docs/TECHNICAL_DESIGN.md and docs/XUNIT_TEST_SPEC.md to address the following changes: ",
+                "reason": "Request revisions or fix any spec review gaps with Agent 1",
+            }
+        )
+        return suggestions
+
+    if agent_key == "agent2":
+        return [
+            {
+                "agentId": "agent3",
+                "label": "Run A3 Coder",
+                "prompt": "Implement channel-app integrating with the generated mock-vendor-api.",
+                "reason": "Mock vendor API is ready for channel-app integration",
+            }
+        ]
+
+    if agent_key == "agent3":
+        if not final_state.get("build_success", True):
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Retry A3 Build Fix",
+                    "prompt": "Fix the remaining compiler/build errors in channel-app.",
+                    "reason": "Build verification failed; fix errors before QA",
+                }
+            ]
+        return [
+            {
+                "agentId": "agent4",
+                "label": "Run A4 QA",
+                "prompt": "Run live black-box HTTP contract tests and unit tests against channel-app.",
+                "reason": "Verify API contracts with independent QA",
+            },
+            {
+                "agentId": "agent5",
+                "label": "Run A5 Security",
+                "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                "reason": "Check generated code for security vulnerabilities",
+            },
+        ]
+
+    if agent_key == "agent4":
+        qa_failed = (
+            str(final_state.get("qa_status", "")).startswith("FAILED")
+            or int(final_state.get("qa_failed_count") or 0) > 0
+        )
+        if qa_failed:
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Fix Defects with A3 Coder",
+                    "prompt": "Fix the failed QA contract test defects in channel-app.",
+                    "reason": "Remediate failing QA test cases",
+                },
+                {
+                    "agentId": "agent5",
+                    "label": "Run A5 Security",
+                    "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                    "reason": "Audit code security in parallel",
+                },
+            ]
+        return [
+            {
+                "agentId": "agent5",
+                "label": "Run A5 Security",
+                "prompt": "Run a read-only SAST and OWASP Top 10 security audit on the codebase.",
+                "reason": "QA passed — proceed to security review",
+            }
+        ]
+
+    if agent_key == "agent5":
+        has_findings = (
+            int(final_state.get("security_findings_count") or 0) > 0
+            or str(final_state.get("security_status", "")).upper() == "FAILED"
+        )
+        if has_findings:
+            return [
+                {
+                    "agentId": "agent3",
+                    "label": "Fix Security Findings (A3)",
+                    "prompt": "Remediate the security vulnerabilities reported by Agent 5 in channel-app.",
+                    "reason": "Resolve SAST/OWASP security findings",
+                },
+                {
+                    "agentId": "agent4",
+                    "label": "Re-run A4 QA",
+                    "prompt": "Re-run black-box QA verification after fixes.",
+                    "reason": "Verify functionality remains intact",
+                },
+            ]
+        return [
+            {
+                "agentId": "agent4",
+                "label": "Run A4 QA",
+                "prompt": "Run live black-box HTTP contract tests against channel-app.",
+                "reason": "Security scan clean — verify live endpoints if not yet tested",
+            }
+        ]
+
+    return []

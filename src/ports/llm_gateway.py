@@ -45,6 +45,7 @@ class LLMRequest(BaseModel):
     max_retries: int = Field(default=2, ge=0, le=5)
     fallback_model: str | None = None
     fallback_provider: LLMProvider | None = None
+    agent_key: str | None = None
 
 
 class TokenUsage(BaseModel):

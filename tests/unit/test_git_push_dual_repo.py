@@ -256,3 +256,63 @@ def test_push_mock_when_mock_not_applicable(test_db, project, tmp_path):
         assert resp is not None
         assert resp.status == "NO_MOCK_REPO"
         mock_git.push_to_remote.assert_not_called()
+
+
+def test_independent_ui_push_channel_colon_then_push_mock_colon(test_db, project, tmp_path):
+    channel_dir = tmp_path / "channel"
+    channel_dir.mkdir()
+    (channel_dir / "Program.cs").write_text("// channel app", encoding="utf-8")
+
+    mock_dir = tmp_path / "mock"
+    mock_dir.mkdir()
+    (mock_dir / "Program.cs").write_text("// mock app", encoding="utf-8")
+
+    with patch("src.api.routes.workflow.GitService") as mock_git_service_cls:
+        mock_git = MagicMock()
+        mock_git_service_cls.return_value = mock_git
+        mock_git.get_repository_path.side_effect = (
+            lambda proj_id, repo_type: str(channel_dir)
+            if "channel" in str(repo_type).lower()
+            else str(mock_dir)
+        )
+        mock_git.push_to_remote.return_value = {
+            "success": True,
+            "remote_url": "https://github.com/org/channel-only.git",
+            "branch": "develop",
+            "output": "Pushed channel independently",
+        }
+
+        # 1. User clicks "Push Channel" alone while Mock textbox is empty
+        resp_channel = handle_git_push_intent(
+            "push channel: https://github.com/org/channel-only.git",
+            str(project.id),
+            test_db,
+        )
+        assert resp_channel is not None
+        assert resp_channel.status == "PUSH_SUCCESS"
+        mock_git.push_to_remote.assert_called_once_with(
+            project_id=project.id,
+            repo_type=RepositoryType.CHANNEL_APP,
+            remote_url="https://github.com/org/channel-only.git",
+        )
+
+        # 2. Later, user clicks "Push Mock" independently
+        mock_git.push_to_remote.reset_mock()
+        mock_git.push_to_remote.return_value = {
+            "success": True,
+            "remote_url": "https://github.com/org/mock-only.git",
+            "branch": "develop",
+            "output": "Pushed mock independently",
+        }
+        resp_mock = handle_git_push_intent(
+            "push mock: https://github.com/org/mock-only.git",
+            str(project.id),
+            test_db,
+        )
+        assert resp_mock is not None
+        assert resp_mock.status == "PUSH_SUCCESS"
+        mock_git.push_to_remote.assert_called_once_with(
+            project_id=project.id,
+            repo_type=RepositoryType.MOCK_VENDOR_API,
+            remote_url="https://github.com/org/mock-only.git",
+        )

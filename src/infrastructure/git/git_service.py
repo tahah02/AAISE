@@ -21,9 +21,7 @@ from sqlalchemy.orm import Session
 
 from src.domain.enums import RepositoryType
 
-from src.infrastructure.config import Settings
-
-from src.infrastructure.db.models import GitRepositoryORM, GitReleaseManifestORM
+from src.infrastructure.db.models import GitRepositoryORM, GitReleaseManifestORM, ProjectORM
 
 from src.ports.git_service import IGitService
 
@@ -78,6 +76,16 @@ class GitService(IGitService):
 
         return res
 
+    def is_git_enabled(self, project_id: uuid.UUID) -> bool:
+        if self.db:
+            try:
+                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+                if proj and getattr(proj, "git_remote_url", None):
+                    return bool(proj.git_remote_url.strip())
+            except Exception:
+                pass
+        return False
+
     def get_repository_path(
         self,
         project_id: uuid.UUID,
@@ -100,7 +108,12 @@ class GitService(IGitService):
                 return repo_orm.local_path
 
         repo_dir_name = "channel-app" if "channel" in type_str else "mock-vendor-api"
-        return str(self.base_workspace_dir / str(project_id) / repo_dir_name)
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_ws = resolve_project_workspace(
+            project_id=project_id, db=self.db, base_dir=self.base_workspace_dir
+        )
+        return str(proj_ws / repo_dir_name)
 
     init_repository = None  # defined below
 
@@ -115,6 +128,11 @@ class GitService(IGitService):
             repo_type.value if isinstance(repo_type, RepositoryType) else str(repo_type).upper()
         )
 
+        from src.domain.workspace_utils import ensure_project_workspace
+
+        ensure_project_workspace(
+            project_id=project_id, db=self.db, base_dir=self.base_workspace_dir
+        )
         repo_path_str = self.get_repository_path(project_id, repo_type)
 
         repo_path = Path(repo_path_str)
@@ -125,41 +143,41 @@ class GitService(IGitService):
 
         # Initialize git repo if not already initialized
 
-        if not (repo_path / ".git").exists():
-            self._run_git(repo_path, ["init", "-b", "main"])
+        framework_key = target_framework.lower()
+        if any(k in framework_key for k in ("py", "python", "fastapi", "django", "flask")):
+            tpl = GITIGNORE_TEMPLATES["python"]
+        elif any(k in framework_key for k in ("cs", "csharp", "net", "dotnet")):
+            tpl = GITIGNORE_TEMPLATES["csharp"]
+        elif any(k in framework_key for k in ("type", "script", "js", "react", "next", "node")):
+            tpl = GITIGNORE_TEMPLATES["typescript"]
+        else:
+            tpl = GITIGNORE_TEMPLATES["generic"]
 
-            # Setup .gitignore
+        gitignore_path = repo_path / ".gitignore"
+        if not gitignore_path.exists():
+            gitignore_path.write_text(tpl, encoding="utf-8")
 
-            framework_key = target_framework.lower()
-
-            if any(k in framework_key for k in ("py", "python", "fastapi", "django", "flask")):
-                tpl = GITIGNORE_TEMPLATES["python"]
-
-            elif any(k in framework_key for k in ("cs", "csharp", "net", "dotnet")):
-                tpl = GITIGNORE_TEMPLATES["csharp"]
-
-            elif any(k in framework_key for k in ("type", "script", "js", "react", "next", "node")):
-                tpl = GITIGNORE_TEMPLATES["typescript"]
-
-            else:
-                tpl = GITIGNORE_TEMPLATES["generic"]
-
-            (repo_path / ".gitignore").write_text(tpl, encoding="utf-8")
-
-            (repo_path / "README.md").write_text(
+        readme_path = repo_path / "README.md"
+        if not readme_path.exists():
+            readme_path.write_text(
                 f"# Project Repository\n\nType: {type_str}\nProject ID: {project_id}\n",
                 encoding="utf-8",
             )
 
-            # Initial commit on main
-
-            self._run_git(repo_path, ["add", "."])
-
-            self._run_git(repo_path, ["commit", "-m", "chore: initial repository structure"])
-
-            # Create develop branch
-
-            self._run_git(repo_path, ["checkout", "-b", "develop"])
+        # Only initialize git if Git is explicitly enabled (remote URL provided) or already initialized
+        if self.is_git_enabled(project_id) or (repo_path / ".git").exists():
+            if not (repo_path / ".git").exists():
+                self._run_git(repo_path, ["init", "-b", "main"])
+                self._run_git(repo_path, ["add", "."])
+                self._run_git(repo_path, ["commit", "-m", "chore: initial repository structure"])
+                self._run_git(repo_path, ["checkout", "-b", "develop"])
+                if self.db:
+                    try:
+                        proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+                        if proj and getattr(proj, "git_remote_url", None) and proj.git_remote_url.strip():
+                            self._run_git(repo_path, ["remote", "add", "origin", proj.git_remote_url.strip()])
+                    except Exception:
+                        pass
 
         # Persist record in database if not already tracked
 
@@ -193,7 +211,7 @@ class GitService(IGitService):
     ) -> str:
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
-            raise FileNotFoundError(f"Repository not initialized at {repo_path}")
+            return branch_name
 
         try:
             status_res = self._run_git(repo_path, ["status", "--porcelain"])
@@ -289,7 +307,7 @@ class GitService(IGitService):
         repo_path = Path(self.get_repository_path(project_id, repo_type))
 
         if not (repo_path / ".git").exists():
-            raise FileNotFoundError(f"Repository not initialized at {repo_path}")
+            return "FILE_SAVED"
 
         self._run_git(repo_path, ["add", "."])
 
@@ -309,7 +327,7 @@ class GitService(IGitService):
         repo_path = Path(self.get_repository_path(project_id, repo_type))
 
         if not (repo_path / ".git").exists():
-            raise FileNotFoundError(f"Repository not initialized at {repo_path}")
+            return "FILE_SAVED"
 
         res = self._run_git(repo_path, ["rev-parse", "HEAD"])
 
@@ -396,35 +414,66 @@ class GitService(IGitService):
 
         repo_path = Path(self.get_repository_path(project_id, repo_type))
 
+        if not repo_path.exists():
+            return {
+                "success": False,
+                "remote_url": remote_url,
+                "branch": branch_name or "develop",
+                "error": f"Repository directory not found at {repo_path}.",
+            }
+
+        # Auto-initialize local Git repository if in File Mode
         if not (repo_path / ".git").exists():
-            raise FileNotFoundError(f"Repository not initialized at {repo_path}")
+            try:
+                self._run_git(repo_path, ["init", "-b", "main"])
+                self._run_git(repo_path, ["add", "-A"])
+                self._run_git(repo_path, ["commit", "-m", "feat: initial release implementation"])
+                self._run_git(repo_path, ["checkout", "-b", "develop"])
+            except Exception as e:
+                return {
+                    "success": False,
+                    "remote_url": remote_url,
+                    "branch": branch_name or "develop",
+                    "error": f"Failed to initialize local Git repository: {e}",
+                }
+        else:
+            # Commit any uncommitted changes before pushing
+            try:
+                status_res = self._run_git(repo_path, ["status", "--porcelain"])
+                if status_res.stdout.strip():
+                    self._run_git(repo_path, ["add", "-A"])
+                    self._run_git(repo_path, ["commit", "-m", "feat: update release artifacts"])
+            except Exception:
+                pass
 
         # Ensure clean remote URL format
-
         remote_url = remote_url.strip()
 
         # Check existing remotes
-
         remotes_res = self._run_git(repo_path, ["remote"])
-
         existing_remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
 
         if "origin" in existing_remotes:
             self._run_git(repo_path, ["remote", "set-url", "origin", remote_url])
-
         else:
             self._run_git(repo_path, ["remote", "add", "origin", remote_url])
 
-        # Get current branch if not specified
+        if self.db:
+            try:
+                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+                if proj and getattr(proj, "git_remote_url", None) != remote_url:
+                    proj.git_remote_url = remote_url
+                    self.db.commit()
+            except Exception:
+                pass
 
+        # Get current branch if not specified
         if not branch_name:
             branch_res = self._run_git(repo_path, ["branch", "--show-current"])
-
-            branch_name = branch_res.stdout.strip() or "main"
+            branch_name = branch_res.stdout.strip() or "develop"
 
         try:
             push_res = self._run_git(repo_path, ["push", "-u", "origin", branch_name])
-
             output = push_res.stdout or push_res.stderr or "Pushed successfully."
 
             return {

@@ -150,6 +150,12 @@ async def test_security_reviewer_detects_vulnerability_and_records_scan(security
 @pytest.mark.asyncio
 async def test_security_reviewer_passes_clean_code(security_setup):
     session, project, task, execution, tmp, git_service = security_setup
+    channel_path = git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP)
+    execute_file_write(
+        channel_path,
+        "src/config.py",
+        "import os\nDATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///app.db')\n",
+    )
 
     resolver = LLMProviderResolver(litellm_adapter=FakeSecurityLLMAdapter(simulate_vuln=False))
     tracker = TokenTrackerService(db=session)
@@ -173,7 +179,100 @@ async def test_security_reviewer_passes_clean_code(security_setup):
     assert result.success is True
     assert result.metadata["scan_status"] == "PASSED"
     assert result.metadata["critical_or_high_count"] == 0
+    assert result.metadata["security_score"] == 100
+    assert len(result.metadata["owasp_summary"]) == 5
 
     scan = session.query(SecurityScanORM).filter_by(project_id=project.id).first()
     assert scan is not None
     assert scan.status == "PASSED"
+
+
+@pytest.mark.asyncio
+async def test_security_reviewer_catches_deterministic_secret_even_if_llm_misses(security_setup):
+    session, project, task, execution, tmp, git_service = security_setup
+
+    resolver = LLMProviderResolver(litellm_adapter=FakeSecurityLLMAdapter(simulate_vuln=False))
+    tracker = TokenTrackerService(db=session)
+
+    agent = SecurityReviewerAgent(
+        resolver=resolver,
+        git_service=git_service,
+        tracker=tracker,
+        db=session,
+    )
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+    )
+
+    result = await agent.execute(context, "Perform security audit.")
+    assert result.success is False
+    assert result.metadata["scan_status"] == "FAILED"
+    assert result.metadata["deterministic_findings_count"] >= 1
+    assert result.metadata["security_score"] <= 75
+
+
+@pytest.mark.asyncio
+async def test_security_reviewer_dual_repo_scans_mock_vendor_api(security_setup):
+    session, project, task, execution, tmp, git_service = security_setup
+    channel_path = git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP)
+    execute_file_write(channel_path, "src/config.py", "import os\nAPP_ENV = os.getenv('APP_ENV', 'prod')\n")
+
+    mock_path = git_service.initialize_repository(project.id, RepositoryType.MOCK_VENDOR_API)
+    execute_file_write(mock_path, "app.py", "def run(expr):\n    return eval(expr)\n")
+
+    resolver = LLMProviderResolver(litellm_adapter=FakeSecurityLLMAdapter(simulate_vuln=False))
+    tracker = TokenTrackerService(db=session)
+    agent = SecurityReviewerAgent(resolver=resolver, git_service=git_service, tracker=tracker, db=session)
+    context = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+    )
+
+    result = await agent.execute(context, "Audit both repositories.")
+    assert result.success is False
+    assert "channel-app" in result.metadata["repos_scanned"]
+    assert "mock-vendor-api" in result.metadata["repos_scanned"]
+
+    findings = session.query(SecurityFindingORM).all()
+    assert any(f.target_repo == "MOCK_VENDOR_API" and f.vulnerability_type == "CODE_INJECTION_EVAL" for f in findings)
+
+
+def test_deterministic_sast_rules_and_owasp_posture():
+    from src.application.agents.deterministic_sast import compute_security_posture, run_deterministic_sast
+
+    files = {
+        ".env": "SECRET_KEY=super_secret_value_123\n",
+        "app.py": (
+            "import subprocess, hashlib\n"
+            "DEBUG = True\n"
+            "allow_origins=[\"*\"]\n"
+            "allow_credentials=True\n"
+            "subprocess.run(cmd, shell=True)\n"
+            "h = hashlib.md5(b'abc').hexdigest()\n"
+        ),
+        "Repo.cs": 'var rows = ctx.Users.FromSqlRaw($"SELECT * FROM Users WHERE Id = {id}");\n',
+        "View.tsx": "<div dangerouslySetInnerHTML={{ __html: userInput }} />\n",
+    }
+
+    findings, checks = run_deterministic_sast(files)
+    vtypes = {f["vulnerability_type"] for f in findings}
+    assert "EXPOSED_ENV_FILE" in vtypes
+    assert "INSECURE_CORS_WILDCARD" in vtypes
+    assert "COMMAND_INJECTION_SHELL" in vtypes
+    assert "WEAK_CRYPTO_HASH" in vtypes
+    assert "DEBUG_MODE_ENABLED" in vtypes
+    assert "SQL_INJECTION_CONCAT" in vtypes
+    assert "XSS_DANGEROUS_HTML" in vtypes
+    assert len(checks) >= 4
+
+    posture = compute_security_posture(findings)
+    assert posture["security_score"] == 0
+    owasp_map = {item["category"]: item["status"] for item in posture["owasp_summary"]}
+    assert owasp_map["A01: Broken Access Control"] == "FAIL"
+    assert owasp_map["A02: Cryptographic Failures & Secrets"] == "FAIL"
+    assert owasp_map["A03: Injection"] == "FAIL"

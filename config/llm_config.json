@@ -2,13 +2,36 @@
   "version": "1.0.0",
   "providers": {
     "ollama": {
-      "default_model": "qwen2.5-coder:7b",
-      "fallback_model": "qwen2.5:3b",
+      "default_model": "qwen3-coder:30b",
+      "fallback_model": "qwen3-coder:30b",
       "available_models": [
-        "qwen2.5-coder:7b",
-        "qwen2.5:3b"
+        "qwen3-coder:30b",
+        "qwen3-vl:8b",
+        "qwen3-vl:4b",
+        "qwen2.5-coder:32b",
+        "qwen2.5-coder:7b"
       ],
       "pricing": {
+        "qwen3-coder:30b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen3-vl:8b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen3-vl:4b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen2.5-coder:32b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "qwen2.5:32b": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
         "qwen2.5-coder:7b": {
           "prompt_cost_per_1k": 0.0,
           "completion_cost_per_1k": 0.0
@@ -20,22 +43,41 @@
       }
     },
     "gemini": {
-      "default_model": "gemini-3.5-flash-lite",
-      "fallback_model": "gemini-3.1-flash-lite",
+      "default_model": "gemini-flash-lite-latest",
+      "fallback_model": "gemini-flash-latest",
       "available_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
         "gemini-3-flash-preview",
+        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-        "gemini-flash-latest"
+        "gemini-3.8-flash"
       ],
       "pricing": {
-        "gemini-3-flash-preview": {
+        "gemini-2.5-flash": {
+          "prompt_cost_per_1k": 0.00015,
+          "completion_cost_per_1k": 0.0006
+        },
+        "gemini-2.5-flash-lite": {
+          "prompt_cost_per_1k": 7.5e-05,
+          "completion_cost_per_1k": 0.0003
+        },
+        "gemini-flash-lite-latest": {
+          "prompt_cost_per_1k": 7.5e-05,
+          "completion_cost_per_1k": 0.0003
+        },
+        "gemini-flash-latest": {
           "prompt_cost_per_1k": 7.5e-05,
           "completion_cost_per_1k": 0.0003
         },
         "gemini-3.5-flash-lite": {
+          "prompt_cost_per_1k": 7.5e-05,
+          "completion_cost_per_1k": 0.0003
+        },
+        "gemini-3-flash-preview": {
           "prompt_cost_per_1k": 7.5e-05,
           "completion_cost_per_1k": 0.0003
         },
@@ -68,49 +110,138 @@
       }
     },
     "openrouter": {
-      "default_model": "openai/gpt-oss-120b",
-      "fallback_model": null,
+      "default_model": "google/gemini-2.0-flash-exp:free",
+      "fallback_model": "meta-llama/llama-3.3-70b-instruct:free",
       "available_models": [
-        "openai/gpt-oss-120b"
+        "google/gemini-2.0-flash-exp:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemini-2.0-flash-001",
+        "google/gemini-2.5-flash"
       ],
       "pricing": {
-        "openai/gpt-oss-120b": {
-          "prompt_cost_per_1k": 0.0005,
-          "completion_cost_per_1k": 0.0015
+        "google/gemini-2.0-flash-exp:free": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "meta-llama/llama-3.3-70b-instruct:free": {
+          "prompt_cost_per_1k": 0.0,
+          "completion_cost_per_1k": 0.0
+        },
+        "google/gemini-2.0-flash-001": {
+          "prompt_cost_per_1k": 0.0001,
+          "completion_cost_per_1k": 0.0004
+        },
+        "google/gemini-2.5-flash": {
+          "prompt_cost_per_1k": 0.0001,
+          "completion_cost_per_1k": 0.0004
+        }
+      }
+    },
+    "anthropic": {
+      "default_model": "claude-3-5-sonnet-20241022",
+      "fallback_model": "claude-3-haiku-20240307",
+      "available_models": [
+        "claude-3-5-sonnet-20241022",
+        "claude-3-haiku-20240307",
+        "claude-3-opus-20240229"
+      ],
+      "pricing": {
+        "claude-3-5-sonnet-20241022": {
+          "prompt_cost_per_1k": 0.003,
+          "completion_cost_per_1k": 0.015
+        },
+        "claude-3-haiku-20240307": {
+          "prompt_cost_per_1k": 0.00025,
+          "completion_cost_per_1k": 0.00125
+        }
+      }
+    },
+    "bedrock": {
+      "default_model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_model": "apac.anthropic.claude-sonnet-4-6",
+      "available_models": [
+        "global.anthropic.claude-sonnet-4-6",
+        "apac.anthropic.claude-sonnet-4-6",
+        "anthropic.claude-sonnet-4-6"
+      ],
+      "pricing": {
+        "global.anthropic.claude-sonnet-4-6": {
+          "prompt_cost_per_1k": 0.003,
+          "completion_cost_per_1k": 0.015
+        },
+        "apac.anthropic.claude-sonnet-4-6": {
+          "prompt_cost_per_1k": 0.003,
+          "completion_cost_per_1k": 0.015
+        },
+        "anthropic.claude-sonnet-4-6": {
+          "prompt_cost_per_1k": 0.003,
+          "completion_cost_per_1k": 0.015
+        }
+      }
+    },
+    "openai": {
+      "default_model": "gpt-4o",
+      "fallback_model": "gpt-4o-mini",
+      "available_models": [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o1-preview"
+      ],
+      "pricing": {
+        "gpt-4o": {
+          "prompt_cost_per_1k": 0.0025,
+          "completion_cost_per_1k": 0.01
+        },
+        "gpt-4o-mini": {
+          "prompt_cost_per_1k": 0.00015,
+          "completion_cost_per_1k": 0.0006
         }
       }
     }
   },
+  "token_limits": {
+    "default_max_tokens": 16000,
+    "spec_critic_max_tokens": 8192,
+    "gemini3_min_output_tokens": 65536,
+    "gemini3_reasoning_effort": "low",
+    "project_max_tokens": 1000000000,
+    "request_timeout_seconds": 240.0
+  },
   "agent_assignments": {
     "AGENT_1": {
-      "provider": "gemini",
-      "model": "gemini-3.5-flash-lite",
-      "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.1-flash-lite"
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_provider": null,
+      "fallback_model": null,
+      "max_tokens": 32000
     },
     "AGENT_2": {
-      "provider": "gemini",
-      "model": "gemini-3.5-flash-lite",
-      "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.1-flash-lite"
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_provider": null,
+      "fallback_model": null,
+      "max_tokens": 16000
     },
     "AGENT_3": {
-      "provider": "gemini",
-      "model": "gemini-3.5-flash-lite",
-      "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.1-flash-lite"
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_provider": null,
+      "fallback_model": null,
+      "max_tokens": 24000
     },
     "AGENT_4": {
-      "provider": "gemini",
-      "model": "gemini-3.5-flash-lite",
-      "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.1-flash-lite"
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_provider": null,
+      "fallback_model": null,
+      "max_tokens": 12000
     },
     "AGENT_5": {
-      "provider": "gemini",
-      "model": "gemini-3.5-flash-lite",
-      "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.1-flash-lite"
+      "provider": "bedrock",
+      "model": "global.anthropic.claude-sonnet-4-6",
+      "fallback_provider": null,
+      "fallback_model": null,
+      "max_tokens": 8192
     }
   }
 }

@@ -18,6 +18,11 @@ class LLMProvider(str, Enum):
     GROQ = "groq"
     OPENROUTER = "openrouter"
     OLLAMA = "ollama"
+    ANTHROPIC = "anthropic"
+    BEDROCK = "bedrock"
+    OPENAI = "openai"
+    DEEPSEEK = "deepseek"
+    CUSTOM = "custom"
 
 
 class AgentType(str, Enum):
@@ -49,7 +54,12 @@ class WorkflowPhase(str, Enum):
 
 
 class ApprovalGateType(str, Enum):
+    SPECIFICATION = "SPECIFICATION"
     SPECIFICATION_APPROVAL = "SPECIFICATION_APPROVAL"
+    MOCK_DEVELOPMENT = "MOCK_DEVELOPMENT"
+    DEVELOPMENT = "DEVELOPMENT"
+    QA_VERIFICATION = "QA_VERIFICATION"
+    SECURITY_AUDIT = "SECURITY_AUDIT"
     RELEASE_PROMOTION = "RELEASE_PROMOTION"
 
 

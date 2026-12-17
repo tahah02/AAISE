@@ -168,3 +168,74 @@ def test_chat_command_run_and_stop_intent(runner_test_client, tmp_path):
     chat_stop_data = chat_stop.json()
     assert chat_stop_data["status"] == "STOPPED"
     assert "Project Execution Stopped" in chat_stop_data["assistant_reply"]
+
+
+def test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files(runner_test_client, tmp_path):
+    client, SessionLocal = runner_test_client
+    project_id = uuid.uuid4()
+    db = SessionLocal()
+    db.add(ProjectORM(id=project_id, name="Dual Repo Artifacts", target_framework="DOTNET_CSHARP", status="ACTIVE"))
+    db.commit()
+    db.close()
+
+    mgr = ProjectProcessManager.get_instance(base_workspace_dir=str(tmp_path))
+    mgr.base_workspace_dir = tmp_path
+
+    ws = tmp_path / str(project_id)
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs" / "TECHNICAL_DESIGN.md").write_text("# TDD", encoding="utf-8")
+    (ws / "mock-vendor-api" / "Controllers").mkdir(parents=True)
+    (ws / "mock-vendor-api" / "Controllers" / "MockVendorController.cs").write_text("// mock", encoding="utf-8")
+    (ws / "mock-vendor-api" / "obj").mkdir(parents=True)
+    (ws / "mock-vendor-api" / "obj" / "ignored.cs").write_text("// ignored", encoding="utf-8")
+    (ws / "channel-app").mkdir(parents=True)
+    (ws / "channel-app" / "Program.cs").write_text("// channel", encoding="utf-8")
+
+    resp = client.get(f"/api/v1/workflow/{project_id}/artifacts")
+    assert resp.status_code == 200
+    items = resp.json()
+    paths = [i["file_path"] for i in items]
+    assert "docs/TECHNICAL_DESIGN.md" in paths
+    assert "mock-vendor-api/Controllers/MockVendorController.cs" in paths
+    assert "channel-app/Program.cs" in paths
+    assert not any("obj/" in p for p in paths)
+
+
+def test_run_project_starts_both_mock_and_channel_on_distinct_ports(runner_test_client, tmp_path):
+    client, SessionLocal = runner_test_client
+    project_id = uuid.uuid4()
+    db = SessionLocal()
+    db.add(ProjectORM(id=project_id, name="Dual Run App", target_framework="PYTHON_FASTAPI", status="ACTIVE"))
+    db.commit()
+    db.close()
+
+    mgr = ProjectProcessManager.get_instance(base_workspace_dir=str(tmp_path))
+    mgr.base_workspace_dir = tmp_path
+
+    mock_dir = tmp_path / str(project_id) / "mock-vendor-api"
+    channel_dir = tmp_path / str(project_id) / "channel-app"
+    mock_dir.mkdir(parents=True)
+    channel_dir.mkdir(parents=True)
+    (mock_dir / "main.py").write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    (channel_dir / "main.py").write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+
+    run_resp = client.post(f"/api/v1/projects/{project_id}/run")
+    assert run_resp.status_code == 200
+    data = run_resp.json()
+    assert data["status"] == "RUNNING"
+    assert data["channel_app"] is not None
+    assert data["mock_vendor_api"] is not None
+    ch_port = data["channel_app"]["info"]["port"]
+    mk_port = data["mock_vendor_api"]["info"]["port"]
+    assert ch_port > 0 and mk_port > 0
+    assert ch_port != mk_port
+
+    all_status = client.get(f"/api/v1/projects/{project_id}/status?subsystem=all").json()
+    assert all_status["status"] == "RUNNING"
+    assert all_status["channel_app"]["status"] == "RUNNING"
+    assert all_status["mock_vendor_api"]["status"] == "RUNNING"
+
+    stop_resp = client.post(f"/api/v1/projects/{project_id}/stop")
+    assert stop_resp.status_code == 200
+    after = client.get(f"/api/v1/projects/{project_id}/status?subsystem=all").json()
+    assert after["status"] == "STOPPED"

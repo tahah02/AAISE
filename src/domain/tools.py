@@ -59,30 +59,28 @@ def get_list_files_tool() -> ToolDefinition:
 
 
 def execute_file_read(workspace_path: str, relative_path: str) -> str:
-    path = (Path(workspace_path) / relative_path).resolve()
-    ws_resolved = Path(workspace_path).resolve()
-    if not str(path).startswith(str(ws_resolved)):
-        raise PermissionError(f"Access denied: Path {path} outside workspace.")
+    from src.application.guardrails.tool_gate import ToolGatePolicy
+
+    path = ToolGatePolicy.validate_workspace_path(workspace_path, relative_path)
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {relative_path}")
     return path.read_text(encoding="utf-8")
 
 
 def execute_file_write(workspace_path: str, relative_path: str, content: str) -> str:
-    path = (Path(workspace_path) / relative_path).resolve()
-    ws_resolved = Path(workspace_path).resolve()
-    if not str(path).startswith(str(ws_resolved)):
-        raise PermissionError(f"Access denied: Path {path} outside workspace.")
+    from src.application.guardrails.tool_gate import ToolGatePolicy
+
+    path = ToolGatePolicy.validate_file_write(workspace_path, relative_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return f"Successfully wrote {len(content)} characters to {relative_path}"
 
 
 def execute_list_files(workspace_path: str, relative_path: str = "") -> list[str]:
-    path = (Path(workspace_path) / relative_path).resolve()
+    from src.application.guardrails.tool_gate import ToolGatePolicy
+
     ws_resolved = Path(workspace_path).resolve()
-    if not str(path).startswith(str(ws_resolved)):
-        raise PermissionError(f"Access denied: Path {path} outside workspace.")
+    path = ToolGatePolicy.validate_workspace_path(workspace_path, relative_path)
     if not path.exists():
         return []
     items: list[str] = []
@@ -90,7 +88,6 @@ def execute_list_files(workspace_path: str, relative_path: str = "") -> list[str
         for f in files:
             full = Path(root) / f
             rel = full.relative_to(ws_resolved)
-            # Skip .git files
             if ".git" not in rel.parts:
                 items.append(str(rel).replace("\\", "/"))
     return items

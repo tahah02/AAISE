@@ -1,8 +1,9 @@
 import os
+from pathlib import Path
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
-# Ensure MinGit is on the PATH for subprocesses that invoke git
-mingit_path = r"C:\Users\11\AppData\Local\Microsoft\WinGet\Packages\Git.MinGit_Microsoft.Winget.Source_8wekyb3d8bbwe\cmd"
-os.environ["PATH"] = f"{mingit_path};{os.environ.get('PATH', '')}"
+_git_bin_dir = (os.getenv("AAISE_GIT_BIN_DIR") or "").strip()
+if _git_bin_dir and Path(_git_bin_dir).exists():
+    os.environ["PATH"] = f"{_git_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.api.routes.health import router as health_router
 from src.api.routes.projects import router as projects_router
 from src.api.routes.workflow import router as workflow_router
+from src.api.routes.analytics import router as analytics_router
 from src.infrastructure.config import settings
 from src.infrastructure.db.session import check_database_connection
 
@@ -41,6 +43,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(projects_router, prefix="/api/v1")
     app.include_router(workflow_router, prefix="/api/v1")
+    app.include_router(analytics_router, prefix="/api/v1")
     return app
 
 

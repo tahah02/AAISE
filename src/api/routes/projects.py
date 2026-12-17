@@ -3,12 +3,13 @@ from src.infrastructure.orchestration.approval_engine import ApprovalEngine
 from pathlib import Path
 
 import io
-
+import logging
 import os
-
+import shutil
 import zipfile
-
 import uuid
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -44,14 +45,16 @@ class ProjectItem(BaseModel):
     description: str | None = None
     target_framework: str
     status: str
+    git_remote_url: str | None = None
     current_branch: str | None = "develop"
 
 
 class CreateProjectRequest(BaseModel):
     name: str
     description: str | None = None
-    target_framework: str = "PYTHON_FASTAPI"
+    target_framework: str = "UNSPECIFIED"
     custom_workspace_path: str | None = None
+    git_remote_url: str | None = None
     agent_toggles: dict[str, bool] | None = None
 
 
@@ -71,29 +74,29 @@ def get_default_agent_specs() -> list[dict[str, object]]:
         (
             "AGENT_1",
             "Agent 1: Documentation Reviewer",
+            False,
             True,
-            True,
-            "gemini",
-            "gemini-3.5-flash-lite",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
         (
             "AGENT_2",
             "Agent 2: Mock Vendor API Developer",
             False,
             True,
-            "gemini",
-            "gemini-3.5-flash-lite",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", True, True, "gemini", "gemini-3.5-flash-lite"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
             False,
             True,
-            "gemini",
-            "gemini-3.5-flash-lite",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-3.5-flash-lite"),
+        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
     ]
 
     return [
@@ -137,12 +140,18 @@ def ensure_project_agent_configs(
 
         if not orm:
             is_enabled = spec["default_enabled"]
-            if spec["is_mandatory"]:
-                is_enabled = True
-            elif agent_toggles:
-                if key == "AGENT_2":
+            if agent_toggles:
+                if key == "AGENT_1":
+                    is_enabled = agent_toggles.get(
+                        "agent1", agent_toggles.get("agent1_enabled", spec["default_enabled"])
+                    )
+                elif key == "AGENT_2":
                     is_enabled = agent_toggles.get(
                         "agent2", agent_toggles.get("agent2_enabled", spec["default_enabled"])
+                    )
+                elif key == "AGENT_3":
+                    is_enabled = agent_toggles.get(
+                        "agent3", agent_toggles.get("agent3_enabled", spec["default_enabled"])
                     )
                 elif key == "AGENT_4":
                     is_enabled = agent_toggles.get(
@@ -175,6 +184,7 @@ def ensure_project_agent_configs(
 @router.get("", response_model=list[ProjectItem])
 def list_projects(db: Session = Depends(get_db)):
     projects = db.query(ProjectORM).order_by(ProjectORM.created_at.desc()).all()
+    git_service = GitService(db=db)
     return [
         ProjectItem(
             id=p.id,
@@ -182,7 +192,8 @@ def list_projects(db: Session = Depends(get_db)):
             description=p.description,
             target_framework=p.target_framework,
             status=p.status,
-            current_branch="develop",
+            git_remote_url=getattr(p, "git_remote_url", None),
+            current_branch="develop" if (Path(git_service.get_repository_path(p.id, RepositoryType.CHANNEL_APP)) / ".git").exists() else None,
         )
         for p in projects
     ]
@@ -196,6 +207,7 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
         description=req.description,
         target_framework=req.target_framework,
         status="ACTIVE",
+        git_remote_url=req.git_remote_url,
     )
 
     db.add(project)
@@ -221,8 +233,41 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
         description=project.description,
         target_framework=project.target_framework,
         status=project.status,
+        git_remote_url=project.git_remote_url,
         current_branch=None,
     )
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_200_OK)
+def delete_project(
+    project_id: uuid.UUID,
+    confirm: bool = False,
+    db: Session = Depends(get_db),
+):
+    strict_delete = os.getenv("AAISE_STRICT_DELETE_APPROVAL", "false").strip().lower() == "true"
+    if strict_delete and not confirm:
+        raise HTTPException(
+            status_code=403,
+            detail="Explicit human confirmation required for irreversible project deletion (pass ?confirm=true).",
+        )
+
+    project = db.query(ProjectORM).filter_by(id=project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    try:
+        git_service = GitService(db=db)
+        repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+        ws_dir = repo_dir.parent if repo_dir.name in ("channel-app", "mock-vendor-api") else repo_dir
+        if ws_dir.exists() and ws_dir.is_dir():
+            shutil.rmtree(ws_dir, ignore_errors=True)
+    except Exception as e:
+        logger.warning(f"Could not delete workspace directory for project {project_id}: {e}")
+
+    db.delete(project)
+    db.commit()
+
+    return {"status": "DELETED", "project_id": str(project_id)}
 
 
 @router.get("/{project_id}/branches")
@@ -297,13 +342,19 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 
     git_service = GitService(db=db)
 
-    workspace_path = Path(git_service.base_workspace_dir) / str(project.id)
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    workspace_path = resolve_project_workspace(
+        project.id, project_name=project.name, db=db, base_dir=git_service.base_workspace_dir
+    )
     channel_path = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
 
     if not channel_path.exists() and not workspace_path.exists():
         raise HTTPException(status_code=404, detail="Project repository files not found on disk.")
 
     base_to_walk = workspace_path if workspace_path.exists() else channel_path
+
+    from src.application.guardrails.high_risk_guard import HighRiskGuard
 
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
@@ -316,6 +367,10 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
             for file in files:
                 full_path = Path(root) / file
                 archive_name = full_path.relative_to(base_to_walk)
+                try:
+                    HighRiskGuard.validate_sensitive_file_access(base_to_walk, str(archive_name))
+                except PermissionError:
+                    continue
                 zip_file.write(full_path, arcname=str(archive_name))
 
     zip_buffer.seek(0)
@@ -333,15 +388,19 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 
 @router.get("/{project_id}/file")
 def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Depends(get_db)):
+    from src.application.guardrails.high_risk_guard import HighRiskGuard
+    from src.domain.workspace_utils import resolve_project_workspace
 
-    workspace_dir = Path("./workspace") / str(project_id)
-
+    project = db.query(ProjectORM).filter_by(id=project_id).first()
+    workspace_dir = resolve_project_workspace(
+        project_id, project_name=project.name if project else None, db=db
+    )
     clean_path = path.lstrip("/\\")
 
-    full_path = (workspace_dir / clean_path).resolve()
-
-    if not str(full_path).startswith(str(workspace_dir.resolve())):
-        raise HTTPException(status_code=403, detail="Access denied: outside workspace bounds.")
+    try:
+        full_path = HighRiskGuard.validate_sensitive_file_access(workspace_dir, clean_path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
     if not full_path.exists() or not full_path.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {clean_path}")
@@ -360,7 +419,9 @@ def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Dep
 
 
 class UpdateAgentsRequest(BaseModel):
+    agent1_enabled: bool | None = None
     agent2_enabled: bool | None = None
+    agent3_enabled: bool | None = None
     agent4_enabled: bool | None = None
     agent5_enabled: bool | None = None
     toggles: dict[str, bool] | None = None
@@ -391,8 +452,6 @@ def _format_agents_response(
         is_en = cfg.is_enabled if cfg else spec["default_enabled"]
         prov = cfg.provider if cfg else spec["default_provider"]
         model = cfg.model_name if cfg else spec["default_model"]
-        if spec["is_mandatory"]:
-            is_en = True
 
         agents_list.append(
             {
@@ -409,7 +468,9 @@ def _format_agents_response(
         "project_id": str(project_id),
         "agents": agents_list,
         "toggles": {
+            "agent1": by_type.get("AGENT_1").is_enabled if by_type.get("AGENT_1") else True,
             "agent2": by_type.get("AGENT_2").is_enabled if by_type.get("AGENT_2") else True,
+            "agent3": by_type.get("AGENT_3").is_enabled if by_type.get("AGENT_3") else True,
             "agent4": by_type.get("AGENT_4").is_enabled if by_type.get("AGENT_4") else True,
             "agent5": by_type.get("AGENT_5").is_enabled if by_type.get("AGENT_5") else True,
         },
@@ -439,15 +500,23 @@ def update_project_agents(
     configs = ensure_project_agent_configs(project_id, db)
 
     toggles_to_apply = {}
+    if req.agent1_enabled is not None:
+        toggles_to_apply["AGENT_1"] = req.agent1_enabled
     if req.agent2_enabled is not None:
         toggles_to_apply["AGENT_2"] = req.agent2_enabled
+    if req.agent3_enabled is not None:
+        toggles_to_apply["AGENT_3"] = req.agent3_enabled
     if req.agent4_enabled is not None:
         toggles_to_apply["AGENT_4"] = req.agent4_enabled
     if req.agent5_enabled is not None:
         toggles_to_apply["AGENT_5"] = req.agent5_enabled
     if req.toggles:
+        if "agent1" in req.toggles:
+            toggles_to_apply["AGENT_1"] = req.toggles["agent1"]
         if "agent2" in req.toggles:
             toggles_to_apply["AGENT_2"] = req.toggles["agent2"]
+        if "agent3" in req.toggles:
+            toggles_to_apply["AGENT_3"] = req.toggles["agent3"]
         if "agent4" in req.toggles:
             toggles_to_apply["AGENT_4"] = req.toggles["agent4"]
         if "agent5" in req.toggles:
@@ -458,7 +527,9 @@ def update_project_agents(
         for key, val in toggles_to_apply.items():
             if (
                 key in atype
+                or (key == "AGENT_1" and "DOC" in atype)
                 or (key == "AGENT_2" and "MOCK" in atype)
+                or (key == "AGENT_3" and "MAIN" in atype)
                 or (key == "AGENT_4" and "QA" in atype)
                 or (key == "AGENT_5" and "SEC" in atype)
             ):
@@ -553,7 +624,9 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
         .all()
     )
 
-    workspace_dir = Path("./workspace") / str(project_id)
+    from src.domain.workspace_utils import resolve_project_workspace
+
+    workspace_dir = resolve_project_workspace(project.id, project_name=project.name, db=db)
 
     tdd_file = workspace_dir / "docs" / "TECHNICAL_DESIGN.md"
 
@@ -578,7 +651,48 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
             if has_code_on_disk:
                 break
 
+    sender_names = {
+        "user": "You",
+        "agent1": "Agent 1: Documentation Reviewer",
+        "agent2": "Agent 2: Mock API Developer",
+        "agent3": "Agent 3: Main Coding Agent",
+        "agent4": "Agent 4: Independent QA",
+        "agent5": "Agent 5: Security Reviewer",
+        "assistant": "AAISE Platform",
+    }
+
+    # Query real interactive messages from MessageORM first
+    conv = db.query(ConversationORM).filter_by(project_id=project_id).first()
+    db_messages = []
+    if conv:
+        db_messages = (
+            db.query(MessageORM)
+            .filter_by(conversation_id=conv.id)
+            .order_by(MessageORM.created_at.asc())
+            .all()
+        )
+
     if not runs:
+        if db_messages:
+            formatted = []
+            for m in db_messages:
+                meta = {}
+                if m.metadata_json:
+                    try:
+                        meta = json.loads(m.metadata_json)
+                    except Exception:
+                        pass
+                formatted.append(
+                    {
+                        "id": str(m.id),
+                        "sender": m.sender_type,
+                        "senderName": sender_names.get(m.sender_type, "AAISE Platform"),
+                        "timestamp": m.created_at.strftime("%H:%M") if m.created_at else "12:00",
+                        "text": m.content,
+                        **meta,
+                    }
+                )
+            return {"run_id": None, "messages": formatted, "run_status": None}
         return {"run_id": None, "messages": []}
 
     latest_run = runs[-1]
@@ -784,7 +898,7 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
                 }
             )
 
-    has_dev = any("DEVELOPMENT" in cp.checkpoint_key for cp in checkpoints) or has_code_on_disk
+    has_dev = any(cp.checkpoint_key == "DEVELOPMENT" for cp in checkpoints) or has_code_on_disk
 
     if has_dev and not any(m.get("sender") == "agent3" and "checklist" in m for m in messages):
         messages.append(
@@ -803,17 +917,30 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
         )
 
     return {
-        "run_id": str(latest_run.id),
+        "run_id": str(latest_run.id) if latest_run else None,
+        "run_status": latest_run.status if latest_run else "IDLE",
         "messages": messages,
     }
 
 
 class RunProjectRequest(BaseModel):
-    subsystem: str = "channel-app"
+    subsystem: str = "all"
 
 
 class StopProjectRequest(BaseModel):
     subsystem: str | None = None
+
+
+def _dir_has_runnable_code(d: Path) -> bool:
+    if not d.exists():
+        return False
+    return (
+        any(d.glob("*.csproj"))
+        or (d / "main.py").exists()
+        or (d / "src" / "main.py").exists()
+        or (d / "server.js").exists()
+        or (d / "package.json").exists()
+    )
 
 
 @router.post("/{project_id}/run")
@@ -826,11 +953,47 @@ def run_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    subsystem = req.subsystem if req else "channel-app"
+    subsystem = req.subsystem if req else "all"
     mgr = ProjectProcessManager.get_instance()
     try:
-        res = mgr.start_project(project.id, project.target_framework, subsystem=subsystem)
-        return res
+        if subsystem not in ("all", "channel-app"):
+            return mgr.start_project(project.id, project.target_framework, subsystem=subsystem)
+
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_dir = resolve_project_workspace(
+            project.id, project_name=project.name, db=db, base_dir=mgr.base_workspace_dir
+        )
+        mock_dir = proj_dir / "mock-vendor-api"
+        channel_dir = proj_dir / "channel-app"
+        has_mock = _dir_has_runnable_code(mock_dir)
+        has_channel = _dir_has_runnable_code(channel_dir)
+
+        if not has_mock and not channel_dir.exists():
+            raise FileNotFoundError(f"Project directory {channel_dir} does not exist.")
+
+        mock_res = None
+        if has_mock:
+            mock_res = mgr.start_project(
+                project.id, project.target_framework, subsystem="mock-vendor-api"
+            )
+
+        if has_channel or not has_mock:
+            channel_res = mgr.start_project(
+                project.id, project.target_framework, subsystem="channel-app"
+            )
+            return {
+                **channel_res,
+                "channel_app": channel_res,
+                "mock_vendor_api": mock_res,
+            }
+
+        # Only mock-vendor-api exists so far (e.g. during MOCK_DEVELOPMENT approval before Agent 3 runs)
+        return {
+            **mock_res,
+            "channel_app": None,
+            "mock_vendor_api": mock_res,
+        }
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -864,15 +1027,20 @@ def get_project_status(
         raise HTTPException(status_code=404, detail="Project not found")
 
     mgr = ProjectProcessManager.get_instance()
-    channel_status = mgr.get_status(project.id, "channel-app")
-    frontend_status = mgr.get_status(project.id, "frontend")
-
-    # If specific subsystem requested
     if subsystem and subsystem != "all":
         return mgr.get_status(project.id, subsystem)
 
+    channel_status = mgr.get_status(project.id, "channel-app")
+    mock_status = mgr.get_status(project.id, "mock-vendor-api")
+    frontend_status = mgr.get_status(project.id, "frontend")
+    any_running = any(
+        s.get("status") in ("RUNNING", "ALREADY_RUNNING")
+        for s in (channel_status, mock_status, frontend_status)
+    )
     return {
+        "status": "RUNNING" if any_running else "STOPPED",
         "channel_app": channel_status,
+        "mock_vendor_api": mock_status,
         "frontend": frontend_status,
     }
 

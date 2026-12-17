@@ -88,11 +88,45 @@ class ProjectProcessManager:
         subsystem: str = "channel-app",
     ) -> tuple[list[str], Path, int, str]:
         p_id = str(project_id)
-        proj_dir = self.base_workspace_dir / p_id
+        from src.domain.workspace_utils import resolve_project_workspace
+
+        proj_dir = resolve_project_workspace(project_id=p_id, base_dir=self.base_workspace_dir)
+        if not proj_dir.exists() and (self.base_workspace_dir / "channel-app").exists():
+            proj_dir = self.base_workspace_dir
         framework_lower = (target_framework or "").lower()
 
+        # Mock vendor API subsystem (auto-detect actual stack on disk for mixed-stack support)
+        if subsystem == "mock-vendor-api":
+            cwd = proj_dir / "mock-vendor-api"
+            port = find_available_port(5100)
+            mock_csprojs = [
+                p
+                for p in (cwd.glob("*.csproj") if cwd.exists() else [])
+                if not p.name.lower().endswith("test.csproj")
+                and not p.name.lower().endswith("tests.csproj")
+            ]
+            has_py = (cwd / "main.py").exists() or (cwd / "src" / "main.py").exists()
+            has_node = (cwd / "package.json").exists() or (cwd / "server.js").exists()
+
+            if mock_csprojs or (not has_py and not has_node and any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net"))):
+                target = str(mock_csprojs[0]) if mock_csprojs else "."
+                cmd = ["dotnet", "run", "--project", target, "--urls", f"http://127.0.0.1:{port}"]
+                url = f"http://localhost:{port}/swagger"
+                return cmd, cwd, port, url
+
+            if has_node or (not has_py and any(k in framework_lower for k in ("node", "express", "type", "ts", "js"))):
+                npm_bin = "npm.cmd" if sys.platform == "win32" else "npm"
+                cmd = [npm_bin, "start"] if (cwd / "package.json").exists() else ["node", "server.js"]
+                url = f"http://localhost:{port}/swagger.json"
+                return cmd, cwd, port, url
+
+            app_module = "src.main:app" if (cwd / "src" / "main.py").exists() else "main:app"
+            cmd = [sys.executable, "-m", "uvicorn", app_module, "--port", str(port), "--host", "127.0.0.1"]
+            url = f"http://localhost:{port}/docs"
+            return cmd, cwd, port, url
+
         # Check frontend subsystem
-        if subsystem == "frontend" or (proj_dir / "frontend").exists() and subsystem != "channel-app":
+        if subsystem == "frontend":
             cwd = proj_dir / "frontend"
             port = find_available_port(3000)
             npm_bin = "npm.cmd" if sys.platform == "win32" else "npm"
@@ -104,13 +138,13 @@ class ProjectProcessManager:
         cwd = proj_dir / "channel-app"
         if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
             port = find_available_port(5001)
-            csprojs = list(cwd.glob("*.csproj"))
-            if csprojs:
-                target = str(csprojs[0])
-            elif (cwd / "channel-app.sln").exists():
-                target = str(cwd / "channel-app.sln")
+            # Find the primary executable web project (exclude test projects and avoid sln target)
+            web_csproj = cwd / "channel-app.csproj"
+            if web_csproj.exists():
+                target = str(web_csproj)
             else:
-                target = "."
+                csprojs = [p for p in cwd.glob("*.csproj") if not p.name.lower().endswith("test.csproj") and not p.name.lower().endswith("tests.csproj")]
+                target = str(csprojs[0]) if csprojs else "."
             cmd = ["dotnet", "run", "--project", target, "--urls", f"http://localhost:{port}"]
             url = f"http://localhost:{port}/swagger"
             return cmd, cwd, port, url
@@ -134,6 +168,7 @@ class ProjectProcessManager:
         project_id: uuid.UUID | str,
         target_framework: str,
         subsystem: str = "channel-app",
+        extra_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         p_id = str(project_id)
         key = f"{p_id}_{subsystem}"
@@ -156,12 +191,24 @@ class ProjectProcessManager:
             if not cwd.exists():
                 raise FileNotFoundError(f"Project directory {cwd} does not exist.")
 
-            env = {
-                **os.environ,
-                "PORT": str(port),
-                "ASPNETCORE_URLS": f"http://localhost:{port}",
-                "ASPNETCORE_ENVIRONMENT": "Development",
-            }
+            from src.application.guardrails.tool_gate import ToolGatePolicy
+
+            env = ToolGatePolicy.scrub_subprocess_env(
+                os.environ,
+                extra_env={
+                    "PORT": str(port),
+                    "ASPNETCORE_URLS": f"http://localhost:{port}",
+                    "ASPNETCORE_ENVIRONMENT": "Development",
+                },
+            )
+            if subsystem == "channel-app":
+                mock_info = self._processes.get(f"{p_id}_mock-vendor-api")
+                if mock_info and mock_info.status == "RUNNING" and mock_info.process.poll() is None:
+                    mock_base = f"http://127.0.0.1:{mock_info.port}"
+                    env["MockVendor__BaseUrl"] = mock_base
+                    env["MOCK_VENDOR_URL"] = mock_base
+            if extra_env:
+                env.update(extra_env)
 
             try:
                 proc = subprocess.Popen(
@@ -204,7 +251,8 @@ class ProjectProcessManager:
                 finally:
                     if process.stdout:
                         process.stdout.close()
-                    info.status = "STOPPED"
+                    if process.poll() is not None:
+                        info.status = "STOPPED"
 
             t = threading.Thread(target=_log_reader, args=(proc, info.log_lines), daemon=True)
             t.start()

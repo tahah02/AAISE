@@ -1,12 +1,9 @@
 import json
-import sqlite3
 import uuid
-from typing import Any
-from pathlib import Path
 from sqlalchemy.orm import Session
 
 from src.domain.workflow_state import WorkflowState
-from src.infrastructure.db.models import WorkflowCheckpointORM, WorkflowRunORM
+from src.infrastructure.db.models import WorkflowCheckpointORM
 
 
 class WorkflowCheckpointService:

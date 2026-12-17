@@ -6,9 +6,12 @@ from typing import Any
 
 import os
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+os.environ["LITELLM_MODE"] = "DEV"
+os.environ["LITELLM_TELEMETRY"] = "False"
 import litellm
 litellm.telemetry = False
 litellm.suppress_debug_info = True
+litellm.drop_params = True
 
 from src.domain.enums import LLMProvider
 from src.domain.exceptions import (
@@ -36,16 +39,37 @@ class LiteLLMAdapter(ILLMGateway):
         LLMProvider.GEMINI,
         LLMProvider.GROQ,
         LLMProvider.OPENROUTER,
+        LLMProvider.ANTHROPIC,
+        LLMProvider.BEDROCK,
+        LLMProvider.OPENAI,
+        LLMProvider.DEEPSEEK,
+        LLMProvider.CUSTOM,
     }
 
-    def _get_api_key(self, provider: LLMProvider) -> str | None:
-        if provider == LLMProvider.GEMINI:
-            return settings.GEMINI_API_KEY
-        if provider == LLMProvider.GROQ:
-            return settings.GROQ_API_KEY
-        if provider == LLMProvider.OPENROUTER:
-            return settings.OPENROUTER_API_KEY
-        return None
+    def _get_api_key(self, provider: LLMProvider, agent_key: str | None = None) -> str | None:
+        key_var = f"{provider.value.upper()}_API_KEY"
+        scoped_var = f"{agent_key.strip().upper()}_{key_var}" if agent_key else None
+        file_vals: dict[str, str | None] = {}
+        try:
+            from dotenv import dotenv_values
+            file_vals = dotenv_values(".env")
+        except Exception:
+            pass
+        if scoped_var:
+            scoped_val = file_vals.get(scoped_var) or os.environ.get(scoped_var)
+            if scoped_val:
+                return scoped_val
+        if provider == LLMProvider.BEDROCK:
+            for k in ("AWS_BEARER_TOKEN_BEDROCK", "BEDROCK_API_KEY"):
+                val = file_vals.get(k) or os.environ.get(k)
+                if val:
+                    return val
+            return settings.AWS_BEARER_TOKEN_BEDROCK
+        if file_vals.get(key_var):
+            return file_vals[key_var]
+        if provider == LLMProvider.CUSTOM:
+            return settings.CUSTOM_LLM_API_KEY or "dummy-key"
+        return os.environ.get(key_var) or getattr(settings, key_var, None)
 
     def get_default_model(self, provider: LLMProvider) -> str:
         provider_cfg = settings.llm_config.providers.get(provider)
@@ -54,16 +78,32 @@ class LiteLLMAdapter(ILLMGateway):
         raise ValueError(f"No configuration found for provider '{provider.value}'")
 
     def _format_model_identifier(self, provider: LLMProvider, model: str) -> str:
-        # LiteLLM routes Gemini via "gemini/<model>", Groq via "groq/<model>", OpenRouter via "openrouter/<model>"
         clean_model = model.strip()
         prefix = f"{provider.value}/"
         if clean_model.startswith(prefix):
-            clean_model = clean_model[len(prefix):]
+            return clean_model
+        if provider == LLMProvider.ANTHROPIC:
+            return clean_model if clean_model.startswith("anthropic/") else f"anthropic/{clean_model}"
+        if provider in (LLMProvider.OPENAI, LLMProvider.CUSTOM):
+            return clean_model if clean_model.startswith("openai/") else f"openai/{clean_model}"
         return f"{prefix}{clean_model}"
 
     def _redact_secrets(self, text: str) -> str:
         redacted = text
-        for key in (settings.GEMINI_API_KEY, settings.GROQ_API_KEY, settings.OPENROUTER_API_KEY):
+        secret_vals = [
+            settings.GEMINI_API_KEY,
+            settings.GROQ_API_KEY,
+            settings.OPENROUTER_API_KEY,
+            settings.ANTHROPIC_API_KEY,
+            settings.AWS_BEARER_TOKEN_BEDROCK,
+            settings.OPENAI_API_KEY,
+            settings.DEEPSEEK_API_KEY,
+            settings.CUSTOM_LLM_API_KEY,
+        ]
+        for env_k, env_v in os.environ.items():
+            if (env_k.upper().endswith("_API_KEY") or "BEARER_TOKEN" in env_k.upper()) and env_v:
+                secret_vals.append(env_v)
+        for key in secret_vals:
             if key and len(key) > 4:
                 redacted = redacted.replace(key, "[REDACTED]")
         return redacted
@@ -84,7 +124,7 @@ class LiteLLMAdapter(ILLMGateway):
                 f"LiteLLMAdapter cannot complete requests for provider '{request.provider.value}'"
             )
 
-        api_key = self._get_api_key(request.provider)
+        api_key = self._get_api_key(request.provider, agent_key=request.agent_key)
         if not api_key:
             raise LLMAuthError(
                 provider=request.provider.value,
@@ -114,16 +154,38 @@ class LiteLLMAdapter(ILLMGateway):
                 ]
             messages_payload.append(m)
 
+        token_limits = settings.llm_config.token_limits
+        configured_timeout = max(request.timeout_seconds, token_limits.request_timeout_seconds)
         kwargs: dict[str, Any] = {
             "model": litellm_model,
             "messages": messages_payload,
-            "api_key": api_key,
             "temperature": request.temperature,
-            "timeout": request.timeout_seconds,
+            "timeout": configured_timeout,
         }
+        if request.provider == LLMProvider.BEDROCK:
+            os.environ["AWS_BEARER_TOKEN_BEDROCK"] = api_key
+            region = os.environ.get("AWS_REGION_NAME") or settings.AWS_REGION_NAME
+            try:
+                from dotenv import dotenv_values
+                region = dotenv_values(".env").get("AWS_REGION_NAME") or region
+            except Exception:
+                pass
+            kwargs["aws_region_name"] = region
+        else:
+            kwargs["api_key"] = api_key
+
+        if settings.CUSTOM_LLM_API_BASE:
+            kwargs["api_base"] = settings.CUSTOM_LLM_API_BASE
 
         if request.max_tokens is not None:
-            kwargs["max_tokens"] = request.max_tokens
+            if "gemini-3" in litellm_model.lower():
+                # Gemini 3+ thinking tokens count toward max_tokens; enforce configured floor and reasoning effort
+                kwargs["max_tokens"] = max(request.max_tokens, token_limits.gemini3_min_output_tokens)
+                kwargs["reasoning_effort"] = token_limits.gemini3_reasoning_effort
+            else:
+                kwargs["max_tokens"] = request.max_tokens
+        elif "gemini-3" in litellm_model.lower():
+            kwargs["reasoning_effort"] = token_limits.gemini3_reasoning_effort
 
         if request.tools:
             kwargs["tools"] = [
@@ -144,8 +206,7 @@ class LiteLLMAdapter(ILLMGateway):
         start_time = time.perf_counter()
         attempts = 0
         max_attempts = max(1, request.max_retries + 1)
-        has_fallback = bool(getattr(request, "fallback_model", None))
-        transient_max_attempts = max(max_attempts, 4 if has_fallback else 6)
+        transient_max_attempts = 6
         last_exception: Exception | None = None
 
         while attempts < transient_max_attempts:
@@ -240,12 +301,13 @@ class LiteLLMAdapter(ILLMGateway):
 
             except litellm.Timeout as exc:
                 clean_msg = self._redact_secrets(str(exc))
+                timeout_attempts = min(max_attempts, 2)
                 last_exception = LLMTimeoutError(
                     provider=request.provider.value,
                     model=model_name,
-                    message=f"Request timed out (attempt {attempts}/{max_attempts}): {clean_msg}",
+                    message=f"Request timed out (attempt {attempts}/{timeout_attempts}): {clean_msg}",
                 )
-                if attempts < max_attempts:
+                if attempts < timeout_attempts:
                     await asyncio.sleep(0.5 * attempts)
                     continue
                 break
@@ -257,15 +319,29 @@ class LiteLLMAdapter(ILLMGateway):
                     model=model_name,
                     message=f"Provider error: {clean_msg}",
                 )
-                # Retry transient connection, DNS/socket, and 503 overload / high demand errors
+                # Specific Smart Wait & Retry for Google 503 / High Demand spikes
+                is_503_high_demand = any(
+                    k in clean_msg.lower()
+                    for k in ("503", "high demand", "spikes in demand", "temporarily unavailable", "serviceunavailable")
+                )
+                if is_503_high_demand and attempts < transient_max_attempts:
+                    backoff = min(15.0 + (5.0 * (attempts - 1)), 35.0)
+                    logger.warning(
+                        f"Google 503 High Demand on {model_name} (attempt {attempts}/{transient_max_attempts}). "
+                        f"Waiting {backoff:.0f}s for cluster demand spike to clear before automatic smart retry..."
+                    )
+                    await asyncio.sleep(backoff)
+                    continue
+
+                # Standard retry for transient socket/connection errors
                 transient_signals = (
-                    "connection", "503", "overloaded", "unavailable", "timeout",
-                    "getaddrinfo", "socket", "dns", "ssl", "high demand", "spikes in demand"
+                    "connection", "overloaded", "unavailable", "timeout",
+                    "getaddrinfo", "socket", "dns", "ssl"
                 )
                 if attempts < transient_max_attempts and any(k in clean_msg.lower() for k in transient_signals):
                     backoff = 3.0 + (3.0 * attempts)
                     logger.warning(
-                        f"Transient provider error on {model_name} (attempt {attempts}/{transient_max_attempts}). "
+                        f"Transient connection error on {model_name} (attempt {attempts}/{transient_max_attempts}). "
                         f"Backing off {backoff:.1f}s before retry."
                     )
                     await asyncio.sleep(backoff)

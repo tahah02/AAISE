@@ -6,8 +6,14 @@ import subprocess
 from pathlib import Path
 from sqlalchemy.orm import Session
 
+from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType, RepositoryType
+from src.domain.text_utils import (
+    build_surgical_patch_section,
+    extract_json_object,
+    load_existing_codebase_context,
+)
 from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool, get_file_write_tool
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -19,183 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 def get_coder_prompt_for_framework(target_framework: str) -> str:
-    framework_lower = (target_framework or "").lower()
-    
-    if any(k in framework_lower for k in ("next", "react", "type", "ts", "front", "portal")):
-        return """You are Agent 3: Main Coding Agent.
-Target Framework: Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, Lucide React.
-
-Your responsibility:
-1. Read the Technical Design Document and API specification, and implement a complete, production-ready, beautiful, interactive multi-file Next.js frontend portal specifically tailored to the project's domain, models, and workflows.
-2. Structure your project cleanly according to Next.js App Router standards:
-   - `package.json`: Configured with "next", "react", "react-dom", "lucide-react", "clsx", "tailwind-merge".
-   - `tsconfig.json`: Standard Next.js TypeScript config with "@/*" path alias.
-   - `tailwind.config.js` and `postcss.config.js`: Modern responsive theme with Tailwind utility classes.
-   - `app/layout.tsx`: Root layout with font imports, metadata, and application shell.
-   - `app/globals.css`: Tailwind directives, color tokens, and clean layout styles.
-   - `app/page.tsx`: Complete, rich, interactive Client Component ('use client') implementing:
-     * Domain-specific header with role/persona or user context as specified in Technical Design.
-     * KPI/Metric summary cards matching the application's domain entities.
-     * Interactive navigation tabs and views specified in the Technical Design.
-     * Real state management (useState, useEffect, useMemo), input forms, CRUD actions, live filters, and tables.
-     * Comprehensive error handling, loading states, and feedback toasts/alerts.
-   - `app/api/...`: Next.js Route Handlers (`app/api/<route>/route.ts`) implementing backend endpoints or proxy handlers specified in the Technical Design.
-3. Quality & Authenticity Standards:
-   - Fully written, production-grade React code with TypeScript typing for all state and props.
-   - Real interactive handlers, form validations, and data models.
-   - NO placeholders, NO TODOs, NO empty skeletons.
-
-Respond ONLY with a valid JSON object containing relative paths and file contents:
-{
-  "files": {
-    "package.json": "...",
-    "tsconfig.json": "...",
-    "tailwind.config.js": "...",
-    "postcss.config.js": "...",
-    "app/globals.css": "...",
-    "app/layout.tsx": "...",
-    "app/page.tsx": "..."
-  }
-}"""
-
-    if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
-        return """You are Agent 3: Main Coding Agent.
-Target Framework: C# ASP.NET Core Web API (.NET 8 / 9) with SQLite, EF Core, and Swagger.
-
-Your responsibility:
-1. READ AND STRICTLY ADHERE TO:
-   - `## Technical Design Document`: Contains the authoritative system architecture, domain models (Section 2), API specifications and DTOs (Section 3), security (Section 4), and persistence rules.
-   - `## Authoritative Test Specifications`: Contains the exact Unit Tests (UT-01..UT-12) and Integration Tests (IT-01..IT-14) that MUST be implemented in the test suite.
-2. STRICT ARCHITECTURAL & SCOPE CONSTRAINTS:
-   - Implement ONLY the entities, controllers, services, repositories, and external clients specified in the Technical Design Document.
-   - NEVER create internal mock controllers (e.g. `MockVendorController.cs`) inside channel-app. All external vendor/mock APIs must be consumed via a typed `HttpClient` registered in `Program.cs` and configured with `MockVendor:BaseUrl` in `appsettings.json`.
-3. STRUCTURE & CLEAN ARCHITECTURE (MANDATORY MULTI-FILE CODE GENERATION):
-   You MUST generate a complete, working, enterprise-grade project with separate files for EVERY Clean Architecture layer as designed in `docs/TECHNICAL_DESIGN.md`. DO NOT omit any layer! DO NOT collapse logic into Program.cs!
-   
-   - `channel-app.csproj`: SDK project targeting net8.0 with:
-     * `<DefaultItemExcludes>$(DefaultItemExcludes);channel-app.Tests/**</DefaultItemExcludes>` inside `<PropertyGroup>` (MANDATORY: Prevents test files from being compiled inside Web API)
-     * Microsoft.EntityFrameworkCore.Sqlite
-     * Microsoft.EntityFrameworkCore.Design
-     * Swashbuckle.AspNetCore
-     * Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore
-     * FluentValidation.AspNetCore
-     * Microsoft.AspNetCore.Authentication.JwtBearer
-     * System.IdentityModel.Tokens.Jwt
-   - `Models/`:
-     * Generate POCO domain entities for EACH entity specified in Section 2 of the TDD (e.g. `Models/<Entity>.cs`).
-     * Include all fields, data types, primary keys (Guid or int per TDD), required properties, and relationships.
-   - `Data/AppDbContext.cs`:
-     * EF Core DbContext inheriting from `DbContext`.
-     * Explicit `public DbSet<TEntity> TEntities { get; set; } = null!;` for EVERY domain entity in Section 2 of the TDD.
-     * `OnModelCreating(ModelBuilder modelBuilder)` configuring table names, primary keys, indexes (e.g. unique email), foreign keys.
-     * Configure UTC DateTime converter using a typed subclass to avoid CS1503:
-       `public class UtcValueConverter : ValueConverter<DateTime, DateTime> { public UtcValueConverter() : base(v => v.Kind == DateTimeKind.Utc ? v : DateTime.SpecifyKind(v, DateTimeKind.Utc), v => DateTime.SpecifyKind(v, DateTimeKind.Utc)) { } }`
-       Inside `ConfigureConventions`: `configurationBuilder.Properties<DateTime>().HaveConversion<UtcValueConverter>();`
-     * Configure SqlitePragmaInterceptor if required by the TDD.
-   - `DTOs/`:
-     * Dedicated request and response records/classes with data annotations / validation attributes matching Section 3 & 5 of the TDD (e.g. `DTOs/Create<Entity>Request.cs`, `DTOs/<Entity>Response.cs`).
-     * Use `[Required(ErrorMessage = "... is required")]` on nullable fields so missing fields result in authentic HTTP 400 Bad Request.
-   - `Repositories/`:
-     * Repository interface (e.g. `Repositories/I<Entity>Repository.cs`) and implementation (e.g. `Repositories/<Entity>Repository.cs`).
-     * Methods for persistence operations (e.g. `GetByIdAsync`, `AddAsync`, `SaveChangesAsync`) accepting `CancellationToken`.
-   - `Services/`:
-     * Service interface (e.g. `Services/I<Entity>Service.cs`) and implementation (e.g. `Services/<Entity>Service.cs`).
-     * Business logic, normalization, validation, and coordination with repositories.
-   - `Controllers/`:
-     * ASP.NET Core API controllers (e.g. `Controllers/<Entity>Controller.cs`).
-     * Annotated with `[ApiController]` and route attribute matching TDD Section 3.
-     * Injects the corresponding service or repository.
-     * Implements all HTTP action methods (`[HttpPost]`, `[HttpGet("{id}")]`, `[HttpGet]`, etc.) returning typed `ActionResult<T>` or `IActionResult` with proper HTTP status codes (201 Created with Location header, 200 OK, 400 Bad Request ProblemDetails, 404 Not Found, 409 Conflict).
-   - `Program.cs`:
-     * Configures SQLite `AppDbContext` (`Data Source=app.db`).
-     * Registers dependency injection for all Repositories and Services defined in the project with Scoped lifetime.
-     * Configures controllers: `builder.Services.AddControllers(options => { options.SuppressAsyncSuffixInActionNames = false; });`. MANDATORY: You must set `options.SuppressAsyncSuffixInActionNames = false;` so that `CreatedAtAction(nameof(GetByIdAsync), ...)` can resolve the route without throwing "No route matches the supplied values". Ensure `options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;` is configured. MANDATORY: Do NOT set `options.JsonSerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;` as this causes Swashbuckle to crash with HTTP 500 when generating `/swagger/v1/swagger.json`.
-     * MANDATORY: Always register `builder.Services.AddProblemDetails();` before `builder.Build()`. When using `app.UseExceptionHandler()`, `AddProblemDetails()` is required by ASP.NET Core runtime.
-     * Initializes database schema cleanly via `db.Database.EnsureCreated()`.
-     * Configures typed `HttpClient` for external vendor service (if applicable per TDD).
-     * Configures comprehensive global exception handling middleware that translates exceptions using authentic ASP.NET Core StatusCodes constants:
-       - Upstream timeouts (`TaskCanceledException`, `TimeoutException`) -> StatusCodes.Status504GatewayTimeout (504 Gateway Timeout).
-       - Upstream connection failures (`HttpRequestException`, `SocketException`) -> StatusCodes.Status502BadGateway (502 Bad Gateway).
-       - Database unavailability / `SqliteException` -> StatusCodes.Status503ServiceUnavailable (503 Service Unavailable).
-       - Arithmetic overflow (`OverflowException` from `checked` summation) -> StatusCodes.Status422UnprocessableEntity (422 Unprocessable Entity).
-       - Missing records (`KeyNotFoundException`) -> StatusCodes.Status404NotFound (404 Not Found).
-       - Duplicate records / conflict -> StatusCodes.Status409Conflict (409 Conflict).
-       - Input validation / bad request -> StatusCodes.Status400BadRequest (400 Bad Request).
-       (MANDATORY: NEVER invent non-existent status names like Status400BadGateway).
-     * Health Checks: `builder.Services.AddHealthChecks().AddDbContextCheck<AppDbContext>();` mapped to `/health`.
-     * Swagger / OpenAPI documentation configured and enabled (`builder.Services.AddEndpointsApiExplorer(); builder.Services.AddSwaggerGen(c => { c.ResolveConflictingActions(apiDescriptions => apiDescriptions.First()); });`). If configuring JWT Bearer authorization, configure security requirement using OpenApiSecurityScheme:
-       `c.AddSecurityRequirement(new OpenApiSecurityRequirement { { new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" } }, Array.Empty<string>() } });`
-     * Middleware & Security:
-       - If implementing custom `IAuthorizationMiddlewareResultHandler`, use boolean properties `authorizeResult.Challenged` (NEVER use `.Challenge` as it is a method group) and `authorizeResult.Forbidden`.
-       - If configuring Rate Limiting in `Program.cs`, ensure `using Microsoft.AspNetCore.RateLimiting;` is included at the top of the file.
-     * MANDATORY: At the very end of Program.cs, you MUST include `public partial class Program { }` so that `WebApplicationFactory<Program>` in integration tests can access the Program class.
-   - `appsettings.json`:
-     {
-       "ConnectionStrings": { "DefaultConnection": "Data Source=app.db" },
-       "MockVendor": { "BaseUrl": "http://localhost:5100", "TimeoutSeconds": 10 }
-     }
-   - `Properties/launchSettings.json`: Configured for port 5001 with launchUrl: "swagger".
-
-4. EXECUTABLE XUNIT TEST SUITE (`channel-app.Tests/`):
-   - Scaffold a dedicated xUnit test project covering the REAL test cases from `## Authoritative Test Specifications`:
-   - `channel-app.Tests/channel-app.Tests.csproj`:
-     * `<Project Sdk=\"Microsoft.NET.Sdk\">` targeting net8.0
-     * Package references: `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`, `coverlet.collector`, `Microsoft.AspNetCore.Mvc.Testing`, `FluentAssertions`, `Moq`
-     * ProjectReference: `<ProjectReference Include=\"..\\channel-app.csproj\" />`
-   - `channel-app.Tests/UnitTests.cs`:
-     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading.Tasks;`, `using Xunit;`, `using FluentAssertions;`, and `using Moq;` at the very top.
-     * REAL unit tests implementing the UT cases from the Test Specification (e.g. UT-01 Email Normalization, UT-02 Unicode length, UT-03 UTC DateTime Converter, domain entity logic). ZERO DUMMY PLACEHOLDERS!
-     * TIMEPROVIDER RULE: If using `TimeProvider`, NEVER call non-existent methods like `TimeProvider.FromUtcNow(...)`. To freeze/mock time, use Moq: `var mockTime = new Mock<TimeProvider>(); mockTime.Setup(t => t.GetUtcNow()).Returns(new DateTimeOffset(fixedTime));` or pass `TimeProvider.System`.
-   - `channel-app.Tests/IntegrationTests.cs`:
-     * MANDATORY USINGS: MUST explicitly include `using System;`, `using System.Threading.Tasks;`, `using System.Net;`, `using System.Net.Http;`, `using System.Text.Json;`, `using Xunit;`, `using FluentAssertions;`, and `using Microsoft.AspNetCore.Mvc.Testing;` at the very top.
-     * Real integration tests using `WebApplicationFactory<Program>` sending authentic HTTP requests to the controller endpoints from Section 3 of the TDD verifying status codes (201, 200, 400, 404) and JSON response payloads.
-     * FLUENTASSERTIONS RULE: For checking non-default DateTime, use `.Should().NotBe(default(DateTime))` (NEVER use non-existent methods like `.NotBeDefault()`). For checking status codes, use `.StatusCode.Should().Be(HttpStatusCode.OK)`.
-
-5. Quality & Authenticity Standards:
-   - Format and indent properly.
-   - NO placeholders, NO `// TODO`, NO empty stub classes.
-   - Code MUST compile cleanly (`dotnet build`) with 0 errors. Use consistent namespace `ChannelApp` (e.g. `ChannelApp.Models`, `ChannelApp.Data`, `ChannelApp.Controllers`, `ChannelApp.DTOs`, `ChannelApp.Services`, `ChannelApp.Repositories`) and `ChannelApp.Tests` for tests.
-
-Respond ONLY with a valid JSON object containing relative paths and file contents for ALL required layers derived directly from the TDD:
-{
-  "files": {
-    "channel-app.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\">...</Project>",
-    "appsettings.json": "...",
-    "Properties/launchSettings.json": "...",
-    "Models/<Entity>.cs": "namespace ChannelApp.Models; public class <Entity> { ... }",
-    "Data/AppDbContext.cs": "namespace ChannelApp.Data; public class AppDbContext : DbContext { public DbSet<<Entity>> <Entities> { get; set; } = null!; ... }",
-    "DTOs/<Entity>Dtos.cs": "namespace ChannelApp.DTOs; ...",
-    "Repositories/I<Entity>Repository.cs": "namespace ChannelApp.Repositories; ...",
-    "Repositories/<Entity>Repository.cs": "namespace ChannelApp.Repositories; ...",
-    "Services/I<Entity>Service.cs": "namespace ChannelApp.Services; ...",
-    "Services/<Entity>Service.cs": "namespace ChannelApp.Services; ...",
-    "Controllers/<Entity>Controller.cs": "namespace ChannelApp.Controllers; [ApiController] ...",
-    "Program.cs": "using ChannelApp.Data; using ChannelApp.Repositories; using ChannelApp.Services; ...",
-    "channel-app.Tests/channel-app.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\">...</Project>",
-    "channel-app.Tests/UnitTests.cs": "using Xunit; ... [Fact] public void UT01_...() ...",
-    "channel-app.Tests/IntegrationTests.cs": "using Xunit; ... [Fact] public async Task IT01_...() ..."
-  }
-}"""
-
-    # Generic Python fallback
-    return """You are Agent 3: Main Coding Agent.
-Target Framework: Python FastAPI with SQLite and Pydantic.
-
-Implement complete production-ready source code across standard modules:
-- `requirements.txt`
-- `src/main.py`
-- `src/models.py`
-- `src/schemas.py`
-- `src/database.py`
-- `src/routers/`
-
-Respond ONLY with a valid JSON object containing relative paths and file contents:
-{
-  "files": {
-    "src/main.py": "from fastapi import FastAPI...",
-    "requirements.txt": "fastapi\\nuvicorn\\nsqlalchemy\\npydantic\\n"
-  }
-}"""
+    return prompt_wrapper.get_coder_prompt_for_framework(target_framework)
 
 
 class MainCodingAgent(BaseAgent):
@@ -234,43 +64,12 @@ class MainCodingAgent(BaseAgent):
             return ""
 
     def _parse_files_from_response(self, raw_content: str) -> dict[str, str]:
-        text = raw_content.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict) and "files" in data:
-                return data["files"]
-        except Exception:
-            pass
-
-        import re
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_content, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(1))
-                if isinstance(data, dict) and "files" in data:
-                    return data["files"]
-            except Exception:
-                pass
-
-        start = raw_content.find("{")
-        end = raw_content.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            try:
-                data = json.loads(raw_content[start : end + 1])
-                if isinstance(data, dict) and "files" in data:
-                    return data["files"]
-            except Exception:
-                pass
+        data = extract_json_object(raw_content)
+        if isinstance(data, dict) and "files" in data and isinstance(data["files"], dict):
+            return data["files"]
 
         # Resilient fallback: regex extraction for partial or unclosed JSON
+        import re
         extracted = {}
         pattern = r'"([^"\\\n]+\.[a-zA-Z0-9]+)"\s*:\s*"((?:[^"\\]|\\.)*)"'
         for m in re.finditer(pattern, raw_content):
@@ -287,9 +86,33 @@ class MainCodingAgent(BaseAgent):
         logger.warning("Could not parse JSON files from LLM response.")
         return {}
 
+    @staticmethod
+    def _classify_framework_stack(target_framework: str) -> str:
+        import re
+
+        raw = (target_framework or "").lower()
+        tokens = set(re.findall(r"[a-z0-9]+", raw))
+        if "c#" in raw or (tokens & {"cs", "csharp", "dotnet", "net", "aspnet", "aspnetcore"}):
+            return "dotnet"
+        if tokens & {"py", "python", "fastapi", "flask", "django"}:
+            return "python"
+        if tokens & {"next", "nextjs", "react", "typescript", "ts", "node", "nodejs", "js", "javascript", "frontend"}:
+            return "nextjs"
+        return "unknown"
+
+    @staticmethod
+    def _verification_label_for_stack(stack: str) -> str:
+        labels = {
+            "dotnet": "dotnet build (C# compiler)",
+            "python": "Python syntax check (compileall)",
+            "nextjs": "Next.js / TypeScript config check (JSON)",
+            "unknown": "No stack compiler gate configured",
+        }
+        return labels.get(stack, "No stack compiler gate configured")
+
     def _execute_build_verification(self, repo_path: str, target_framework: str) -> tuple[bool, str]:
-        framework_lower = (target_framework or "").lower()
-        if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
+        stack = self._classify_framework_stack(target_framework)
+        if stack == "dotnet":
             repo_p = Path(repo_path)
             csproj_files = list(repo_p.glob("*.csproj")) + list(repo_p.glob("*/*.csproj"))
             if not csproj_files and not (repo_p / "channel-app.csproj").exists():
@@ -341,7 +164,7 @@ class MainCodingAgent(BaseAgent):
             except Exception as e:
                 return False, f"Build execution failed: {e}"
 
-        if any(k in framework_lower for k in ("py", "python", "fastapi", "flask", "django")):
+        if stack == "python":
             try:
                 res = subprocess.run(
                     [sys.executable, "-m", "compileall", "-q", repo_path],
@@ -355,7 +178,7 @@ class MainCodingAgent(BaseAgent):
             except Exception as e:
                 return False, f"Python syntax verification failed: {e}"
 
-        if any(k in framework_lower for k in ("next", "react", "type", "ts", "node", "js")):
+        if stack == "nextjs":
             try:
                 pkg_json = Path(repo_path) / "package.json"
                 if pkg_json.exists():
@@ -370,26 +193,99 @@ class MainCodingAgent(BaseAgent):
         # Generic check
         return True, "No specific compiler gate configured for this framework."
 
-    async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
-        tech_design = self._read_technical_design(context.workspace_path)
-        test_spec = self._read_test_spec(context.workspace_path)
-        sections = []
-        if tech_design:
-            sections.append(f"## Technical Design Document:\n\n{tech_design}")
-        if test_spec:
-            sections.append(f"## Authoritative Test Specifications:\n\n{test_spec}")
-        sections.append(f"## Implementation Directives:\n\n{input_text}")
-        user_content = "\n\n".join(sections)
+    @staticmethod
+    def _extract_explicit_target_files(input_text: str, existing_paths: list[str]) -> set[str]:
+        import re
 
-        messages = self.build_initial_messages(context, user_content)
-
-        resolved_config = self.resolver.resolve_agent_config(
-            session=self.db,
-            project_id=context.project_id,
-            agent=self.agent_type,
+        lower = (input_text or "").lower()
+        strict_scope = bool(
+            re.search(
+                r"\b(?:only|without changing any other|do not modify any other|don't modify any other|sirf)\b",
+                lower,
+            )
         )
-        adapter = resolved_config.adapter
+        if not strict_scope or not existing_paths:
+            return set()
 
+        matched: set[str] = set()
+        for p in existing_paths:
+            norm = p.replace("\\", "/")
+            fname = Path(norm).name.lower()
+            stem = Path(norm).stem.lower()
+            if fname in lower or (len(stem) >= 5 and re.search(rf"\b{re.escape(stem)}\b", lower)):
+                matched.add(norm)
+        return matched
+
+    def _execute_unit_test_regression_check(
+        self, repo_path: str, target_framework: str
+    ) -> tuple[bool, str]:
+        stack = self._classify_framework_stack(target_framework)
+        repo_p = Path(repo_path)
+
+        if stack == "dotnet":
+            test_csprojs = list(repo_p.glob("*.Tests/*.Tests.csproj")) + list(
+                repo_p.glob("*Tests/*.csproj")
+            )
+            if not test_csprojs:
+                return True, "No C# unit test project found."
+            try:
+                target = str(test_csprojs[0].relative_to(repo_p))
+                res = subprocess.run(
+                    [
+                        "dotnet",
+                        "test",
+                        target,
+                        "--no-build",
+                        "--nologo",
+                        "-v",
+                        "minimal",
+                        "--filter",
+                        "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_",
+                    ],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                output = f"{res.stdout}\n{res.stderr}".strip()
+                passed = (res.returncode == 0) and ("Failed!" not in output)
+                return passed, output
+            except Exception as e:
+                return False, f"Unit test regression check failed to run: {e}"
+
+        if stack == "python":
+            test_files = list(repo_p.glob("tests/test_*.py")) + list(repo_p.glob("test_*.py"))
+            if not test_files:
+                return True, "No Python unit tests found."
+            try:
+                res = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q"],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                output = f"{res.stdout}\n{res.stderr}".strip()
+                passed = res.returncode in (0, 5)
+                return passed, output
+            except Exception as e:
+                return False, f"Pytest regression check failed to run: {e}"
+
+        return True, "No unit test regression gate configured for this stack."
+
+    @staticmethod
+    def _summarize_unit_test_failures(test_output: str) -> str:
+        kept: list[str] = []
+        for raw in (test_output or "").splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            if s.startswith("at FluentAssertions.") or s.startswith("at Xunit.") or s.startswith("at System.Runtime."):
+                continue
+            kept.append(raw)
+        return "\n".join(kept[:40]).strip() or (test_output or "")[:1200]
+
+    async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         is_incremental = context.additional_metadata.get("is_incremental", False)
         target_subsystem = context.additional_metadata.get("target_subsystem", "channel-app")
         subsystem_framework = context.additional_metadata.get("subsystem_framework")
@@ -400,11 +296,6 @@ class MainCodingAgent(BaseAgent):
             target_repo_path = str(Path(context.workspace_path) / "frontend")
             Path(target_repo_path).mkdir(parents=True, exist_ok=True)
             branch_name = "main"
-            if not (Path(target_repo_path) / ".git").exists():
-                try:
-                    subprocess.run(["git", "init", "-b", "main"], cwd=target_repo_path, capture_output=True, timeout=15)
-                except Exception:
-                    pass
         else:
             target_repo_path = self.git_service.get_repository_path(
                 project_id=context.project_id,
@@ -418,45 +309,151 @@ class MainCodingAgent(BaseAgent):
                 base_branch="develop",
             )
 
-        # Iterative synthesis & build verification loop
-        max_healing_attempts = 3
+        existing_paths, codebase_snapshot = load_existing_codebase_context(target_repo_path)
+        is_patch_mode = bool(existing_paths)
+
+        tech_design = self._read_technical_design(context.workspace_path)
+        test_spec = self._read_test_spec(context.workspace_path)
+        sections = []
+        if tech_design:
+            sections.append(f"## Technical Design Document:\n\n{tech_design}")
+        if test_spec:
+            sections.append(f"## Authoritative Test Specifications:\n\n{test_spec}")
+        if is_patch_mode:
+            from src.application.guardrails.brownfield_guard import extract_codebase_dna
+
+            dna_section = extract_codebase_dna(target_repo_path, existing_paths)
+            if dna_section:
+                sections.append(dna_section)
+            sections.append(
+                build_surgical_patch_section(
+                    repo_label="frontend" if is_frontend else "channel-app",
+                    existing_paths=existing_paths,
+                    snapshot=codebase_snapshot,
+                )
+            )
+        sections.append(f"## Implementation Directives:\n\n{input_text}")
+        user_content = "\n\n".join(sections)
+
+        messages = self.build_initial_messages(context, user_content)
+
+        # Stop any running project processes before modifying/building to prevent Windows MSB3026 exe lock
+        try:
+            from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+            ProjectProcessManager.get_instance().stop_project(context.project_id)
+        except Exception:
+            pass
+
+        # Iterative synthesis & build verification loop (1 initial generation + up to 4 self-healing passes across app + test projects)
+        max_healing_attempts = 5
         build_success = False
         build_output = ""
         written_files: list[str] = []
 
         for attempt in range(1, max_healing_attempts + 1):
-            request = LLMRequest(
-                provider=resolved_config.provider,
-                model=resolved_config.model,
-                fallback_provider=resolved_config.fallback_provider,
-                fallback_model=resolved_config.fallback_model,
-                messages=messages,
-                response_schema={"type": "json_object"},
+            response = await self.execute_llm(
+                context,
+                messages,
                 temperature=0.1,
-                max_tokens=24000,
+                response_schema={"type": "object"},
             )
-
-            response = await adapter.complete(request)
-
-            if self.tracker:
-                self.tracker.record_invocation(
-                    agent_execution_id=context.agent_execution_id,
-                    provider=resolved_config.provider,
-                    model_name=resolved_config.model,
-                    latency_ms=response.latency_ms,
-                    success=True,
-                    response=response,
-                )
 
             files_dict = self._parse_files_from_response(response.content)
             if not files_dict:
                 logger.warning(f"Attempt {attempt}: No files parsed from LLM response.")
                 continue
 
-            for rel_path, content in files_dict.items():
+            from src.application.guardrails.output_guardrail import OutputGuardrailService
+
+            files_dict = OutputGuardrailService.validate_generated_files(files_dict)
+
+            norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
+            is_full_csharp_rewrite = (
+                attempt == 1
+                and not is_frontend
+                and "Program.cs" in norm_keys
+                and any(k.endswith(".csproj") for k in norm_keys)
+            )
+
+            if is_patch_mode and attempt == 1:
+                explicit_targets = self._extract_explicit_target_files(input_text, existing_paths)
+                if explicit_targets:
+                    target_names = {Path(t).name.lower() for t in explicit_targets}
+                    filtered = {
+                        k: v
+                        for k, v in files_dict.items()
+                        if k.replace("\\", "/").lstrip("./") in explicit_targets
+                        or Path(k.replace("\\", "/")).name.lower() in target_names
+                    }
+                    if filtered:
+                        skipped = [k for k in files_dict if k not in filtered]
+                        if skipped:
+                            logger.info(
+                                f"Surgical target-file lock preserved untouched files: {', '.join(skipped)}"
+                            )
+                        files_dict = filtered
+
+                from src.application.guardrails.brownfield_guard import BrownfieldGuard
+
+                BrownfieldGuard.enforce_brownfield_patch(
+                    repo_path=target_repo_path,
+                    proposed_files=files_dict,
+                    existing_paths=existing_paths,
+                    user_context=f"{tech_design}\n{input_text}",
+                    allow_full_rewrite=is_full_csharp_rewrite,
+                )
+
+            # On full-project synthesis (attempt 1 with Program.cs + .csproj), remove stale orphan .cs files from prior revisions
+            if is_full_csharp_rewrite:
+                has_test_files = any("Tests/" in k or "Tests\\" in k for k in norm_keys)
+                repo_root = Path(target_repo_path)
+                for existing_cs in list(repo_root.rglob("*.cs")):
+                    rel_parts = existing_cs.relative_to(repo_root).parts
+                    if any(p in (".git", ".vs", "bin", "obj") for p in rel_parts):
+                        continue
+                    rel_posix = "/".join(rel_parts)
+                    if not has_test_files and any("Tests" in p for p in rel_parts):
+                        continue
+                    if rel_posix not in norm_keys:
+                        try:
+                            existing_cs.unlink()
+                            logger.info(f"Removed stale orphan C# file from previous revision: {rel_posix}")
+                        except Exception as exc:
+                            logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
+
+            existing_by_basename = {Path(p).name.lower(): p for p in existing_paths}
+            existing_by_basename.update({Path(w).name.lower(): w for w in written_files})
+            schema_touched = False
+            for raw_rel_path, content in files_dict.items():
+                rel_path = raw_rel_path.replace("\\", "/").lstrip("./")
+                if not is_frontend and rel_path.lower().startswith("channel-app/"):
+                    rel_path = rel_path[len("channel-app/"):]
+                if "/" not in rel_path and rel_path.lower() in existing_by_basename:
+                    rel_path = existing_by_basename[rel_path.lower()]
+                if any(tok in rel_path.lower() for tok in ("models/", "data/", "models.py", "schemas.py", "db.py")):
+                    schema_touched = True
+                if rel_path.endswith(".cs") and "CancellationToken" in content and "using System.Threading;" not in content:
+                    content = "using System.Threading;\n" + content
+                if (
+                    rel_path.endswith(".cs")
+                    and any(sym in content for sym in ("JsonUnmappedMemberHandling", "JsonNumberHandling", "JsonPropertyName"))
+                    and "using System.Text.Json.Serialization;" not in content
+                ):
+                    content = "using System.Text.Json.Serialization;\n" + content
                 execute_file_write(target_repo_path, rel_path, content)
                 if rel_path not in written_files:
                     written_files.append(rel_path)
+
+            # Reset stale local SQLite DB files when schema/model files are patched so new columns create cleanly
+            if is_patch_mode and schema_touched and not is_frontend:
+                for db_file in Path(target_repo_path).glob("*.db*"):
+                    try:
+                        if db_file.is_file():
+                            db_file.unlink()
+                    except Exception:
+                        pass
+                    existing_by_basename[Path(rel_path).name.lower()] = rel_path
 
             # Ensure solution file exists for Visual Studio support (Backend only)
             if not is_frontend:
@@ -479,12 +476,9 @@ class MainCodingAgent(BaseAgent):
                         except Exception as e:
                             logger.warning(f"Could not register test project in solution: {e}")
 
-                # Clean up residual orphaned files or forbidden duplicate mock controllers
+                # Clean up forbidden duplicate mock vendor controllers only (never delete valid domain entities)
                 stray_candidates = [
                     "Controllers/MockVendorController.cs",
-                    "Controllers/JobsController.cs",
-                    "DTOs/JobDtos.cs",
-                    "Models/Job.cs",
                 ]
                 for stray in stray_candidates:
                     stray_path = Path(target_repo_path) / stray
@@ -497,39 +491,125 @@ class MainCodingAgent(BaseAgent):
                         except Exception as e:
                             logger.warning(f"Could not remove {stray}: {e}")
 
-            # Run build verification gate
+            # Run build verification (+ unit-test regression gate on surgical patches / remediations only)
             build_success, build_output = self._execute_build_verification(target_repo_path, effective_framework)
             if build_success:
-                logger.info(f"Build succeeded on attempt {attempt}!")
-                break
-
-            logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
+                if is_patch_mode:
+                    tests_ok, test_output = self._execute_unit_test_regression_check(
+                        target_repo_path, effective_framework
+                    )
+                    if tests_ok:
+                        logger.info(f"Build and unit-test regression check succeeded on attempt {attempt}!")
+                        break
+                    build_success = False
+                    concise_test_err = self._summarize_unit_test_failures(test_output)
+                    build_output = (
+                        f"Build compiled cleanly (0 compiler errors), but Unit Test Regression Gate FAILED:\n{concise_test_err}"
+                    )
+                    logger.warning(f"Unit-test regression gate failed on attempt {attempt}: {concise_test_err[:300]}")
+                else:
+                    logger.info(f"Build succeeded on attempt {attempt}!")
+                    break
+            else:
+                logger.warning(f"Build failed on attempt {attempt}: {build_output[:300]}")
             if attempt < max_healing_attempts:
+                # Extract deduplicated compiler error & failing test checklist
+                raw_err_lines = [
+                    ln.strip()
+                    for ln in build_output.splitlines()
+                    if ": error " in ln.lower()
+                    or ln.strip().startswith("- Missing:")
+                    or ln.strip().startswith("Failed ")
+                    or ln.strip().startswith("FAILED ")
+                    or "Expected " in ln
+                    or "AssertionError" in ln
+                ]
+                unique_errors = list(dict.fromkeys(raw_err_lines))
+                error_checklist = (
+                    "### MANDATORY ERROR CHECKLIST (FIX EVERY SINGLE ITEM BELOW IN THIS ONE RESPONSE):\n"
+                    + "\n".join(f"{idx}. {err}" for idx, err in enumerate(unique_errors[:15], 1))
+                    + "\n\n"
+                    if unique_errors
+                    else ""
+                )
+
+                # Extract line-numbered contents of failing file(s) + referenced symbol files across ALL repo files (written + untouched existing)
+                primary_snips: list[str] = []
+                related_snips: list[str] = []
+                repo_root = Path(target_repo_path)
+                build_lower = build_output.lower()
+                all_repo_files = list(dict.fromkeys([*written_files, *existing_paths]))
+                for wf in all_repo_files:
+                    wf_norm = wf.replace("\\", "/")
+                    fname_lower = Path(wf_norm).name.lower()
+                    stem_lower = Path(wf_norm).stem.lower()
+                    is_primary = fname_lower in build_lower
+                    is_related = (
+                        not is_primary
+                        and wf_norm.endswith((".cs", ".py", ".ts", ".tsx"))
+                        and len(stem_lower) >= 4
+                        and stem_lower in build_lower
+                    )
+                    if is_primary or is_related:
+                        fp = repo_root / wf_norm
+                        if fp.exists() and fp.is_file():
+                            try:
+                                numbered = "\n".join(
+                                    f"{idx}: {line}"
+                                    for idx, line in enumerate(
+                                        fp.read_text(encoding="utf-8").splitlines(), 1
+                                    )
+                                )
+                                snip = f"### Current `{wf_norm}`:\n```\n{numbered}\n```"
+                                if is_primary:
+                                    primary_snips.append(snip)
+                                else:
+                                    related_snips.append(snip)
+                            except Exception:
+                                pass
+                file_context = "\n\n".join((primary_snips + related_snips)[:8])
+
                 # Add failure evidence to conversation for self-healing
                 messages.append(LLMMessage(role="assistant", content=response.content))
                 messages.append(LLMMessage(
                     role="user",
                     content=(
-                        f"The generated code failed compilation / verification. Errors:\n\n"
-                        f"```\n{build_output}\n```\n\n"
-                        f"Please fix all compilation errors and return ONLY the corrected or modified files in the exact JSON format:\n"
-                        f'{{"files": {{"path/to/ModifiedFile.cs": "complete corrected file contents..."}}}}\n'
-                        f"CRITICAL: Return ONLY the files that you modified to resolve the errors. Do NOT re-emit files that require no changes."
+                        f"The generated code failed compilation / verification.\n\n"
+                        f"{error_checklist}"
+                        f"Full Build Output:\n```\n{build_output[-2500:]}\n```\n\n"
+                        f"{file_context}\n\n"
+                        f"Existing repository files: {', '.join(all_repo_files)}\n\n"
+                        f"CRITICAL COMPILATION FIX RULES:\n"
+                        f"1. FIX ALL LISTED ERRORS IN ONE PASS: Inspect EVERY error in the checklist above. If errors span multiple files (e.g. a DTO/Model AND `channel-app.Tests/UnitTests.cs`), include ALL modified files together in your single JSON `files` dictionary — NEVER fix only one error and leave another error unfixed!\n"
+                        f"2. If CS1061 `'bool'` or `'void' does not contain a definition for 'GetAwaiter'` occurs (e.g. `await ctx.Database.EnsureCreated();`), you put `await` on a synchronous method! Either remove `await` (`ctx.Database.EnsureCreated();`) or call the async counterpart (`await ctx.Database.EnsureCreatedAsync();`).\n"
+                        f"3. If CS0246 occurs on `CancellationToken`, add `using System.Threading;` at the top of the file.\n"
+                        f"4. If CS1061 occurs on `IServiceCollection` for `AddForwardedHeaders` (or any non-existent `Add*` extension method when `using` is already present), that method DOES NOT EXIST in ASP.NET Core (.NET 8)! Replace `builder.Services.AddForwardedHeaders(options => ...)` with `builder.Services.Configure<ForwardedHeadersOptions>(options => ...)`.\n"
+                        f"5. If CS1061 occurs on `MvcOptions` for `JsonSerializerOptions`, move JSON settings into `.AddControllers(...).AddJsonOptions(options => ...)`.\n"
+                        f"6. If CS1061 occurs on `HttpClient` for `PostAsJsonAsync`, add `using System.Net.Http.Json;`. If CS1061 occurs on `DbContextOptionsBuilder` for `UseInMemoryDatabase`, ensure `using Microsoft.EntityFrameworkCore;` is included and `Microsoft.EntityFrameworkCore.InMemory` is referenced.\n"
+                        f"7. If CS1061 or CS0246 occurs in `channel-app.Tests` (`UnitTests.cs` or `IntegrationTests.cs`), check the actual return type/properties of the DTO, entity, controller action, or service. Do NOT invoke `.Kind` on untyped `object` or `IActionResult`.\n"
+                        f"8. If CS7036, CS0712, or CS0234 occurs on `ConnectionEndEventData`, `EventDefinition`, `DbContextEventData`, `CoreEventId`, or `EventId` in `UnitTests.cs`: DELETE manual `ConnectionEndEventData` construction! Test `SqlitePragmaInterceptor` by building a real `AppDbContext` with `new DbContextOptionsBuilder<AppDbContext>().UseSqlite($\"Data Source={{Path.Combine(Path.GetTempPath(), Guid.NewGuid() + \".db\")}};Pooling=False\").AddInterceptors(new SqlitePragmaInterceptor()).Options`, calling `await ctx.Database.OpenConnectionAsync()`, and executing `PRAGMA foreign_keys;` / `PRAGMA journal_mode;` on `ctx.Database.GetDbConnection()`.\n"
+                        f"9. Overwrite the EXACT existing relative file path(s) shown above. NEVER create duplicate or renamed files.\n"
+                        f"10. Return ALL modified file(s) needed to resolve EVERY error in the exact JSON format:\n"
+                        f'{{"files": {{"path/to/FirstModifiedFile.cs": "complete corrected file contents...", "channel-app.Tests/UnitTests.cs": "complete corrected file contents..."}}}}\n'
+                        f"CRITICAL: Include every file you modified to fix ALL errors above; omit untouched files."
                     )
                 ))
 
         if not build_success:
             logger.error(f"Build gate failed after {max_healing_attempts} attempts. Output:\n{build_output}")
 
-        # Commit verified code to Git repository
+        # Commit verified code to Git repository if git is present
         if is_frontend:
-            try:
-                subprocess.run(["git", "add", "-A"], cwd=target_repo_path, capture_output=True, timeout=15)
-                subprocess.run(["git", "commit", "-m", "feat: scaffold frontend client interface"], cwd=target_repo_path, capture_output=True, timeout=15)
-                rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=target_repo_path, capture_output=True, text=True, timeout=15)
-                commit_hash = rev.stdout.strip()
-            except Exception:
-                commit_hash = "manual"
+            if (Path(target_repo_path) / ".git").exists():
+                try:
+                    subprocess.run(["git", "add", "-A"], cwd=target_repo_path, capture_output=True, timeout=15)
+                    subprocess.run(["git", "commit", "-m", "feat: scaffold frontend client interface"], cwd=target_repo_path, capture_output=True, timeout=15)
+                    rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=target_repo_path, capture_output=True, text=True, timeout=15)
+                    commit_hash = rev.stdout.strip()
+                except Exception:
+                    commit_hash = "FILE_SAVED"
+            else:
+                commit_hash = "FILE_SAVED"
         else:
             commit_hash = self.git_service.commit_changes(
                 project_id=context.project_id,
@@ -551,11 +631,13 @@ class MainCodingAgent(BaseAgent):
                 logger.warning(f"Could not merge {branch_name} into develop: {e}")
 
         subsystem_title = "Frontend client interface" if is_frontend else "Channel application"
+        stack_key = self._classify_framework_stack(effective_framework)
+        verification_label = self._verification_label_for_stack(stack_key)
         return AgentResult(
             success=build_success,
             summary=(
                 f"{subsystem_title} implemented across {len(written_files)} files. "
-                f"Build verification: {'PASSED (0 Errors)' if build_success else 'FAILED'}."
+                f"{verification_label}: {'PASSED' if build_success else 'FAILED'}."
             ),
             artifacts_created=written_files,
             metadata={
@@ -564,8 +646,12 @@ class MainCodingAgent(BaseAgent):
                 "repo": "frontend" if is_frontend else "channel-app",
                 "target_subsystem": "frontend" if is_frontend else "channel-app",
                 "effective_framework": effective_framework,
+                "verification_label": verification_label,
                 "files_count": len(written_files),
                 "build_success": build_success,
-                "build_log": build_output[:2000],
+                "build_log": build_output[-3000:],
+                "attempts": attempt,
+                "was_repaired": (attempt > 1 and build_success),
+                "patch_mode": is_patch_mode,
             },
         )
