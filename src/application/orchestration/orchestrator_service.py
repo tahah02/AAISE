@@ -363,10 +363,36 @@ class OrchestratorService:
         if is_security_revision:
             is_security_approved = False
 
+        from src.application.routing.intent_classifier import is_code_fix_intent
+
+        channel_code_dir = proj_workspace_dir / "channel-app"
+        has_existing_channel_code = channel_code_dir.exists() and any(
+            p.is_file() and p.suffix.lower() in (".cs", ".py", ".ts", ".tsx", ".js")
+            for p in channel_code_dir.rglob("*")
+            if ".git" not in p.parts and "obj" not in p.parts and "bin" not in p.parts
+        )
+        is_direct_code_fix = (
+            not solo_agent
+            and not is_approved_intent
+            and not is_revision_intent
+            and tdd_check.exists()
+            and has_existing_channel_code
+            and is_code_fix_intent(requirements)
+        )
+        if is_direct_code_fix:
+            is_spec_approved = True
+            if any(k in cleaned_req for k in ("qa", "blackbox", "black-box", "retest", "contract test", "it-", "ut-")):
+                is_qa_revision = True
+                is_qa_approved = False
+            else:
+                is_dev_revision = True
+                is_code_approved = False
+
         is_fresh_feature_request = (
             not solo_agent
             and not is_approved_intent
             and not is_revision_intent
+            and not is_direct_code_fix
             and len(cleaned_req) >= 20
         )
 

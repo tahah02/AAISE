@@ -25,9 +25,20 @@ function parseInline(text: string): React.ReactNode[] {
     }
 
     if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      const boldInner = part.slice(2, -2);
+      if (boldInner.startsWith("`") && boldInner.endsWith("`") && boldInner.length >= 2) {
+        return (
+          <code
+            key={i}
+            className="bg-white/[0.08] text-zinc-100 border-white/[0.12] px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border"
+          >
+            {boldInner.slice(1, -1)}
+          </code>
+        );
+      }
       return (
         <strong key={i} className="font-semibold text-zinc-100">
-          {part.slice(2, -2)}
+          {boldInner}
         </strong>
       );
     }

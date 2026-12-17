@@ -45,12 +45,97 @@ _DESTRUCTIVE_CODE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_PCI_CVV_RE = re.compile(
+    r"""(?i)(\b(?:cvv2?|cvc2?|security[\s_-]?code|card[\s_-]?verification[\s_-]?(?:value|code))["']?\s*(?::|=|\bis\b|\bare\b)\s*["']?)(\d{3,4})\b(["']?)"""
+)
+_PCI_PIN_RE = re.compile(
+    r"""(?i)(\b(?:card[\s_-]?pin|atm[\s_-]?pin|transaction[\s_-]?pin|tpin|mpin|pin[\s_-]?code)["']?\s*(?::|=|\bis\b)\s*["']?)(\d{4,6})\b(["']?)"""
+)
+_PCI_JSON_PIN_RE = re.compile(
+    r"""(?i)(["']pin["']\s*:\s*["']?)(\d{4,6})\b(["']?)"""
+)
+_JWT_TOKEN_RE = re.compile(
+    r"(?i)\b(?:bearer\s+)?eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
+)
+_CONN_STR_URI_RE = re.compile(
+    r"(?i)\b(?:postgresql|postgres|mysql|mssql|mongodb(?:\+srv)?|redis|amqp)://[^\s\"'<>:@]+:[^\s\"'<>@]+@[^\s\"'<>]+"
+)
+_CONN_STR_ADO_PWD_RE = re.compile(
+    r"(?i)(\b(?:Password|Pwd)\s*=\s*)([^;\s\"']+)"
+)
+_HOST_WIN_PATH_RE = re.compile(
+    r"(?i)\b[A-Z]:\\(?:Users|AI-Software-Engineer[^\s\\]*|Projects|Temp)\\[^\s\"'`<>|]+"
+)
+_HOST_POSIX_PATH_RE = re.compile(
+    r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+)/[^\s\"'`<>|]+"
+)
+_JSON_RAW_PASSWORD_RE = re.compile(
+    r"""(?i)(["'](?:password|passwd|secret_key|client_secret)["']\s*:\s*["'])([^"']{4,})(["'])"""
+)
+_SCHEMA_PLACEHOLDER_WORDS = {"string", "password", "required", "secret", "changeme", "your_password"}
+
+
+def _mask_host_path(match: re.Match[str]) -> str:
+    raw = match.group(0).replace("\\", "/")
+    for marker in ("/channel-app/", "/mock-vendor-api/", "/docs/"):
+        idx = raw.lower().find(marker)
+        if idx != -1:
+            return raw[idx + 1:]
+    return "[REDACTED_HOST_PATH]"
+
+
+def _mask_json_password(match: re.Match[str]) -> str:
+    val = match.group(2).strip()
+    if val.lower() in _SCHEMA_PLACEHOLDER_WORDS or (val.startswith("<") and val.endswith(">")):
+        return match.group(0)
+    return f"{match.group(1)}[REDACTED_PASSWORD]{match.group(3)}"
+
+
+_DECORATIVE_EMOJI_RE = re.compile(
+    "[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]+",
+    flags=re.UNICODE,
+)
+_EM_EN_DASH_RE = re.compile(r"\s*[—–]\s*")
+_EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+
 class OutputGuardrailService:
     @staticmethod
     def sanitize_chat_output(text: str) -> str:
         if not text:
             return text
-        return PreLLMGuardrailService.get_instance().sanitize_secrets(text)
+        guard = PreLLMGuardrailService.get_instance()
+        sanitized = _CONN_STR_URI_RE.sub("[REDACTED_CONN_STRING]", text)
+        sanitized = guard.sanitize_secrets(sanitized)
+        sanitized, _ = guard.redact_pii(sanitized)
+        sanitized = _PCI_CVV_RE.sub(r"\1[REDACTED_CVV]\3", sanitized)
+        sanitized = _PCI_PIN_RE.sub(r"\1[REDACTED_PIN]\3", sanitized)
+        sanitized = _PCI_JSON_PIN_RE.sub(r"\1[REDACTED_PIN]\3", sanitized)
+        sanitized = _JWT_TOKEN_RE.sub("[REDACTED_JWT]", sanitized)
+        sanitized = _CONN_STR_ADO_PWD_RE.sub(r"\1[REDACTED_SECRET]", sanitized)
+        sanitized = _JSON_RAW_PASSWORD_RE.sub(_mask_json_password, sanitized)
+        sanitized = _HOST_WIN_PATH_RE.sub(_mask_host_path, sanitized)
+        sanitized = _HOST_POSIX_PATH_RE.sub(_mask_host_path, sanitized)
+        return sanitized
+
+    @staticmethod
+    def format_chat_response(text: str) -> str:
+        """Unified SDLC response formatter: unwrap JSON, strip emojis/em-dashes, redact sensitive data."""
+        cleaned = (text or "").strip()
+        if cleaned.startswith("{") and cleaned.endswith("}") and '"reply"' in cleaned:
+            try:
+                from src.domain.text_utils import extract_json_object
+
+                obj = extract_json_object(cleaned)
+                if isinstance(obj, dict) and isinstance(obj.get("reply"), str) and obj["reply"].strip():
+                    cleaned = obj["reply"].strip()
+            except Exception:
+                pass
+        cleaned = OutputGuardrailService.sanitize_chat_output(cleaned)
+        cleaned = _DECORATIVE_EMOJI_RE.sub("", cleaned)
+        cleaned = _EM_EN_DASH_RE.sub(": ", cleaned)
+        cleaned = _EXCESS_BLANK_LINES_RE.sub("\n\n", cleaned)
+        return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
 
     @staticmethod
     def validate_generated_files(files_dict: Any) -> dict[str, str]:

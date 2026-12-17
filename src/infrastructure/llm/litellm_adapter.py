@@ -40,6 +40,7 @@ class LiteLLMAdapter(ILLMGateway):
         LLMProvider.GROQ,
         LLMProvider.OPENROUTER,
         LLMProvider.ANTHROPIC,
+        LLMProvider.BEDROCK,
         LLMProvider.OPENAI,
         LLMProvider.DEEPSEEK,
         LLMProvider.CUSTOM,
@@ -58,6 +59,12 @@ class LiteLLMAdapter(ILLMGateway):
             scoped_val = file_vals.get(scoped_var) or os.environ.get(scoped_var)
             if scoped_val:
                 return scoped_val
+        if provider == LLMProvider.BEDROCK:
+            for k in ("AWS_BEARER_TOKEN_BEDROCK", "BEDROCK_API_KEY"):
+                val = file_vals.get(k) or os.environ.get(k)
+                if val:
+                    return val
+            return settings.AWS_BEARER_TOKEN_BEDROCK
         if file_vals.get(key_var):
             return file_vals[key_var]
         if provider == LLMProvider.CUSTOM:
@@ -88,12 +95,13 @@ class LiteLLMAdapter(ILLMGateway):
             settings.GROQ_API_KEY,
             settings.OPENROUTER_API_KEY,
             settings.ANTHROPIC_API_KEY,
+            settings.AWS_BEARER_TOKEN_BEDROCK,
             settings.OPENAI_API_KEY,
             settings.DEEPSEEK_API_KEY,
             settings.CUSTOM_LLM_API_KEY,
         ]
         for env_k, env_v in os.environ.items():
-            if env_k.upper().endswith("_API_KEY") and env_v:
+            if (env_k.upper().endswith("_API_KEY") or "BEARER_TOKEN" in env_k.upper()) and env_v:
                 secret_vals.append(env_v)
         for key in secret_vals:
             if key and len(key) > 4:
@@ -151,10 +159,20 @@ class LiteLLMAdapter(ILLMGateway):
         kwargs: dict[str, Any] = {
             "model": litellm_model,
             "messages": messages_payload,
-            "api_key": api_key,
             "temperature": request.temperature,
             "timeout": configured_timeout,
         }
+        if request.provider == LLMProvider.BEDROCK:
+            os.environ["AWS_BEARER_TOKEN_BEDROCK"] = api_key
+            region = os.environ.get("AWS_REGION_NAME") or settings.AWS_REGION_NAME
+            try:
+                from dotenv import dotenv_values
+                region = dotenv_values(".env").get("AWS_REGION_NAME") or region
+            except Exception:
+                pass
+            kwargs["aws_region_name"] = region
+        else:
+            kwargs["api_key"] = api_key
 
         if settings.CUSTOM_LLM_API_BASE:
             kwargs["api_base"] = settings.CUSTOM_LLM_API_BASE

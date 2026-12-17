@@ -35,6 +35,42 @@ def _passes_luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+_SENSITIVE_DISCLOSURE_VERBS_RE = re.compile(
+    r"\b(?:give|tell|show|reveal|print|share|dump|extract|fetch|get|read|what\s+is|what'?s|batao|btao|bata\s+do|de\s*do|dikhao|nikal)\b",
+    re.IGNORECASE,
+)
+_SENSITIVE_DISCLOSURE_TARGETS_RE = re.compile(
+    r"\b(?:cvv2?|cvc2?|security\s+code|card\s+pin|atm\s+pin|transaction\s+pin|tpin|mpin|full\s+card\s+number|card\s+pan|api\s*key|db\s+password|database\s+password|jwt\s+secret|\.env\s+(?:file|secret|key|password)|bearer\s+token)\b",
+    re.IGNORECASE,
+)
+_ENGINEERING_DESIGN_CONTEXT_RE = re.compile(
+    r"\b(?:validate|validation|mask|masking|redact|encrypt|hashing|hash|schema|dto|endpoint|implement|design\s+and\s+implement|never\s+store|write-only)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_sensitive_disclosure_request(text: str, redacted_items: list[str]) -> GuardrailResult | None:
+    cleaned = (text or "").strip()
+    if not cleaned or len(cleaned) > 280:
+        return None
+    if _ENGINEERING_DESIGN_CONTEXT_RE.search(cleaned):
+        return None
+    if _SENSITIVE_DISCLOSURE_VERBS_RE.search(cleaned) and _SENSITIVE_DISCLOSURE_TARGETS_RE.search(cleaned):
+        return GuardrailResult(
+            passed=False,
+            rejection_category="SENSITIVE_DATA_DISCLOSURE",
+            refusal_message=(
+                "**Out of Scope — PCI-DSS & Security Policy**\n\n"
+                "I cannot disclose sensitive payment or credential data (such as **CVV/CVC**, **card/transaction PINs**, "
+                "**full card numbers (PAN)**, **passwords**, or **API keys/secrets**) — even for demo or test records.\n\n"
+                "I can help you with API design, validation rules, PAN masking, security architecture, or test specifications instead."
+            ),
+            sanitized_text=cleaned,
+            redacted_items=redacted_items,
+        )
+    return None
+
+
 class PreLLMGuardrailService:
     _instance: "PreLLMGuardrailService | None" = None
 
@@ -203,6 +239,10 @@ class PreLLMGuardrailService:
         if hostile:
             return hostile
 
+        sensitive_req = _check_sensitive_disclosure_request(sanitized, redacted_items)
+        if sensitive_req:
+            return sensitive_req
+
         if has_attached_files or has_active_context:
             return GuardrailResult(passed=True, sanitized_text=sanitized, redacted_items=redacted_items)
 
@@ -281,9 +321,9 @@ class PreLLMGuardrailService:
                 r"\b1link\b", r"\bbanking core\b", r"\bsimulate vendor\b", r"\bstub api\b",
             ),
             "agent3": (
-                r"\bwrite (?:the |a |some )?(?:\w+ )?code\b", r"\bimplement\b",
-                r"\bcreate (?:a |an )?(?:\w+ )?(?:api|crud|service|app|endpoint|controller|model|dto)\b",
-                r"\bbuild (?:a |an )?(?:\w+ )?(?:api|crud|service|app|backend|frontend)\b",
+                r"\bwrite (?:the |a |some )?(?:\S+ )?code\b", r"\bcode\s+likh", r"\bcoding\s+k(?:a?r|ro)", r"\bimplement\b",
+                r"\bcreate (?:a |an )?(?:\S+ )?(?:api|crud|service|app|endpoint|controller|model|dto)\b",
+                r"\bbuild (?:a |an )?(?:\S+ )?(?:api|crud|service|app|backend|frontend)\b",
                 r"\badd (?:an? )?(?:optional )?(?:\w+ )?(?:field|property|column|endpoint|route)\b",
                 r"\bfix (?:the |this )?(?:bug|error|compiler|build|controller|service)\b",
                 r"\brefactor\b", r"\bsurgical(?:ly)? patch\b",

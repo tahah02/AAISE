@@ -49,6 +49,7 @@ class LLMProviderResolver:
                 LLMProvider.GROQ,
                 LLMProvider.OPENROUTER,
                 LLMProvider.ANTHROPIC,
+                LLMProvider.BEDROCK,
                 LLMProvider.OPENAI,
                 LLMProvider.DEEPSEEK,
                 LLMProvider.CUSTOM,

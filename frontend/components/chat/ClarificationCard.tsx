@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle2, Layers, Database, Cpu, Layout, ArrowRight, Loader2 } from "lucide-react";
+import { CheckCircle2, Layers, Database, Cpu, Layout, ArrowRight, Loader2, Sparkles } from "lucide-react";
+import { FormattedMessageText } from "./FormattedMessageText";
 
 interface ClarificationCardProps {
   messageText: string;
@@ -41,6 +42,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
   isSubmitting,
   onSubmit,
 }) => {
+  const isDiscoveryCard = messageText.includes("Requirement Discovery & Clarification");
   const needsTechStack =
     /Target Tech Stack|programming language \/ framework/i.test(messageText) ||
     (!/Database Engine/i.test(messageText) && !/Architecture Style/i.test(messageText));
@@ -51,6 +53,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
   const [frontendStack, setFrontendStack] = useState("None (API Only)");
   const [database, setDatabase] = useState("SQLite");
   const [architecture, setArchitecture] = useState("Monolithic / Layered");
+  const [discoveryReply, setDiscoveryReply] = useState("");
   const [localSubmitted, setLocalSubmitted] = useState(false);
 
   const answered = isAnswered || localSubmitted;
@@ -59,10 +62,58 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({
     return (
       <div className="rounded-lg border border-emerald-500/25 bg-[#121517] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px]">
         <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-        <span className="font-medium text-emerald-300">Technical Preferences Confirmed</span>
+        <span className="font-medium text-emerald-300">
+          {isDiscoveryCard ? "Requirements Clarified" : "Technical Preferences Confirmed"}
+        </span>
         <span className="text-zinc-600">&bull;</span>
         <span className="text-zinc-400">Proceeding with Agent 1 architecture &amp; specification design</span>
       </div>
+    );
+  }
+
+  if (isDiscoveryCard) {
+    const handleDiscoverySubmit = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (isSubmitting || !discoveryReply.trim()) return;
+      setLocalSubmitted(true);
+      onSubmit(discoveryReply.trim());
+    };
+    const handleSkipDefaults = () => {
+      if (isSubmitting) return;
+      setLocalSubmitted(true);
+      onSubmit("Proceed with smart engineering defaults.");
+    };
+
+    return (
+      <form onSubmit={handleDiscoverySubmit} className="space-y-3.5">
+        <FormattedMessageText text={messageText} />
+        <textarea
+          value={discoveryReply}
+          onChange={(e) => setDiscoveryReply(e.target.value)}
+          rows={3}
+          placeholder="e.g. 1. Add POST /api/v1/auth/login with JWT, 2. Add POST /api/v1/customers and POST /api/v1/accounts..."
+          className="w-full rounded-lg bg-[#0d0e11] border border-white/[0.09] focus:border-zinc-400 focus:outline-none px-3 py-2 text-[12.5px] text-zinc-100 placeholder:text-zinc-600 transition resize-y"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="submit"
+            disabled={isSubmitting || !discoveryReply.trim()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-zinc-100 hover:bg-white disabled:opacity-40 text-zinc-950 text-[12px] font-medium transition cursor-pointer"
+          >
+            {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowRight className="h-3.5 w-3.5" />}
+            Submit Answers &amp; Design
+          </button>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleSkipDefaults}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-zinc-200 text-[12px] font-medium transition cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-zinc-400" />
+            Skip &amp; Use Smart Defaults
+          </button>
+        </div>
+      </form>
     );
   }
 

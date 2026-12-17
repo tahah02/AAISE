@@ -134,10 +134,7 @@ class TokenTrackerService:
                 finish_dt = exec_row.finished_at
                 if not finish_dt:
                     latest_inv_time = max((i.invoked_at for i in invocations if i.invoked_at), default=None)
-                    if latest_inv_time:
-                        finish_dt = latest_inv_time + timedelta(milliseconds=total_latency_ms)
-                    else:
-                        finish_dt = now
+                    finish_dt = latest_inv_time or now
 
                 start_naive = exec_row.started_at.replace(tzinfo=None) if exec_row.started_at.tzinfo else exec_row.started_at
                 finish_naive = finish_dt.replace(tzinfo=None) if finish_dt.tzinfo else finish_dt

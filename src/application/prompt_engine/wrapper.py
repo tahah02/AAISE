@@ -133,6 +133,20 @@ class PromptEngineWrapper:
     def get_coder_prompt_for_framework(self, target_framework: str) -> str:
         return vault.get_coder_prompt_for_framework(target_framework)
 
+    def build_supervisor_system_prompt(
+        self,
+        workspace_context: str,
+        solo_agent: str | None = None,
+        role_title: str = "",
+        role_scope: str = "",
+    ) -> str:
+        return vault.build_supervisor_system_prompt(
+            workspace_context=workspace_context,
+            solo_agent=solo_agent,
+            role_title=role_title,
+            role_scope=role_scope,
+        )
+
 
 # Global singleton instance
 prompt_wrapper = PromptEngineWrapper()

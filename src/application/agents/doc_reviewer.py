@@ -790,7 +790,7 @@ class DocumentationReviewerAgent(BaseAgent):
                     f"Align 1-to-1 with the corrected Technical Design and output the complete Markdown document only.\n\n"
                     f"### Critical Gaps Identified:\n{gaps_block}\n\n"
                     f"### Surgical Fix Instructions:\n{test_fix}\n\n"
-                    f"### Corrected docs/TECHNICAL_DESIGN.md:\n{tech_design[:16000]}\n\n"
+                    f"### Corrected docs/TECHNICAL_DESIGN.md:\n{tech_design[:45000]}\n\n"
                     f"### Current docs/XUNIT_TEST_SPEC.md:\n{test_spec}"
                 )
                 repair_resp = await self.execute_llm(

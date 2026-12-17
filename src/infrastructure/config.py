@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str | None = None
     OPENROUTER_API_KEY: str | None = None
     ANTHROPIC_API_KEY: str | None = None
+    AWS_BEARER_TOKEN_BEDROCK: str | None = None
+    AWS_REGION_NAME: str = "ap-southeast-5"
     OPENAI_API_KEY: str | None = None
     DEEPSEEK_API_KEY: str | None = None
     CUSTOM_LLM_API_KEY: str | None = None

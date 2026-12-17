@@ -29,9 +29,9 @@ def test_llm_config_loads_centralized_token_limits():
     assert cfg.token_limits.gemini3_min_output_tokens == 65536
     assert cfg.token_limits.gemini3_reasoning_effort == "low"
     assert cfg.token_limits.project_max_tokens == 1_000_000_000
-    assert cfg.token_limits.request_timeout_seconds == 120.0
+    assert cfg.token_limits.request_timeout_seconds == 240.0
 
-    assert cfg.get_agent_max_tokens("AGENT_1") == 16000
+    assert cfg.get_agent_max_tokens("AGENT_1") == 32000
     assert cfg.get_agent_max_tokens("AGENT_2") == 16000
     assert cfg.get_agent_max_tokens("AGENT_3") == 24000
     assert cfg.get_agent_max_tokens("AGENT_4") == 12000

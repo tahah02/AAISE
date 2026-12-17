@@ -174,7 +174,7 @@ export async function createProject(
       body: JSON.stringify({
         name,
         description,
-        target_framework: target_framework || "PYTHON_FASTAPI",
+        target_framework: target_framework || "UNSPECIFIED",
         custom_workspace_path: custom_workspace_path || undefined,
         agent_toggles: agent_toggles || undefined,
       }),

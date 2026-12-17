@@ -19,6 +19,7 @@ class LLMProvider(str, Enum):
     OPENROUTER = "openrouter"
     OLLAMA = "ollama"
     ANTHROPIC = "anthropic"
+    BEDROCK = "bedrock"
     OPENAI = "openai"
     DEEPSEEK = "deepseek"
     CUSTOM = "custom"

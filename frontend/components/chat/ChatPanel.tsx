@@ -31,6 +31,7 @@ import { ChatMessage } from "./types";
 import { FormattedMessageText } from "./FormattedMessageText";
 import { ApprovalCard } from "./ApprovalCard";
 import { ClarificationCard } from "./ClarificationCard";
+import { EditableDecisionsTable, extractEditableDecisionTable } from "./EditableDecisionsTable";
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -247,7 +248,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         const isClarificationCard =
                           m.sender === "assistant" &&
                           typeof m.text === "string" &&
-                          m.text.includes("Tech Stack Selection Required");
+                          (m.text.includes("Tech Stack Selection Required") ||
+                            m.text.includes("Requirement Discovery & Clarification"));
 
                         if (isClarificationCard && onSubmitClarification) {
                           const msgIndex = messages.findIndex((item) => item.id === m.id);
@@ -257,6 +259,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           return (
                             <ClarificationCard
                               messageText={m.text}
+                              isAnswered={hasSubsequentUserReply}
+                              isSubmitting={isSubmitting}
+                              onSubmit={onSubmitClarification}
+                            />
+                          );
+                        }
+
+                        const parsedDecisionTable =
+                          m.sender !== "user" && typeof m.text === "string"
+                            ? extractEditableDecisionTable(m.text)
+                            : null;
+
+                        if (parsedDecisionTable && onSubmitClarification) {
+                          const msgIndex = messages.findIndex((item) => item.id === m.id);
+                          const hasSubsequentUserReply =
+                            msgIndex >= 0 &&
+                            messages.slice(msgIndex + 1).some((later) => later.sender === "user");
+                          return (
+                            <EditableDecisionsTable
+                              parsed={parsedDecisionTable}
                               isAnswered={hasSubsequentUserReply}
                               isSubmitting={isSubmitting}
                               onSubmit={onSubmitClarification}
@@ -579,9 +601,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] text-emerald-400 border border-white/[0.07]">
                             {m.telemetry.costLabel}
                           </span>
-                          <span className="text-[10px] text-zinc-500 truncate max-w-[170px]" title={`${m.telemetry.provider || ""}: ${m.telemetry.model}`}>
-                            {m.telemetry.model}
-                          </span>
                         </div>
                       )}
 
@@ -701,9 +720,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         );
                       })()}
 
-                      {m.nextAgentSuggestions && m.nextAgentSuggestions.length > 0 && (
+                      {m.nextAgentSuggestions &&
+                        m.nextAgentSuggestions.length > 0 &&
+                        !(m.sender !== "user" && typeof m.text === "string" && extractEditableDecisionTable(m.text)) && (
                         <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
                           {m.nextAgentSuggestions.map((sug, sIdx) => {
+                            const isUnifiedAction = sug.agentId === "unified";
                             const targetMeta = soloAgentMeta[sug.agentId] || soloAgentMeta.agent1;
                             return (
                               <button
@@ -711,6 +733,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                                 type="button"
                                 title={sug.reason || sug.label}
                                 onClick={() => {
+                                  if (isUnifiedAction && onSubmitClarification && sug.prompt) {
+                                    onSubmitClarification(sug.prompt);
+                                    return;
+                                  }
                                   setSelectedAgent({
                                     id: targetMeta.id,
                                     name: targetMeta.name,
@@ -721,7 +747,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                                   }
                                   setTimeout(() => chatInputRef.current?.focus(), 0);
                                 }}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${targetMeta.pillCls}`}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                                  isUnifiedAction
+                                    ? "bg-zinc-100 hover:bg-white text-zinc-950 border-zinc-100"
+                                    : targetMeta.pillCls
+                                }`}
                               >
                                 <Play className="h-2.5 w-2.5 fill-current" />
                                 <span>{sug.label}</span>

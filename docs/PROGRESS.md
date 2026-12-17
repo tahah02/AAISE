@@ -17,6 +17,189 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-16] Step 198: Create `ConversationalBrain` Tool-Calling Router (Step 1 of All-Over Conversational Mode) (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/conversational_brain.py`: Created `ConversationalBrain` exposing all 5 specialized agents (`run_agent1_docs`, `run_agent2_mock_api`, `run_agent3_main_coder`, `run_agent4_qa`, `run_agent5_security`) and `run_full_pipeline` as native LLM tools, with 16-turn chat history, workspace context (`SRS.md`, `TECHNICAL_DESIGN.md`, file tree), conversational gap-analysis prompting, and automatic fallback provider support.
+  - `tests/unit/test_conversational_brain.py`: Added unit tests verifying tool definitions, pure conversational chat / SRS gap-review responses, and agent tool dispatch with synthesized chat decisions.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_brain.py -v`: **3 passed in 3.22s** (exit code 0).
+
+---
+
+### [2026-12-16] Step 197: Add AWS Bedrock Provider (`Claude Sonnet 4.6`) Across All 5 Agents (Completed)
+- **Implemented Changes**:
+  - `src/domain/enums.py`: Added `LLMProvider.BEDROCK = "bedrock"`.
+  - `src/infrastructure/config.py`: Added `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION_NAME` (`ap-southeast-5`) settings.
+  - `src/infrastructure/llm/litellm_adapter.py`: Added `LLMProvider.BEDROCK` support with `AWS_BEARER_TOKEN_BEDROCK` resolution, `aws_region_name` forwarding, and bearer token secret redaction.
+  - `src/infrastructure/llm/provider_resolver.py`: Registered `LLMProvider.BEDROCK` with `LiteLLMAdapter`.
+  - `config/llm_config.json`, `src/api/routes/projects.py`, & `data/aaise.db`: Added `bedrock` provider (`global.anthropic.claude-sonnet-4-6`, `apac.anthropic.claude-sonnet-4-6`, `anthropic.claude-sonnet-4-6`), assigned `bedrock / global.anthropic.claude-sonnet-4-6` (fallback `gemini / gemini-flash-latest`) across all 5 agents (`AGENT_1..AGENT_5`), and updated 165 existing `project_agent_configs` rows in SQLite.
+  - `.env` (local only, gitignored): Configured `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION_NAME=ap-southeast-5`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py tests/unit/test_agent_base.py -v`: **8 passed in 3.10s** (exit code 0).
+  - Live `LLMProviderResolver` + `LiteLLMAdapter` test against AWS Bedrock (`ap-southeast-5`): `provider=bedrock, model=global.anthropic.claude-sonnet-4-6` → `content='BEDROCK_OK', tokens=24, latency_ms=1504`.
+
+---
+
+### [2026-12-16] Step 196: Fix Tech-Stack Clarification Skip After Standalone SRS Generation (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Updated `is_clarification_required()` to ignore Git and placeholder entries (`.git`, `.gitignore`, `README.md`, `.aaise_project_id`) when checking whether `channel-app` already contains application code, preventing SRS-then-TDD runs from silently defaulting to `PYTHON_FASTAPI` without asking the user for their tech stack.
+  - `tests/unit/test_framework_clarification.py`: Added `test_is_clarification_required_ignores_git_and_readme_placeholders` regression test.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_framework_clarification.py -v`: **12 passed in 3.63s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 209: Inline Editable Decisions Table in Supervisor Chat Messages (Completed)
+- **Implemented Changes**:
+  - `frontend/components/chat/EditableDecisionsTable.tsx`: Created `extractEditableDecisionTable()` + `EditableDecisionsTable` component that automatically detects 2-column `DECISION | DEFAULT` / `CONCERN | RECOMMENDATION` tables in Supervisor replies, renders the right-hand column as inline editable dark inputs (with modified-field highlight and Enter-to-submit), and provides a one-click **`Confirm Changes & Start Pipeline`** / **`Confirm Defaults & Start Pipeline`** button that sends the consolidated edited decisions directly to the Supervisor and locks the table read-only once submitted.
+  - `frontend/components/chat/ChatPanel.tsx`: Wired `EditableDecisionsTable` for unanswered Supervisor decision tables and suppressed duplicate fallback suggestion buttons on those bubbles.
+- **Verification Evidence**:
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+
+---
+
+### [2026-12-17] Step 208: Fix Telemetry Duration Double-Count Bug & Raise Agent 1 `max_tokens` to `32000` (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/llm/token_tracker.py`: Removed double-addition of `total_latency_ms` onto `latest_inv_time` when computing `finish_dt` (`finish_dt = latest_inv_time or now`) so chat bubble durations report exact wall-clock time instead of 2×.
+  - `config/llm_config.json` & `tests/unit/test_token_limits_config.py`: Raised `AGENT_1.max_tokens` from `16000` → `32000` so large multi-module BRDs (30+ pages) complete TDD and Test Spec synthesis on the first pass without mid-document truncation.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py -v`: **3 passed** (exit code 0).
+
+---
+
+### [2026-12-17] Step 207: Raise Bedrock Timeout to `240s` & Disable Silent Gemini Fallback (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`: Raised `token_limits.request_timeout_seconds` from `120.0` → `240.0` for large Claude Sonnet 4.6 TDD/code synthesis calls and set `fallback_provider` / `fallback_model` to `null` across `AGENT_1..AGENT_5` so workflows stay strictly on AWS Bedrock (`global.anthropic.claude-sonnet-4-6`).
+  - `tests/unit/test_token_limits_config.py`: Updated `request_timeout_seconds == 240.0` assertion.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_token_limits_config.py -v`: **3 passed in 3.29s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 206: Fix Supervisor `START_PIPELINE` Truncation, `.NET8` Detection & Confirmed Framework Guard (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/supervisor.py`: Raised Supervisor `max_tokens` from `2000` → `8192` so `START_PIPELINE` JSON payloads never truncate mid-string.
+  - `src/application/prompt_engine/vault.py` (+ compiled `vault.pyc`): Instructed Supervisor to emit a concise **Confirmed Decisions Contract** (~150–250 words: locked stack, DB, architecture, scope, answers) in `handoff_brief` rather than rewriting the full BRD/SRS (since Agent 1 reads `docs/SRS.md` directly from disk).
+  - `src/application/routing/intent_classifier.py`: Updated `detect_target_framework()` to recognize `.net8`/`.net9`/`.net6`/`.net7` without spaces (`\.net\d*\b`) and updated `is_clarification_required()` to return `False` when `project.target_framework` is already confirmed (`!= "UNSPECIFIED"`).
+  - `tests/unit/test_conversational_router.py`: Added `test_dotnet8_detection_and_clarification_respects_confirmed_project_framework`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS] Compiled vault.py -> vault.pyc (Optimization level 2)`.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_prompt_engine.py -v`: **34 passed in 3.88s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 205: Raise SRS/BRD/TDD Context Truncation Caps Across Platform (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/supervisor.py`: Raised uploaded SRS/BRD context cap from `16,000` → `150,000` chars and TDD cap from `6,000` → `40,000` chars so full 30–50 page BRDs (such as `Payments.API` 34-page BRD) are read completely without mid-document truncation.
+  - `src/api/routes/workflow.py` & `src/application/routing/intent_classifier.py`: Raised SRS/BRD ingestion caps (`18,000`/`35,000` → `150,000`), TDD caps (`6,000` → `40,000`), and Test Spec cap (`4,000` → `25,000`).
+  - `src/application/agents/doc_reviewer.py` & `src/application/prompt_engine/vault.py` (+ compiled `vault.pyc`): Raised Spec Critic & TDD reference caps (`16,000` → `100,000` for SRS/requirements, `18,000`/`20,000` → `45,000` for TDD).
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS] Compiled vault.py -> vault.pyc (Optimization level 2)`.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_doc_reviewer_agent.py tests/unit/test_prompt_engine.py -v`: **30 passed in 3.80s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 204: Fix Supervisor "Proceed with Defaults" Handoff & Mid-Chat Framework Persistence (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/supervisor.py`: Removed `"proceed with defaults and start"` from `_BYPASS_PREFIXES` so clicking the **"Proceed with Defaults & Start Pipeline"** button routes through the Supervisor to consolidate all multi-turn chat decisions into `handoff_brief` and launch Agent 1 directly without triggering the legacy Tech Stack form.
+  - `src/api/routes/workflow.py`: Immediately persisted `sup_decision.detected_framework` to `project.target_framework` in SQLite even during `CHAT` turns.
+  - `tests/unit/test_conversational_router.py`: Added assertion verifying `"Proceed with defaults and start building."` routes through the Supervisor.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py -v`: **21 passed** (exit code 0).
+
+---
+
+### [2026-12-17] Step 203: Unified SDLC Formatter, Vault-Locked Supervisor Prompts, Telemetry Persistence & UI Polish (Completed)
+- **Implemented Changes**:
+  - `src/application/prompt_engine/vault.py`, `wrapper.py`, & compiled `vault.pyc`: Moved all Unified & Modular Supervisor system prompts into the compiled prompt vault (`build_supervisor_system_prompt`) with a calm **Principal SDLC Engineering Lead** persona (no em-dashes, no emojis, no casual filler, equal multi-stack support without FastAPI bias).
+  - `src/application/guardrails/output_guardrail.py`: Upgraded `format_chat_response()` into a unified SDLC formatter that deterministically strips em-dashes (`—`/`–`), decorative emojis, and excess blank lines alongside JSON unwrapping and PCI/credential/host-path redaction.
+  - `src/application/routing/supervisor.py` & `src/api/routes/workflow.py`: Removed inline prompts in favor of `prompt_wrapper.build_supervisor_system_prompt()`, added `record_conversational_invocation()` to persist Supervisor & Q&A token usage to SQLite (`agent_tasks`, `agent_executions`, `llm_invocations`, `token_usage`) so the Observability & Telemetry Portal reflects live conversational tokens/cost, and attached a one-click `"Proceed with Defaults & Start Pipeline"` action button below Unified discovery replies.
+  - `src/api/routes/projects.py` & `frontend/lib/api.ts`: Changed default `target_framework` on new projects from `"PYTHON_FASTAPI"` to `"UNSPECIFIED"` so tech stack is never assumed before user/SRS confirmation.
+  - `frontend/components/chat/ChatPanel.tsx` & `FormattedMessageText.tsx`: Removed exposed LLM model name from chat bubble telemetry footers, wired `agentId: "unified"` one-click pipeline start button, and fixed nested backticks inside bold spans (`` **`.NET C#`** ``).
+  - `tests/unit/test_conversational_router.py`: Added `test_unified_sdlc_formatter_strips_dashes_emojis_and_project_default_is_unspecified`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe scripts/lock_prompts.py --compile`: `[SUCCESS] Compiled vault.py -> vault.pyc (Optimization level 2)`.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_guardrails_redteam.py tests/unit/test_prompt_engine.py -v`: **42 passed in 4.09s** (exit code 0).
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+
+---
+
+### [2026-12-17] Step 202: PCI/Credential Out-of-Scope Refusal & Hard Modular Agent Boundary Lock (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/pre_llm_guardrail.py`:
+    - Added `_check_sensitive_disclosure_request()` in Layer 1 `evaluate()` so explicit English/Roman-Urdu requests to reveal/extract CVV, CVC, card/transaction PINs, full PAN, DB passwords, or API keys are immediately refused with an **Out of Scope — PCI-DSS & Security Policy** message (zero tokens burned), while legitimate engineering prompts (e.g., *"Validate CVV length and mask PAN in CardResponse DTO"*) pass cleanly.
+    - Fixed `evaluate_agent_boundary()` regex (`(?:\S+ )?`) and added Roman Urdu coding phrases (`code likh`, `coding kro`) so `"Write the C# code..."` on Agent 1 is deterministically blocked and redirected to Agent 3.
+  - `src/api/routes/workflow.py`: Enforced deterministic `guardrail.evaluate_agent_boundary(solo_agent, ...)` as a hard lock before `EXECUTE_AGENT` in both `start_workflow()` and `start_workflow_multipart()`.
+  - `tests/unit/test_conversational_router.py`: Added `test_pci_disclosure_request_returns_out_of_scope_refusal_and_agent1_blocks_coding`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_guardrails_redteam.py -v`: **29 passed in 4.15s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 201: Pure LLM-Based Modular Agent Mode & Hardened Output Guardrail / Response Formatter (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/output_guardrail.py`: Hardened `OutputGuardrailService.sanitize_chat_output()` to also redact JWT Bearer tokens (`[REDACTED_JWT]`), DB connection strings with credentials (`[REDACTED_CONN_STRING]` / `Password=[REDACTED_SECRET]`), raw JSON passwords (`[REDACTED_PASSWORD]`, preserving schema type placeholders like `"string"`), and host OS paths (stripping local prefixes to relative workspace paths or `[REDACTED_HOST_PATH]`); added `format_chat_response()` to unwrap any leaked `{"action": ..., "reply": "..."}` JSON envelopes before returning to chat.
+  - `src/application/routing/supervisor.py`: Extended `evaluate_with_supervisor(..., solo_agent=...)` to power **Modular Agent Mode** (`agent1..agent5`) with specialist personas, `CHAT | EXECUTE_AGENT | SWITCH_AGENT` structured decisions, `recommended_agent` handoff chips, and strict black-box isolation for `agent4` (zero source code context).
+  - `src/api/routes/workflow.py`: Wired Pure LLM Modular Mode into both `start_workflow()` and `start_workflow_multipart()` (preserving deterministic `_check_solo_prerequisites()`) and switched chat Q&A responses to `OutputGuardrailService.format_chat_response()`.
+  - `tests/unit/test_conversational_router.py`: Added tests covering JWT/DB/host-path/password redaction, JSON envelope unwrapping, and Agent 4 black-box isolation + `SWITCH_AGENT` routing.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_guardrails_redteam.py -v`: **28 passed in 4.01s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 200: Pure LLM-Based Conversational Supervisor Above All 5 Agents (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/supervisor.py`: Added Pure LLM-based Conversational Supervisor (`evaluate_with_supervisor()` + `SupervisorDecision`) powered by Claude Sonnet 4.6 with strict JSON output (`CHAT` | `START_PIPELINE` | `FIX_CODE` | `RUN_QA` | `RUN_SECURITY`). Reads uploaded SRS/BRD (`docs/SRS.md` or attached PDF/DOCX), live `channel-app/` codebase snapshot, latest `OPEN` QA defects, and 10-turn chat history; holds natural multi-turn English/Urdu/Roman-Urdu discussions strictly within software engineering scope; enforces `OutputGuardrailService.sanitize_chat_output()` (PCI CVV/PIN/PAN/secrets redaction); and hands off a consolidated `handoff_brief` + `detected_framework` to the existing LangGraph pipeline (`Agent 1 → A2 → A3 → A4 → A5`) only when the user gives explicit go-ahead.
+  - `src/api/routes/workflow.py`: Wired `evaluate_with_supervisor()` into Unified Mode (`solo_agent is None`) for both `start_workflow()` and `start_workflow_multipart()` while preserving deterministic UI approval buttons (`is_explicit_gate_button`), Modular Mode solo agents, and ZIP brownfield uploads.
+  - `tests/unit/test_conversational_router.py`: Added `test_pure_llm_supervisor_chats_redacts_pci_and_hands_off_on_go_ahead`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_approval_routing.py tests/unit/test_guardrails_redteam.py -v`: **31 passed in 4.27s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 199: LLM-Powered Pre-TDD Smart Discovery for Uploaded BRD/SRS & Text Prompts (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Added domain-agnostic `analyze_requirement_gaps_for_discovery_llm()` which reads the user prompt and any uploaded SRS/BRD excerpt (Cards, Transfers, E-Commerce, Healthcare, etc.) via Agent 1's configured LLM (Claude Sonnet 4.6) to surface 2–4 concrete, document-specific clarifying questions + smart defaults before TDD synthesis (with automatic fallback to deterministic loophole checks).
+  - `src/api/routes/workflow.py`: Wired `analyze_requirement_gaps_for_discovery_llm()` into **both** `start_workflow()` (including right after Tech Stack confirmation when `docs/SRS.md` was ingested) and `start_workflow_multipart()` (direct PDF/DOCX/MD uploads).
+  - `tests/unit/test_conversational_router.py`: Added `test_llm_pre_tdd_discovery_reads_uploaded_srs_and_returns_domain_questions`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py -v`: **16 passed in 3.60s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 198: Live Codebase & Open QA Defect Context for Conversational Chat (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`: Added `_build_live_qa_context_sections()` feeding live `channel-app/` and `mock-vendor-api/` source snapshots (strictly excluded when `agent_key == "agent4"` to preserve black-box QA isolation) plus up to 8 latest `OPEN` QA defects into `handle_qa_explanation_intent()`, expanded conversational memory from 6 to 10 turns, and instructed agents to cite exact file paths/endpoints/defects without guessing.
+  - `tests/unit/test_conversational_router.py`: Added `test_live_qa_context_includes_code_for_coder_and_enforces_blackbox_for_agent4`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py -v`: **15 passed in 3.78s** (exit code 0).
+
+---
+
+### [2026-12-17] Step 197: Pre-TDD Smart Discovery (Conversational Loophole Interviewer) (Completed)
+- **Implemented Changes**:
+  - `src/application/routing/intent_classifier.py`: Added `analyze_requirement_gaps_for_discovery()` (running `detect_requirement_loopholes()` before Agent 1 burns tokens on full TDD synthesis) and `check_is_answering_discovery()` to merge user answers or smart-default skips back into the original requirement.
+  - `src/api/routes/workflow.py`: Hooked pre-TDD discovery into `start_workflow()` right after Tech Stack confirmation (skipped automatically when TDD already exists, when requirements have zero loopholes, or once clarified).
+  - `frontend/components/chat/ChatPanel.tsx` & `frontend/components/chat/ClarificationCard.tsx`: Rendered `Requirement Discovery & Clarification` cards with formatted loophole questions, answer textarea, **Submit Answers & Design** button, and **Skip & Use Smart Defaults** button.
+  - `tests/unit/test_conversational_router.py`: Added `test_pre_tdd_discovery_flags_loopholes_and_merges_answers`.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_doc_reviewer_agent.py -v`: **20 passed in 4.05s** (exit code 0).
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+
+---
+
+### [2026-12-17] Step 196: Conversational Code-Fix Router & PCI-DSS Output Guardrails (CVV/PIN/PAN Redaction) (Completed)
+- **Implemented Changes**:
+  - `src/application/guardrails/output_guardrail.py`: Upgraded `OutputGuardrailService.sanitize_chat_output()` to redact Luhn-valid credit/debit card numbers (`[REDACTED_CARD]`), CVV/CVC/security codes (`[REDACTED_CVV]`), card/ATM/transaction PINs (`[REDACTED_PIN]`), and API keys/secrets (`[REDACTED_SECRET]`) while preserving normal technical prose.
+  - `src/api/routes/workflow.py`: Added strict PCI-DSS non-disclosure policy to `handle_qa_conversation_query()` system prompt and enforced `OutputGuardrailService.sanitize_chat_output()` on every conversational reply before persistence and return.
+  - `src/application/routing/intent_classifier.py`: Added `is_code_fix_intent()` and workspace-aware `classify_conversational_intent()` (`GREETING` | `CHAT_QA` | `CODE_FIX` | `BUILD_WORKFLOW`).
+  - `src/application/orchestration/orchestrator_service.py`: Wired `is_code_fix_intent()` so post-build remediation requests (e.g. *"correct the issues in code so QA can do blackbox testing again"*) route directly to Agent 3 → Agent 4 instead of re-running Agent 1.
+  - `tests/unit/test_conversational_router.py`: Added 4 unit tests covering PCI-DSS output redaction, normal prose preservation, and `CODE_FIX` vs greenfield routing.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_conversational_router.py tests/unit/test_modular_mode.py tests/unit/test_approval_routing.py tests/unit/test_guardrails_redteam.py -v`: **27 passed in 3.88s** (exit code 0).
+
+---
+
 ### [2026-12-16] Step 195: Refine `sourceAccountId` Chaining Guard for `422` Negative Tests (Completed)
 - **Implemented Changes**:
   - `src/application/agents/qa_engineer.py`: Scoped the negative-test skip check in `_chain_payload_ids()` for `source*`/`from*`/`sender*`/`origin*` keys to match `invalid/unknown/missing source <resource>` only, so `422` tests mentioning `"unknown account"` for a destination account still chain the real `sourceAccountId`.

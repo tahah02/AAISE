@@ -218,7 +218,7 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
         r"\basp\.net\b",
         r"(?<![a-z0-9])c#(?![a-z0-9])",
         r"\bcsharp\b",
-        r"(?<![a-z0-9])\.net\b",
+        r"(?<![a-z0-9])\.net\d*\b",
         r"\bdotnet\b",
         r"\bef core\b",
         r"\bentity framework\b",
@@ -498,6 +498,9 @@ def is_explicit_build_command(user_text: str) -> bool:
     return any(k in t for k in build_keywords)
 
 
+_NON_CODE_ENTRIES = {".git", ".gitignore", "README.md", ".aaise_project_id"}
+
+
 def is_clarification_required(
     project: ProjectORM | None,
     detected_framework: str | None,
@@ -506,10 +509,15 @@ def is_clarification_required(
         return False
     if not project:
         return True
+    saved_fw = (getattr(project, "target_framework", None) or "").strip().upper()
+    if saved_fw and saved_fw != "UNSPECIFIED":
+        return False
     from src.domain.workspace_utils import resolve_project_workspace
 
     proj_channel_app = resolve_project_workspace(project.id, project_name=project.name) / "channel-app"
-    code_exists = proj_channel_app.exists() and any(proj_channel_app.iterdir())
+    code_exists = proj_channel_app.exists() and any(
+        entry.name not in _NON_CODE_ENTRIES for entry in proj_channel_app.iterdir()
+    )
     return not code_exists
 
 
@@ -575,6 +583,227 @@ def check_is_answering_clarification(
 
     updated_req = f"{base_prompt}\n\n" + "\n".join(tags)
     return True, updated_req, ans_framework
+
+
+_CODE_FIX_RE = re.compile(
+    r"\b(fix|correct|patch|remediate|resolve|repair|debug|theek\s+k(?:a?r|ro))\b.{0,80}"
+    r"\b(code|bug|bugs|issue|issues|error|errors|defect|defects|failure|failures|test|tests|qa|blackbox|endpoint|controller|service|build|compile|it-\d+|ut-\d+|mt-\d+)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_GREENFIELD_START_RE = re.compile(
+    r"^\s*(?:design\s+and\s+implement|build\s+(?:a|an|me)\b|create\s+(?:a|an|me)\b|develop\s+(?:a|an)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_code_fix_intent(text: str) -> bool:
+    cleaned = (text or "").strip()
+    if not cleaned or _GREENFIELD_START_RE.search(cleaned):
+        return False
+    return bool(_CODE_FIX_RE.search(cleaned))
+
+
+def analyze_requirement_gaps_for_discovery(user_requirement: str) -> str | None:
+    """Detect critical requirement loopholes before Agent 1 generates a full TDD."""
+    req = (user_requirement or "").strip()
+    if not req or "[Discovery Clarifications]:" in req:
+        return None
+    from src.application.agents.doc_reviewer import detect_requirement_loopholes
+
+    loopholes = detect_requirement_loopholes(req)
+    if not loopholes:
+        return None
+
+    lines = [
+        "#### Requirement Discovery & Clarification",
+        "",
+        "Before Agent 1 designs the Technical Design Document (TDD), I spotted a few architectural gaps in your requirements:",
+        "",
+    ]
+    for idx, gap in enumerate(loopholes[:4], 1):
+        lines.append(f"**{idx}. {gap['category']}**")
+        lines.append(f"- {gap['detail']}")
+        lines.append(f"- *Default if skipped:* {gap['assumption']}")
+        lines.append("")
+    lines.append("> Reply with your preferences below, or click **Skip & Use Smart Defaults** to proceed immediately.")
+    return "\n".join(lines)
+
+
+async def analyze_requirement_gaps_for_discovery_llm(
+    user_requirement: str,
+    *,
+    srs_text: str = "",
+    db: Session | None = None,
+    project_id: uuid.UUID | None = None,
+    resolver: object | None = None,
+) -> str | None:
+    """
+    Domain-agnostic Pre-TDD Smart Discovery powered by the configured Agent 1 LLM.
+    Reads the user prompt and any uploaded SRS/BRD document (Cards, Transfers, Healthcare, etc.)
+    and asks 2-4 crisp, document-specific clarifying questions before TDD synthesis.
+    Falls back cleanly to deterministic `analyze_requirement_gaps_for_discovery()` if LLM fails.
+    """
+    req = (user_requirement or "").strip()
+    if not req or "[Discovery Clarifications]:" in req:
+        return None
+
+    lower = req.lower().strip()
+    if lower in CONTINUATION_WORDS or any(
+        k in lower
+        for k in (
+            "requested changes for",
+            "specifications approved",
+            "mock vendor api approved",
+            "channel application implementation approved",
+            "qa verification approved",
+            "security audit approved",
+            "proceed with smart",
+        )
+    ):
+        return None
+
+    combined_source = req
+    if srs_text and srs_text.strip():
+        combined_source = f"{req}\n\n### Attached SRS / BRD Content:\n{srs_text[:150000]}"
+
+    # Skip LLM discovery for very short non-SRS commands unless deterministic loopholes exist
+    if len(combined_source) < 60 and not srs_text.strip():
+        return analyze_requirement_gaps_for_discovery(req)
+
+    try:
+        from src.domain.enums import AgentType
+        from src.domain.text_utils import extract_json_object
+        from src.infrastructure.llm.provider_resolver import LLMProviderResolver
+        from src.ports.llm_gateway import LLMMessage, LLMRequest
+
+        active_resolver = resolver or LLMProviderResolver()
+        resolved = active_resolver.resolve_agent_config(
+            session=db,
+            project_id=project_id,
+            agent=AgentType.DOC_REVIEWER,
+        )
+        system_prompt = (
+            "You are a Principal Software Architect conducting a brief Pre-TDD Discovery check before writing a Technical Design Document.\n"
+            "Carefully read the user's requirement and any attached SRS/BRD document (regardless of domain: banking cards, fund transfers, e-commerce, healthcare, etc.).\n"
+            "Identify 2 to 4 high-impact, document-specific ambiguities, missing lifecycle flows, or scope decisions that should be confirmed with the user BEFORE designing the system.\n"
+            "Rules:\n"
+            "- Every question MUST reference concrete features/modules from the provided requirement/SRS (never generic boilerplate).\n"
+            "- For large BRD/SRS documents (>5,000 chars), ALWAYS confirm Phase 1 module scope, authentication/role expectations, external integration/mocking boundaries, and any missing entity creation or compliance/masking rules.\n"
+            "- If the requirement is small, self-contained, and completely unambiguous with no missing endpoints or decisions, return {\"needs_clarification\": false, \"questions\": []}.\n"
+            "- Return ONLY valid JSON with schema:\n"
+            "{\"needs_clarification\": true, \"questions\": [{\"topic\": \"Short Topic\", \"question\": \"Specific question referencing the SRS/requirement\", \"default_assumption\": \"Smart engineering default if skipped\"}]}"
+        )
+        req_obj = LLMRequest(
+            provider=resolved.provider,
+            model=resolved.model,
+            fallback_provider=resolved.fallback_provider,
+            fallback_model=resolved.fallback_model,
+            messages=[
+                LLMMessage(role="system", content=system_prompt),
+                LLMMessage(role="user", content=combined_source),
+            ],
+            temperature=0.1,
+            max_tokens=1000,
+            response_schema={"type": "object"},
+        )
+        resp = await resolved.adapter.complete(req_obj)
+        parsed = extract_json_object(resp.content or "") or {}
+        if parsed.get("needs_clarification") is False:
+            return analyze_requirement_gaps_for_discovery(req)
+        questions = parsed.get("questions") or []
+        valid_qs = [
+            q for q in questions
+            if isinstance(q, dict) and (q.get("question") or "").strip()
+        ]
+        if valid_qs:
+            lines = [
+                "#### Requirement Discovery & Clarification",
+                "",
+                "I reviewed your requirements/SRS. Before Agent 1 designs the Technical Design Document (TDD), please confirm these key points:",
+                "",
+            ]
+            for idx, q in enumerate(valid_qs[:4], 1):
+                topic = (q.get("topic") or f"Clarification {idx}").strip()
+                question = (q.get("question") or "").strip()
+                default_assump = (q.get("default_assumption") or "Proceed with standard production-safe defaults.").strip()
+                lines.append(f"**{idx}. {topic}**")
+                lines.append(f"- {question}")
+                lines.append(f"- *Default if skipped:* {default_assump}")
+                lines.append("")
+            lines.append("> Reply with your preferences below, or click **Skip & Use Smart Defaults** to proceed immediately.")
+            return "\n".join(lines)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(f"LLM pre-TDD discovery skipped, falling back to deterministic check: {exc}")
+
+    return analyze_requirement_gaps_for_discovery(req)
+
+
+def check_is_answering_discovery(
+    db: Session,
+    project: ProjectORM | None,
+    user_reply: str,
+) -> tuple[bool, str]:
+    if not project:
+        return False, user_reply
+    conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
+    if not conv:
+        return False, user_reply
+    recent = (
+        db.query(MessageORM)
+        .filter_by(conversation_id=conv.id)
+        .order_by(MessageORM.created_date.desc())
+        .limit(6)
+        .all()
+    )
+    if not recent or recent[0].sender_type != "assistant":
+        return False, user_reply
+    if "Requirement Discovery & Clarification" not in (recent[0].content or ""):
+        return False, user_reply
+
+    base_prompt = ""
+    for msg in recent[1:]:
+        if msg.sender_type == "user" and (msg.content or "").strip():
+            base_prompt = msg.content.strip()
+            break
+    if not base_prompt:
+        return False, user_reply
+
+    cleaned_reply = (user_reply or "").strip() or "Proceed with smart engineering defaults."
+    merged = f"{base_prompt}\n\n[Discovery Clarifications]:\n{cleaned_reply}"
+    return True, merged
+
+
+async def classify_conversational_intent(
+    user_text: str,
+    *,
+    has_codebase: bool = False,
+    has_tdd: bool = False,
+    has_open_defects: bool = False,
+    has_attached_files: bool = False,
+    target_agent: str | None = None,
+    db: Session | None = None,
+    project_id: uuid.UUID | None = None,
+    resolver: object | None = None,
+) -> str:
+    """Context-aware router returning 'GREETING', 'CHAT_QA', 'CODE_FIX', or 'BUILD_WORKFLOW'."""
+    if has_codebase and has_tdd and is_code_fix_intent(user_text) and not is_qa_explanation_query(user_text):
+        return "CODE_FIX"
+    base = await classify_user_intent_semantic(
+        user_text,
+        has_attached_files=has_attached_files,
+        db=db,
+        project_id=project_id,
+        resolver=resolver,
+        target_agent=target_agent,
+    )
+    if base == "GREETING":
+        return "GREETING"
+    if base == "QA_REVIEW":
+        return "CHAT_QA"
+    if has_codebase and has_tdd and (has_open_defects or is_code_fix_intent(user_text)) and is_code_fix_intent(user_text):
+        return "CODE_FIX"
+    return "BUILD_WORKFLOW"
 
 
 async def classify_user_intent_semantic(

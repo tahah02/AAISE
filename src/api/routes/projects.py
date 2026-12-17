@@ -52,7 +52,7 @@ class ProjectItem(BaseModel):
 class CreateProjectRequest(BaseModel):
     name: str
     description: str | None = None
-    target_framework: str = "PYTHON_FASTAPI"
+    target_framework: str = "UNSPECIFIED"
     custom_workspace_path: str | None = None
     git_remote_url: str | None = None
     agent_toggles: dict[str, bool] | None = None
@@ -76,27 +76,27 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             "Agent 1: Documentation Reviewer",
             False,
             True,
-            "gemini",
-            "gemini-flash-lite-latest",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
         (
             "AGENT_2",
             "Agent 2: Mock Vendor API Developer",
             False,
             True,
-            "gemini",
-            "gemini-flash-lite-latest",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "gemini", "gemini-flash-lite-latest"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
             False,
             True,
-            "gemini",
-            "gemini-flash-lite-latest",
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "gemini", "gemini-flash-lite-latest"),
+        ("AGENT_5", "Agent 5: Security Reviewer", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
     ]
 
     return [

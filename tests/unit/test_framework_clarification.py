@@ -51,6 +51,30 @@ def test_is_clarification_required_logic():
     assert is_clarification_required(None, None)
 
 
+def test_is_clarification_required_ignores_git_and_readme_placeholders(tmp_path, monkeypatch):
+    proj = ProjectORM(
+        id=uuid.uuid4(),
+        name="Student Management System",
+        target_framework="PYTHON_FASTAPI",
+        status="ACTIVE",
+    )
+    ws = tmp_path / "Student_Management_System"
+    channel_app = ws / "channel-app"
+    (channel_app / ".git").mkdir(parents=True)
+    (channel_app / "README.md").write_text("# channel-app\n", encoding="utf-8")
+    (channel_app / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "src.domain.workspace_utils.resolve_project_workspace",
+        lambda project_id, project_name=None, db=None, base_dir="./workspace": ws,
+    )
+
+    assert is_clarification_required(proj, None) is True
+
+    (channel_app / "main.py").write_text("from fastapi import FastAPI\n", encoding="utf-8")
+    assert is_clarification_required(proj, None) is False
+
+
 def test_check_is_answering_clarification_flow():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
