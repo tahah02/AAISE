@@ -64,12 +64,12 @@ class LiteLLMAdapter(ILLMGateway):
                 val = file_vals.get(k) or os.environ.get(k)
                 if val:
                     return val
-            return settings.AWS_BEARER_TOKEN_BEDROCK
+            return settings.get_secret("AWS_BEARER_TOKEN_BEDROCK")
         if file_vals.get(key_var):
             return file_vals[key_var]
         if provider == LLMProvider.CUSTOM:
-            return settings.CUSTOM_LLM_API_KEY or "dummy-key"
-        return os.environ.get(key_var) or getattr(settings, key_var, None)
+            return settings.get_secret("CUSTOM_LLM_API_KEY") or "dummy-key"
+        return os.environ.get(key_var) or settings.get_secret(key_var)
 
     def get_default_model(self, provider: LLMProvider) -> str:
         provider_cfg = settings.llm_config.providers.get(provider)
@@ -89,24 +89,9 @@ class LiteLLMAdapter(ILLMGateway):
         return f"{prefix}{clean_model}"
 
     def _redact_secrets(self, text: str) -> str:
-        redacted = text
-        secret_vals = [
-            settings.GEMINI_API_KEY,
-            settings.GROQ_API_KEY,
-            settings.OPENROUTER_API_KEY,
-            settings.ANTHROPIC_API_KEY,
-            settings.AWS_BEARER_TOKEN_BEDROCK,
-            settings.OPENAI_API_KEY,
-            settings.DEEPSEEK_API_KEY,
-            settings.CUSTOM_LLM_API_KEY,
-        ]
-        for env_k, env_v in os.environ.items():
-            if (env_k.upper().endswith("_API_KEY") or "BEARER_TOKEN" in env_k.upper()) and env_v:
-                secret_vals.append(env_v)
-        for key in secret_vals:
-            if key and len(key) > 4:
-                redacted = redacted.replace(key, "[REDACTED]")
-        return redacted
+        from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+        return redact_sensitive_text(text)
 
     async def list_models(self, provider: LLMProvider) -> list[str]:
         if provider not in self.SUPPORTED_PROVIDERS:

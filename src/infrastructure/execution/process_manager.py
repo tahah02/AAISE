@@ -1,3 +1,15 @@
+"""Trusted Local Execution runner for generated project services and build commands.
+
+Security posture: AAISE executes generated code locally in a trusted single-user
+development environment (not Docker sandboxing). Every command enforces:
+- shell=False with explicit argument arrays;
+- strict execution timeout;
+- scrubbed subprocess environment (platform API keys/secrets stripped);
+- workspace-only cwd boundary enforcement;
+- guaranteed process-tree cleanup on stop, timeout, or process exit.
+"""
+
+import atexit
 import collections
 import datetime
 import logging
@@ -74,6 +86,101 @@ class ProjectProcessManager:
         self.base_workspace_dir = Path(base_workspace_dir).resolve()
         self._processes: dict[str, ProcessInfo] = {}  # key: f"{project_id}_{subsystem}"
         self._lock = threading.Lock()
+        atexit.register(self.stop_all)
+
+    def _validate_workspace_cwd(self, cwd: Path | str, allowed_roots: list[Path] | None = None) -> Path:
+        resolved = Path(cwd).resolve()
+        roots = [self.base_workspace_dir]
+        if allowed_roots:
+            roots.extend(Path(r).resolve() for r in allowed_roots)
+        if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
+            raise PermissionError(
+                f"Trusted local execution blocked: cwd '{resolved}' escapes allowed workspace root '{self.base_workspace_dir}'."
+            )
+        return resolved
+
+    def run_trusted_command(
+        self,
+        cmd: list[str],
+        cwd: Path | str,
+        timeout_seconds: int = 120,
+        extra_env: dict[str, str] | None = None,
+        allowed_roots: list[Path] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(part, str) for part in cmd):
+            raise ValueError("Trusted local execution requires a non-empty list[str] command (shell=False).")
+        safe_cwd = self._validate_workspace_cwd(cwd, allowed_roots=allowed_roots)
+        if not safe_cwd.exists():
+            raise FileNotFoundError(f"Execution directory does not exist: {safe_cwd}")
+
+        from src.application.guardrails.tool_gate import ToolGatePolicy
+
+        clamped_timeout = max(1, min(int(timeout_seconds), 600))
+        env = ToolGatePolicy.scrub_subprocess_env(os.environ, extra_env=extra_env)
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(safe_cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            shell=False,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=clamped_timeout)
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=proc.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except subprocess.TimeoutExpired:
+            self._terminate_process_tree(proc)
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except Exception:
+                stdout, stderr = "", ""
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=clamped_timeout,
+                output=stdout,
+                stderr=stderr,
+            )
+
+    @staticmethod
+    def _terminate_process_tree(proc: subprocess.Popen) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+                return
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=3)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            if sys.platform == "win32" and proc.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                    shell=False,
+                )
+        except Exception as e:
+            logger.warning(f"Error terminating process {proc.pid}: {e}")
+
+    def stop_all(self) -> None:
+        with self._lock:
+            for info in self._processes.values():
+                self._terminate_process_tree(info.process)
+                info.status = "STOPPED"
 
     @classmethod
     def get_instance(cls, base_workspace_dir: str = "./workspace") -> "ProjectProcessManager":
@@ -136,7 +243,11 @@ class ProjectProcessManager:
 
         # Channel app (backend)
         cwd = proj_dir / "channel-app"
-        if any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
+        has_channel_csproj = cwd.exists() and any(
+            not p.name.lower().endswith(("test.csproj", "tests.csproj")) for p in cwd.glob("*.csproj")
+        )
+        has_channel_py = (cwd / "main.py").exists() or (cwd / "src" / "main.py").exists()
+        if (has_channel_csproj or (not has_channel_py and any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")))):
             port = find_available_port(5001)
             # Find the primary executable web project (exclude test projects and avoid sln target)
             web_csproj = cwd / "channel-app.csproj"
@@ -187,28 +298,28 @@ class ProjectProcessManager:
                     existing.status = "STOPPED"
 
             cmd, cwd, port, url = self._resolve_launch_details(project_id, target_framework, subsystem)
+            cwd = self._validate_workspace_cwd(cwd)
 
             if not cwd.exists():
                 raise FileNotFoundError(f"Project directory {cwd} does not exist.")
 
             from src.application.guardrails.tool_gate import ToolGatePolicy
 
-            env = ToolGatePolicy.scrub_subprocess_env(
-                os.environ,
-                extra_env={
-                    "PORT": str(port),
-                    "ASPNETCORE_URLS": f"http://localhost:{port}",
-                    "ASPNETCORE_ENVIRONMENT": "Development",
-                },
-            )
+            merged_extra: dict[str, str] = {
+                "PORT": str(port),
+                "ASPNETCORE_URLS": f"http://localhost:{port}",
+                "ASPNETCORE_ENVIRONMENT": "Development",
+            }
             if subsystem == "channel-app":
                 mock_info = self._processes.get(f"{p_id}_mock-vendor-api")
                 if mock_info and mock_info.status == "RUNNING" and mock_info.process.poll() is None:
                     mock_base = f"http://127.0.0.1:{mock_info.port}"
-                    env["MockVendor__BaseUrl"] = mock_base
-                    env["MOCK_VENDOR_URL"] = mock_base
+                    merged_extra["MockVendor__BaseUrl"] = mock_base
+                    merged_extra["MOCK_VENDOR_URL"] = mock_base
             if extra_env:
-                env.update(extra_env)
+                merged_extra.update(extra_env)
+
+            env = ToolGatePolicy.scrub_subprocess_env(os.environ, extra_env=merged_extra)
 
             try:
                 proc = subprocess.Popen(
@@ -221,6 +332,7 @@ class ProjectProcessManager:
                     encoding="utf-8",
                     errors="replace",
                     env=env,
+                    shell=False,
                 )
             except Exception as e:
                 logger.error(f"Failed to spawn project process: {e}")
@@ -300,22 +412,7 @@ class ProjectProcessManager:
                     continue
 
                 proc = info.process
-                if proc.poll() is None:
-                    try:
-                        if sys.platform == "win32":
-                            subprocess.run(
-                                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                                capture_output=True,
-                                timeout=10,
-                            )
-                        else:
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                    except Exception as e:
-                        logger.warning(f"Error terminating process {proc.pid}: {e}")
+                self._terminate_process_tree(proc)
 
                 info.status = "STOPPED"
                 stopped_keys.append(k)

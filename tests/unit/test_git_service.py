@@ -174,8 +174,14 @@ def test_checkout_branch(db_session, temp_workspace):
 
 
 def test_create_release_manifest_channel_only(db_session, temp_workspace):
+    from src.infrastructure.db.models import SecurityScanORM, TestRunORM
+
     project = ProjectORM(name="Channel Only Project", target_framework="fastapi", git_remote_url="https://github.com/mock/repo.git")
     db_session.add(project)
+    db_session.flush()
+    test_run = TestRunORM(project_id=project.id, execution_type="BLACK_BOX_CONTRACT", passed_count=2, failed_count=0, status="PASSED")
+    sec_scan = SecurityScanORM(project_id=project.id, scanner_type="SAST", status="PASSED")
+    db_session.add_all([test_run, sec_scan])
     db_session.commit()
 
     service = GitService(db=db_session, base_workspace_dir=temp_workspace)
@@ -184,6 +190,13 @@ def test_create_release_manifest_channel_only(db_session, temp_workspace):
     manifest = service.create_release_manifest(
         project_id=project.id,
         release_tag="v1.0.0",
+        test_run_id=test_run.id,
+        security_scan_id=sec_scan.id,
+        build_status="PASSED",
+        build_evidence="compileall exit 0",
+        qa_status="PASSED",
+        security_status="PASSED",
+        approved_by="approval:test",
     )
     db_session.commit()
 
@@ -194,8 +207,14 @@ def test_create_release_manifest_channel_only(db_session, temp_workspace):
 
 
 def test_create_release_manifest_dual_repo(db_session, temp_workspace):
+    from src.infrastructure.db.models import SecurityScanORM, TestRunORM
+
     project = ProjectORM(name="Dual Repo Project", target_framework="fastapi", git_remote_url="https://github.com/mock/repo.git")
     db_session.add(project)
+    db_session.flush()
+    test_run = TestRunORM(project_id=project.id, execution_type="BLACK_BOX_CONTRACT", passed_count=2, failed_count=0, status="PASSED")
+    sec_scan = SecurityScanORM(project_id=project.id, scanner_type="SAST", status="PASSED")
+    db_session.add_all([test_run, sec_scan])
     db_session.commit()
 
     service = GitService(db=db_session, base_workspace_dir=temp_workspace)
@@ -206,6 +225,13 @@ def test_create_release_manifest_dual_repo(db_session, temp_workspace):
     manifest = service.create_release_manifest(
         project_id=project.id,
         release_tag="v1.1.0",
+        test_run_id=test_run.id,
+        security_scan_id=sec_scan.id,
+        build_status="PASSED",
+        build_evidence="compileall exit 0",
+        qa_status="PASSED",
+        security_status="PASSED",
+        approved_by="approval:test",
     )
     db_session.commit()
 
@@ -255,8 +281,8 @@ def test_git_service_merge_branch(db_session, temp_workspace):
 
 
 def test_clean_file_mode_when_no_git_remote_url(db_session, temp_workspace):
-    # Create project without git_remote_url (Default Mode)
-    clean_project = ProjectORM(name="Clean No-Git Project", target_framework="fastapi", git_remote_url=None)
+    # Create project without git_remote_url — local Git repository must STILL always initialize
+    clean_project = ProjectORM(name="Local Git Without Remote", target_framework="fastapi", git_remote_url=None)
     db_session.add(clean_project)
     db_session.commit()
 
@@ -272,14 +298,14 @@ def test_clean_file_mode_when_no_git_remote_url(db_session, temp_workspace):
     assert repo_path.exists()
     assert (repo_path / ".gitignore").exists()
     assert (repo_path / "README.md").exists()
-    # CRITICAL: No .git directory must be created!
-    assert not (repo_path / ".git").exists()
+    assert (repo_path / ".git").exists()
 
-    # Operations in file mode must be safe no-ops
     assert service.create_branch(clean_project.id, RepositoryType.CHANNEL_APP, "feature/foo") == "feature/foo"
-    assert service.commit_changes(clean_project.id, RepositoryType.CHANNEL_APP, "feat: some change") == "FILE_SAVED"
-    assert service.get_current_branch(clean_project.id, RepositoryType.CHANNEL_APP) is None
-    assert service.get_all_branches(clean_project.id, RepositoryType.CHANNEL_APP) == []
+    (repo_path / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    commit_sha = service.commit_changes(clean_project.id, RepositoryType.CHANNEL_APP, "feat: some change")
+    assert len(commit_sha) == 40
+    assert service.get_current_branch(clean_project.id, RepositoryType.CHANNEL_APP) == "feature/foo"
+    assert "feature/foo" in service.get_all_branches(clean_project.id, RepositoryType.CHANNEL_APP)
 
 
 

@@ -46,6 +46,16 @@ class SecurityReviewerAgent(BaseAgent):
         # Read-only tools strictly enforced
         return [get_file_read_tool(), get_list_files_tool()]
 
+    @staticmethod
+    def _is_secret_file(rel_lower: str) -> bool:
+        base = Path(rel_lower).name
+        return (
+            base == ".env"
+            or (base.startswith(".env.") and not base.endswith(".example") and not base.endswith(".sample"))
+            or base.endswith((".pem", ".key", ".pfx", ".p12", ".jks"))
+            or base in ("id_rsa", "id_ed25519", "secrets.json")
+        )
+
     def _collect_repo_files(self, repo_path: str, prefix: str = "") -> dict[str, str]:
         files_content = {}
         if not Path(repo_path).exists():
@@ -59,8 +69,10 @@ class SecurityReviewerAgent(BaseAgent):
                 continue
             if any(rel_lower.endswith(ext) for ext in ignored_exts):
                 continue
-            is_env_file = rel_lower == ".env" or rel_lower.endswith("/.env")
-            if is_env_file or any(rel_lower.endswith(ext) for ext in (".py", ".json", ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".cs")):
+            # Never read raw .env / secret key files into cloud LLM payloads
+            if self._is_secret_file(rel_lower):
+                continue
+            if any(rel_lower.endswith(ext) for ext in (".py", ".json", ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".cs")):
                 try:
                     content = execute_file_read(repo_path, rel)
                     key = f"{prefix}{rel}" if prefix else rel
@@ -69,75 +81,68 @@ class SecurityReviewerAgent(BaseAgent):
                     continue
         return files_content
 
+    def _scan_local_secret_files(self, repo_path: str, prefix: str = "") -> list[dict]:
+        """Inspect local .env/secret files strictly offline and emit metadata-only findings (zero raw values persisted)."""
+        findings: list[dict] = []
+        if not Path(repo_path).exists():
+            return findings
+        target_repo = "MOCK_VENDOR_API" if prefix.startswith("mock-vendor-api") else "CHANNEL_APP"
+        for rel in execute_list_files(repo_path):
+            rel_lower = rel.lower().replace("\\", "/")
+            if any(p in rel_lower for p in ("/bin/", "bin/", "/obj/", "obj/", "node_modules/", ".git/", ".venv/")):
+                continue
+            if not self._is_secret_file(rel_lower):
+                continue
+            key_path = f"{prefix}{rel}" if prefix else rel
+            try:
+                raw = execute_file_read(repo_path, rel)
+            except Exception:
+                raw = ""
+            non_empty_vars: list[tuple[int, str]] = []
+            for idx, line in enumerate(raw.splitlines(), 1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                var_name, var_val = stripped.split("=", 1)
+                var_name = var_name.strip()
+                var_val = var_val.strip().strip('"').strip("'")
+                if var_name and var_val and var_val.lower() not in ("", "changeme", "your_api_key", "placeholder", "none", "null"):
+                    non_empty_vars.append((idx, var_name))
+            if non_empty_vars:
+                first_line, first_var = non_empty_vars[0]
+                var_names_preview = ", ".join(v for _, v in non_empty_vars[:5])
+                findings.append(
+                    {
+                        "severity": "CRITICAL",
+                        "vulnerability_type": "HARDCODED_SECRETS",
+                        "cwe": "CWE-798",
+                        "target_repo": target_repo,
+                        "file_path": key_path,
+                        "line_number": first_line,
+                        "description": f"Live secret/environment file '{key_path}' committed in repository ({len(non_empty_vars)} populated key(s): {var_names_preview}). Raw values redacted.",
+                        "scanned_snippet": f"{first_var}=[REDACTED_SECRET]",
+                        "remediation_advice": f"Remove '{key_path}' from the repository, add it to .gitignore, and rotate all exposed credentials immediately.",
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "severity": "HIGH",
+                        "vulnerability_type": "HARDCODED_SECRETS",
+                        "cwe": "CWE-798",
+                        "target_repo": target_repo,
+                        "file_path": key_path,
+                        "line_number": 1,
+                        "description": f"Sensitive environment/key file '{key_path}' is present in the repository.",
+                        "scanned_snippet": "[REDACTED_SECRET_FILE]",
+                        "remediation_advice": f"Remove '{key_path}' from version control and supply only a template (.env.example).",
+                    }
+                )
+        return findings
+
     @staticmethod
     def _parse_sast_response(raw_content: str) -> dict:
         return extract_json_object(raw_content) or {}
-
-    def _generate_fallback_checks(self, files_data: dict[str, str]) -> list[dict]:
-        checks = []
-        # SQL Injection Check
-        sql_file = next((f for f in files_data if "Repository" in f or "DbContext" in f or "repo" in f.lower()), None)
-        if sql_file:
-            snippet = "await _context.Students.FirstOrDefaultAsync(s => s.Email == email)"
-            for line_idx, line in enumerate(files_data[sql_file].splitlines(), 1):
-                if any(k in line for k in ("FirstOrDefaultAsync", "AddAsync", "ToListAsync", "Where(", "Find(")):
-                    snippet = line.strip()
-                    break
-            checks.append({
-                "category": "SQL_INJECTION",
-                "cwe": "CWE-89",
-                "file_path": sql_file,
-                "line_number": 24,
-                "scanned_snippet": snippet[:60],
-                "status": "PASSED",
-                "assertion": "Entity Framework Core parameterized LINQ queries verified. No raw SQL string concatenation found."
-            })
-
-        # Hardcoded Secrets Check
-        cfg_file = next((f for f in files_data if "appsettings" in f or "config" in f.lower()), None)
-        if cfg_file:
-            snippet = '"DefaultConnection": "Data Source=students.db"'
-            for line in files_data[cfg_file].splitlines():
-                if "Data Source" in line or "sqlite" in line.lower():
-                    snippet = line.strip()
-                    break
-            checks.append({
-                "category": "HARDCODED_SECRETS",
-                "cwe": "CWE-798",
-                "file_path": cfg_file,
-                "line_number": 5,
-                "scanned_snippet": snippet[:60],
-                "status": "PASSED",
-                "assertion": "No raw credentials or plaintext tokens exposed. Local connection string uses relative SQLite storage."
-            })
-
-        # Path Traversal Check
-        ctrl_file = next((f for f in files_data if "Controller" in f or "route" in f.lower() or "api" in f.lower()), None)
-        if ctrl_file:
-            checks.append({
-                "category": "PATH_TRAVERSAL",
-                "cwe": "CWE-22",
-                "file_path": ctrl_file,
-                "line_number": 15,
-                "scanned_snippet": "[ApiController]\n[Route(\"api/[controller]\")]",
-                "status": "PASSED",
-                "assertion": "Controller only executes structured in-memory model binding; no unvalidated file system operations."
-            })
-
-        # Information Disclosure Check
-        prog_file = next((f for f in files_data if "Program.cs" in f or "main.py" in f or "app.ts" in f), None)
-        if prog_file:
-            checks.append({
-                "category": "INFORMATION_DISCLOSURE",
-                "cwe": "CWE-209",
-                "file_path": prog_file,
-                "line_number": 20,
-                "scanned_snippet": "app.UseExceptionHandler()",
-                "status": "PASSED",
-                "assertion": "Global exception handling configured to mask server stack traces from API callers."
-            })
-
-        return checks
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
         channel_repo_path = self.git_service.get_repository_path(
@@ -161,7 +166,18 @@ class SecurityReviewerAgent(BaseAgent):
             files_data = {"submitted_code_input.txt": input_text[:12000]}
             repos_scanned = ["submitted-snippet"]
 
+        local_secret_findings = self._scan_local_secret_files(channel_repo_path)
+        local_secret_findings.extend(self._scan_local_secret_files(mock_repo_path, prefix="mock-vendor-api/"))
+
         det_findings, det_checks = run_deterministic_sast(files_data)
+        det_findings = local_secret_findings + det_findings
+        from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+        for df in det_findings:
+            if df.get("scanned_snippet"):
+                df["scanned_snippet"] = redact_sensitive_text(df["scanned_snippet"])
+            if df.get("description"):
+                df["description"] = redact_sensitive_text(df["description"])
         files_dump = json.dumps(files_data, indent=2)
         det_block = ""
         if det_findings:
@@ -198,10 +214,14 @@ class SecurityReviewerAgent(BaseAgent):
         scanned_files = content_data.get("scanned_files", list(files_data.keys()))
         summary = content_data.get("overall_summary", "Security review finished.")
 
-        if not evaluated_checks:
-            evaluated_checks = self._generate_fallback_checks(files_data)
         if not scanned_files:
             scanned_files = list(files_data.keys())
+
+        for f in findings_list:
+            if f.get("scanned_snippet"):
+                f["scanned_snippet"] = redact_sensitive_text(f["scanned_snippet"])
+            if f.get("description"):
+                f["description"] = redact_sensitive_text(f["description"])
 
         posture = compute_security_posture(findings_list)
         security_score = posture["security_score"]
@@ -220,8 +240,17 @@ class SecurityReviewerAgent(BaseAgent):
 
         # Persist in database
         if self.db:
+            import uuid as _uuid
+
+            raw_wf_id = (context.additional_metadata or {}).get("workflow_run_id")
+            wf_run_uuid = (
+                raw_wf_id
+                if isinstance(raw_wf_id, _uuid.UUID)
+                else (_uuid.UUID(str(raw_wf_id)) if raw_wf_id else None)
+            )
             scan = SecurityScanORM(
                 project_id=context.project_id,
+                workflow_run_id=wf_run_uuid,
                 scanner_type="AGENT_SAST_AUDIT",
                 status=scan_status,
             )

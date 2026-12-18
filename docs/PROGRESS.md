@@ -17,6 +17,96 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-18] Step 211.3: Explicit Alembic Foreign Keys, FK Enforcement Test & Git `safe.directory` Hardening (Completed)
+- **Implemented Changes**:
+  - `alembic/versions/e5a9c3b12f04_add_workflow_run_id_to_qa_and_security.py`: Added explicit `batch_op.create_foreign_key("fk_<table_name>_workflow_run_id", "workflow_runs", ["workflow_run_id"], ["id"], ondelete="SET NULL")` in `upgrade()` and `drop_constraint(..., type_="foreignkey")` in `downgrade()` for both `test_runs` and `security_scans`.
+  - `tests/unit/test_phase2_workflow_qa_git_integrity.py`: Added `test_alembic_migration_enforces_workflow_run_foreign_keys_in_sqlite()` running real `alembic upgrade head` on a fresh SQLite DB, verifying `PRAGMA foreign_key_list` for both tables, proving `sqlite3.IntegrityError` on invalid `workflow_run_id`, and verifying `alembic downgrade` / `upgrade` round-trip.
+  - `src/infrastructure/git/git_service.py`: Added `-c core.longpaths=true` and `-c safe.directory=*` alongside `-c commit.gpgsign=false` in `_run_git()` to prevent Windows `MAX_PATH` / host-ownership / GPG failures during automated local Git operations.
+- **Verification Evidence**:
+  - `.venv\Scripts\alembic.exe downgrade -1 && upgrade head`: **exit code 0**.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_git_push_auto_init.py -vv --tb=short`: **2 passed in 4.15s**.
+  - `.venv\Scripts\python.exe -m pytest` (all 62 Step 211.3 tests): **62 passed in 43.52s** (0 failed).
+
+---
+
+### [2026-12-18] Step 211.2: Release Evidence Run-Binding, Exact Gate Approval, Git Commit Determinism & Full Black-Box QA Coverage (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/db/models.py` & `alembic/versions/e5a9c3b12f04_add_workflow_run_id_to_qa_and_security.py`: Added indexed `workflow_run_id` foreign key to `TestRunORM` and `SecurityScanORM` via proper Alembic migration (`e5a9c3b12f04`).
+  - `src/application/agents/qa_engineer.py` & `src/application/agents/security_reviewer.py`: Persisted `workflow_run_id` (supplied via `AgentContext.additional_metadata`) on every `TestRunORM` and `SecurityScanORM` record.
+  - `src/infrastructure/git/git_service.py`:
+    - Hardened `create_release_manifest(..., workflow_run_id=..., strict_evidence=True)` to query and verify `TestRunORM` (`project_id`, `workflow_run_id`, `status == "PASSED"`, `failed_count == 0`, `passed_count > 0`) and `SecurityScanORM` (`project_id`, `workflow_run_id`, `status == "PASSED"`), rejecting failed or stale records from other runs.
+    - Added `-c commit.gpgsign=false` to `_run_git()` for deterministic automated commits across host Git configs and caught `(GitOperationError, subprocess.CalledProcessError)` in `push_to_remote()`.
+  - `src/application/orchestration/orchestrator_service.py`: Passed `"workflow_run_id": str(run.id)` in `_make_context()`, filtered release QA/Security evidence strictly by `workflow_run_id=run.id`, and matched `HumanApprovalORM` strictly by `workflow_run_id=run.id`, `gate_type=expected_release_gate` (`SECURITY_AUDIT` when Agent 5 enabled, else `QA_VERIFICATION` / `DEVELOPMENT`), and `status="APPROVED"`.
+  - `tests/unit/test_qa_engineer_agent.py` & `tests/unit/test_phase2_workflow_qa_git_integrity.py`: Restored full equivalent black-box QA test coverage (10 tests covering live HTTP execution, failure/defect & stale defect resolution, mock routing & MT-03 backfill, TRX parsing, hallucinated status stripping, multi-step ID chaining, conflict pre-seeding & payload randomization, non-HTTP IT-06 merging, unreachable service honesty, malformed JSON retry, placeholder auth sanitization, and `workflow_run_id` persistence) plus negative tests proving `FAILED` and stale-run QA/Security records are rejected at release manifest creation.
+- **Verification Evidence**:
+  - `.venv\Scripts\alembic.exe upgrade head && downgrade -1 && upgrade head`: **exit code 0**.
+  - `.venv\Scripts\ruff.exe check --select F821` on all modified files: **`All checks passed!`**
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_phase2_workflow_qa_git_integrity.py tests/unit/test_qa_engineer_agent.py tests/unit/test_git_service.py tests/unit/test_git_push_auto_init.py tests/unit/test_git_push_dual_repo.py tests/unit/test_process_manager.py tests/unit/test_tool_gate.py tests/unit/test_high_risk_guard.py tests/unit/test_phase1_security_hardening.py tests/unit/test_orchestrator_service.py tests/integration/test_e2e_topology_scenarios.py -v --tb=short`: **61 passed in 43.00s** (0 failed).
+
+---
+
+### [2026-12-18] Step 211.1: Step 211 Correction Round — All 9 Reviewer Blockers & Broader QA/Git/E2E Suite Green (Completed)
+- **Implemented Changes**:
+  - `src/application/orchestration/orchestrator_service.py` & `src/domain/workflow_state.py`: Enforced `strict_evidence=True` in `release_node` (blocking release promotion when evidence is missing), added `build_success`/`build_evidence` to `WorkflowState`, restored persisted checkpoint evidence across human-approval resumes, captured real Agent 3 CLI `build_log` as `build_evidence`, derived `approved_by` strictly from persisted `APPROVED` `HumanApprovalORM` records, resolved `qa_enabled`/`security_enabled` from `enabled_agents`, and removed `git_service` argument from `QAEngineerAgent` instantiation.
+  - `src/application/agents/qa_engineer.py`: Resolved all 4 Ruff `F821` undefined names (`mock_launched` → `bool(mock_base_url)`, removed `os` dependency in favor of typed `enable_chaos_probes`).
+  - `src/application/agents/main_coder.py` & `src/application/agents/mock_developer.py`: Replaced all 17 direct `subprocess.run()` calls with `ProjectProcessManager.run_trusted_command()` (`shell=False`, scrubbed env, workspace-only `cwd`, strict timeout, process cleanup).
+  - `src/application/guardrails/tool_gate.py` & `src/infrastructure/execution/process_manager.py`: Scrubbed `extra_env` through `_is_sensitive_env_key()` in `ToolGatePolicy.scrub_subprocess_env()`, passed `extra_env` through `scrub_subprocess_env()` in `start_project()`, added Python-on-disk auto-detection for `channel-app`, and prioritized fast `terminate()`/`kill()` before `taskkill`.
+  - `src/api/routes/projects.py`: Removed `AAISE_STRICT_DELETE_APPROVAL` env bypass (making `?confirm=true` unconditionally mandatory), restricted `custom_workspace_path` strictly inside `AAISE_WORKSPACE_ROOT`, and guarded `shutil.rmtree()` with workspace-root + `.aaise_project_id` ownership verification.
+  - `alembic/versions/d4f8a2e91b03_add_release_evidence_and_custom_workspace.py` & `src/infrastructure/db/session.py`: Replaced startup raw-SQL migration with proper Alembic migration (`d4f8a2e91b03`) and removed silent startup swallow.
+  - `src/infrastructure/git/git_service.py`: Eliminated remaining silent `except Exception: pass` / `return` swallows in `is_git_enabled()`, `push_to_remote()`, `get_diff_summary()`, `get_all_branches()`, and `get_current_branch()`.
+  - `tests/unit/test_qa_engineer_agent.py`, `tests/unit/test_git_service.py`, `tests/unit/test_orchestrator_service.py`, `tests/integration/test_e2e_topology_scenarios.py`, & `tests/unit/test_phase2_workflow_qa_git_integrity.py`: Aligned tests with strict black-box QA, honest local Git, and multi-gate approval E2E flows.
+- **Verification Evidence**:
+  - `.venv\Scripts\ruff.exe check --select F821` on all 10 Step 211.1 files: **`All checks passed!`** (0 undefined names).
+  - `.venv\Scripts\alembic.exe upgrade head && downgrade -1 && upgrade head`: **exit code 0**.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_phase2_workflow_qa_git_integrity.py tests/unit/test_qa_engineer_agent.py tests/unit/test_git_service.py tests/unit/test_git_push_auto_init.py tests/unit/test_git_push_dual_repo.py tests/unit/test_process_manager.py tests/unit/test_tool_gate.py tests/unit/test_high_risk_guard.py tests/unit/test_phase1_security_hardening.py tests/unit/test_orchestrator_service.py tests/integration/test_e2e_topology_scenarios.py -v --tb=short`: **57 passed in 38.55s** (0 failed).
+
+---
+
+### [2026-12-18] Step 211: Trusted Local Execution, Workflow Integrity, Agent 4 True Black-Box & Honest Git (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/execution/process_manager.py` & `src/application/guardrails/tool_gate.py`: Hardened Trusted Local Execution (`shell=False`, strict clamped timeout, workspace-only `cwd` boundary enforcement, `run_trusted_command()`, `atexit` + `stop_all()` process-tree cleanup, and scrubbed `AWS_BEARER_TOKEN_BEDROCK` / `*_API_KEY` / `*_SECRET` / `*_TOKEN` / `*_PASSWORD` child env vars).
+  - `src/infrastructure/db/models.py` & `src/infrastructure/db/session.py`: Added `ProjectORM.custom_workspace_path` and real release-evidence columns on `GitReleaseManifestORM` (`build_status`, `build_evidence`, `qa_status`, `qa_bypass_reason`, `security_status`, `security_bypass_reason`, `approved_by`) with automatic SQLite `ALTER TABLE` column sync on startup.
+  - `src/api/routes/projects.py` & `src/domain/workspace_utils.py`: Locked mandatory `AGENT_1` & `AGENT_3` (`is_mandatory=True`, `HTTP 400` on disable attempts across create/update routes), validated `git_remote_url` via `HighRiskGuard`, validated & persisted `custom_workspace_path` (honored in `resolve_project_workspace()`), and defaulted `delete_project` to require explicit `?confirm=true` (`HTTP 403` otherwise).
+  - `src/application/orchestration/orchestrator_service.py`: Fixed `NameError` (`requirements` → `user_requirement`), removed success-biased defaults (`build_success`, `qa_status`, `security_status`), moved QA spec loading and live service start/stop lifecycle into `qa_node` (passed via typed `AgentContext.additional_metadata`), and wired genuine build/QA/security/approver evidence into `release_node`.
+  - `src/application/agents/qa_engineer.py`: Enforced true black-box boundary — removed `get_file_read_tool()`, `execute_file_read`, `execute_file_write`, `GitService`, `ProjectProcessManager`, and `subprocess`; `get_tools()` returns `[]`; unified deterministic pass/fail/summary derivation so `success=False` can never emit `"All contract tests passed"`.
+  - `src/infrastructure/git/git_service.py`: Added typed `GitOperationError` (stopped silent swallowing and `"FILE_SAVED"` fallbacks), always initialized local Git repos independent of remote URL, added real `git worktree` lifecycle (`create_worktree`, `remove_worktree`, `list_worktrees`), enforced `HighRiskGuard.validate_git_remote_url()` in `set_remote()` and `push_to_remote()`, and enforced conditional build + QA/security + approver evidence in `create_release_manifest()`.
+  - `tests/unit/test_phase2_workflow_qa_git_integrity.py`: Added comprehensive unit tests covering all Step 211 controls.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_phase2_workflow_qa_git_integrity.py tests/unit/test_process_manager.py tests/unit/test_high_risk_guard.py tests/unit/test_tool_gate.py tests/unit/test_phase1_security_hardening.py -v --tb=short`: **26 passed in 20.57s** (exit code 0).
+
+---
+
+### [2026-12-18] Plan Scope Update: AAISE Platform Authentication Removed (Accepted Local Single-User Scope Limitation)
+- **Scope Decision**:
+  - Removed the entire AAISE platform authentication / RBAC phase (previously proposed as Step 211) from [docs/SENIOR_AUDIT_REMEDIATION_PLAN.md](file:///d:/AI-Software-Engineer-Agent-Fixes-Branch/docs/SENIOR_AUDIT_REMEDIATION_PLAN.md).
+  - AAISE is currently a trusted, local, single-user development tool (`localhost` / local network); platform login, JWT, RBAC, `UserORM`, `ProjectORM.owner_id`, roles, password hashing/seeding, frontend login UI, Bearer-token API handling, and SSE auth tokens are explicitly **OUT OF SCOPE**.
+  - Historical audit finding is **preserved** (not erased) as an **accepted local single-user scope limitation**, with an explicit warning that AAISE must not be exposed publicly without a future authentication layer.
+  - Authentication logic implemented by **generated applications** for their own requirements remains preserved.
+  - Local safety controls retained: explicit confirmation before project deletion and explicit confirmation before external Git push.
+- **Renumbered Remediation Plan**:
+  - **Step 210**: Secret protection, Agent 5 and uploads (**Completed**)
+  - **Step 211**: Trusted execution, workflow integrity, Agent 4 and Git (**Next — Awaiting Approval**)
+  - **Step 212**: SSE and honest frontend
+  - **Step 213**: Full test gate
+  - **Step 214**: Static quality gates and honest documentation
+- **Code Impact**: Documentation-only update; zero auth dependencies, database fields, API routes, or frontend login code introduced; Step 210 implementation untouched.
+
+---
+
+### [2026-12-18] Step 210: Phase 1 — Centralized Secret Sanitization, Agent 5 `.env` Zero-Leak Isolation & Bounded Upload Streaming (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/config.py`: Converted all provider API keys (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `CUSTOM_LLM_API_KEY`) to Pydantic `SecretStr | None = None` with `get_secret()` and `iter_secret_values()` helpers so `repr(settings)`/`str(settings)` never leak raw keys.
+  - `src/infrastructure/logging_sanitizer.py`: Created centralized `redact_sensitive_text()`, `SecretRedactingFilter`, and `install_global_log_sanitizer()` to scrub configured runtime secrets, provider keys (Bedrock, Gemini, OpenAI, Groq, GitHub, AWS), JWTs, and DB connection-string passwords from logs, exceptions, and telemetry.
+  - `src/infrastructure/llm/litellm_adapter.py` & `src/infrastructure/llm/token_tracker.py`: Updated key resolution to `settings.get_secret(...)`, routed `_redact_secrets()` through `redact_sensitive_text()`, and scrubbed persisted `LLMInvocationORM.error_message` before DB writes.
+  - `src/api/main.py`: Installed `install_global_log_sanitizer()` in FastAPI `lifespan` and added a global unhandled-exception handler that scrubs secrets via `redact_sensitive_text()` before logging/returning HTTP 500.
+  - `src/application/agents/security_reviewer.py`: Added `_is_secret_file()` to strictly exclude `.env`, `.env.*` (except `.example`/`.sample`), `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.jks`, `id_rsa`, `id_ed25519`, and `secrets.json` from cloud LLM payloads; added offline `_scan_local_secret_files()` emitting metadata-only `CWE-798` findings with zero raw secret values persisted; deleted fabricated `_generate_fallback_checks()`; scrubbed all finding snippets/descriptions via `redact_sensitive_text()`.
+  - `src/api/routes/workflow.py`: Replaced unbounded `await f.read()` in `start_workflow_multipart_endpoint()` with `64 KB` chunked streaming enforcing `10 MB` per-file and `25 MB` total caps (`HTTP 413`).
+  - `tests/unit/test_phase1_security_hardening.py`: Added 6 unit tests covering `SecretStr` masking, centralized secret redaction + log filter, Agent 5 `.env` zero-leak cloud isolation + metadata-only local findings + removal of `_generate_fallback_checks`, and HTTP `413` upload size caps.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_phase1_security_hardening.py tests/unit/test_security_reviewer_agent.py tests/unit/test_guardrails_redteam.py tests/unit/test_token_limits_config.py -v --tb=short`: **23 passed in 4.10s** (exit code 0).
+
+---
+
 ### [2026-12-16] Step 198: Create `ConversationalBrain` Tool-Calling Router (Step 1 of All-Over Conversational Mode) (Completed)
 - **Implemented Changes**:
   - `src/application/routing/conversational_brain.py`: Created `ConversationalBrain` exposing all 5 specialized agents (`run_agent1_docs`, `run_agent2_mock_api`, `run_agent3_main_coder`, `run_agent4_qa`, `run_agent5_security`) and `run_full_pipeline` as native LLM tools, with 16-turn chat history, workspace context (`SRS.md`, `TECHNICAL_DESIGN.md`, file tree), conversational gap-analysis prompting, and automatic fallback provider support.
@@ -4007,6 +4097,97 @@ elease_node to check genuine build and QA outcomes, marking workflow status as F
   - `src/infrastructure/llm/provider_resolver.py`: Universal routing of all cloud/custom providers to LiteLLM gateway.
   - `config/llm_config.json`: Added `anthropic` and `openai` sections with models and pricing.
 - **Verification**: `tests/unit/test_provider_agnostic.py` passed provider enum resolution, model identifier formatting, and API key extraction.
+
+### [2026-12-18] Senior Lead Audit — Step 1: Backend Core & Agentic Logic (Completed)
+- **Scope**: Read-only review of backend domain, application agents, LangGraph orchestration, provider resolution, approval/configuration APIs, persistence contracts, and relevant architecture/requirements documentation.
+- **Verdict**: **REJECT / NOT RELEASE-READY**. The implementation is prompt-driven and contains a real LangGraph multi-agent workflow, but several documented invariants and authenticity claims are not enforced by the current code.
+- **Blockers / High-Risk Findings**:
+  - `OrchestratorService.start_workflow()` references undefined `requirements`, producing a reachable `NameError` for direct code-fix requests on existing projects.
+  - Agent 1 and Agent 3 are documented as mandatory but are exposed as non-mandatory and can be disabled through project configuration APIs.
+  - Disabling Agent 5 records `NOT_SCANNED`, while release warning logic only detects `SKIPPED`; the release path can therefore claim all quality gates passed without a security scan or explicit risk sign-off.
+  - Agent 4 has direct workspace/source/test-project access and executes/writes against the repository, contradicting the documented black-box, zero-source-access boundary.
+  - Generated builds, tests, and services execute through host `subprocess` calls rather than the mandatory Docker sandbox.
+  - Security fallback evidence contains hardcoded `PASSED` assertions and example snippets when grounded checks are unavailable.
+  - Build/QA/security routing contains success-biased defaults such as missing `build_success`, `overall_status`, or `scan_status` defaulting to successful states.
+- **Architecture / Quality Findings**:
+  - `src/domain/agent_base.py` depends on SQLAlchemy and infrastructure services, violating the documented dependency direction.
+  - QA remediation is hardcoded to two cycles rather than using the documented configurable default of three.
+  - Python/Next.js/unknown framework verification does not provide equivalent authentic build coverage; Next.js validation only parses JSON config files and unknown frameworks pass without a compiler gate.
+  - The platform retains recent conversation context and custom prompts but has no model-training or persistent learning subsystem; describing it as “learning from prompts” would be misleading.
+  - The existing `docs/CODE_AUDIT_REPORT.md` contains stale or contradicted claims, including strict domain isolation and refusal to fabricate verification evidence.
+- **Static Verification Evidence**:
+  - `python -m ruff check src --output-format concise` → **FAILED: 425 issues** (including `F821 Undefined name requirements`).
+  - `python -m mypy src --no-error-summary` → **FAILED** with strict typing, state-schema, API, agent, and orchestration contract errors.
+  - No test suite, frontend build, or runtime workflow was executed in this approved step.
+
+### [2026-12-18] Senior Lead Audit — Step 2: Frontend, API & SSE Integration (Completed)
+- **Scope**: Read-only review of the Next.js application shell, API client, chat/approval UI, workflow status synchronization, SSE route integration, QA/security presentation, agent configuration UI, and analytics status rendering.
+- **Verdict**: **REJECT / NOT RELEASE-READY**. The UI is functional in structure but can display successful or completed states that are not confirmed by the backend.
+- **Blockers / High-Risk Findings**:
+  - The backend SSE endpoint is a one-shot snapshot that emits `stream_end` after 0.5 seconds; the frontend interprets that event as workflow completion, unlocks input, and closes the stream even when the background workflow can still be running.
+  - Approval API failures are caught and suppressed, after which the frontend still marks the gate `APPROVED` and displays “Resuming workflow execution”. Rejection failures similarly leave optimistic state inconsistent.
+  - Pending-approval discovery does not filter by `status === "PENDING"`; resolved historical cards can become the active approval target. The SSE handler can also overwrite every approval card with the newest approval ID.
+  - Optimistic “Running Agent 4/5” messages are classified by the QA and security panes as `PASSED` / `VERIFIED CLEAN` because any message without failure keywords defaults to success.
+  - The project-messages GET endpoint fabricates “built with 0 errors” whenever source files exist on disk, without checking persisted build evidence. The same GET endpoint can create approval records, making polling reads state-mutating.
+  - `cancelWorkflow()` reports `CANCELLED` on network failure, which can falsely tell the user cancellation succeeded.
+- **Architecture / Quality Findings**:
+  - The browser API client defaults to `http://localhost:8081`; without deployment-specific environment configuration, a hosted frontend calls the end user's localhost and bypasses the configured same-origin rewrite.
+  - Agent configuration is optimistically saved locally and the API failure result is ignored. The modal also claims all five agents are independently configurable, contradicting mandatory Agent 1/3 requirements.
+  - Security analytics defaults missing drift data to `CLEAN`; status components repeatedly use absence of failure as proof of success.
+  - Core UI remains heavily concentrated in `page.tsx` (~1,500 lines), `ChatPanel.tsx` (~1,019), and `AnalyticsDashboardModal.tsx` (~1,040), with repeated polling and broad `any` usage despite strict TypeScript standards.
+- **Verification Evidence**:
+  - Cross-checked frontend state transitions against backend message, approval, workflow, and SSE routes.
+  - No frontend lint, type-check, build, browser test, or runtime workflow was executed in this approved step.
+
+### [2026-12-18] Senior Lead Audit — Step 3: Security, Isolation & Git Controls (Completed)
+- **Scope**: Read-only review of platform authentication, secret handling, agent tool boundaries, generated-code execution, workspace/path controls, ZIP ingestion, remote Git validation, repository isolation, branching, and release-manifest evidence.
+- **Verdict**: **REJECT / NOT SAFE FOR ENTERPRISE OR UNTRUSTED REQUIREMENTS**. Several defensive utilities exist, but core execution and access boundaries do not enforce the documented security model.
+- **Blockers / High-Risk Findings**:
+  - Generated builds, tests, and services run directly on the host through `subprocess.run` / `subprocess.Popen`; no Docker SDK execution, restricted container network, CPU, or memory isolation is implemented.
+  - Agent 5 deliberately collects `.env` files, serializes their contents into its audit prompt, and calls the configured LLM. This can disclose generated-project secrets to a cloud provider and bypasses the sensitive-file guard.
+  - No platform authentication or authorization layer was found on project, workflow, approval, file, analytics, Git-push, or deletion APIs. Project deletion is irreversible and confirmation is disabled by default unless `AAISE_STRICT_DELETE_APPROVAL=true`.
+  - The Agent 4 tool allowlist is empty, but Agent 4 directly invokes file, Git, process, and test-writing helpers, so the declared zero-source/read restriction is not an effective enforcement boundary.
+  - Git repositories are initialized only when a remote URL exists; without one, commit operations return the non-hash sentinel `FILE_SAVED`. This contradicts mandatory local dual-repository/version-control claims.
+  - No `git worktree` implementation was found. Branch and merge helpers silently swallow Git failures and may return requested branch names even when no branch operation occurred.
+  - Release manifests are created without passing test-run or security-scan IDs and contain no human approver field; `FILE_SAVED` can also be stored as the mandatory channel commit hash.
+- **Additional Findings**:
+  - `custom_workspace_path` is accepted by the create-project API but is not a persisted `ProjectORM` field and is not used by workspace resolution.
+  - Multipart uploads are fully read into memory before ZIP safeguards run, leaving an unauthenticated memory-exhaustion path. ZIP extraction itself has traversal, file-count, type, and extracted-size controls.
+  - Initial project `git_remote_url` is persisted and added to Git without the high-risk URL validation used by the chat-driven push path.
+- **Positive Controls Verified**:
+  - The platform `.env` is ignored and was not found in Git history; no tracked secret-signature matches were found in the reviewed tracked files.
+  - Workspace path resolution blocks traversal, write tools block `.git`, `.env`, and executable extensions, subprocess commands use argument arrays rather than `shell=True`, and chat-driven pushes perform URL/secret checks.
+- **Verification Evidence**:
+  - Static source and tracked-file inspection only; no secret values were read or emitted.
+  - No runtime exploit, external push, destructive action, or test suite was executed in this approved step.
+
+### [2026-12-18] Senior Lead Audit — Step 4: Automated Test & Build Execution (Completed)
+- **Scope**: Executed the complete Python test suite, frontend TypeScript validation, ESLint, production build, and targeted reruns of critical integration failures. No application source fixes were made.
+- **Verdict**: **REJECT / TEST GATE FAILED**. Buildability is partially demonstrated, but the backend suite, core agent workflow scenarios, QA/security integrations, and frontend lint gate are not green.
+- **Execution Evidence**:
+  - `python -m pytest -v --tb=short` → **FAILED** after 299.16 seconds: **323 passed, 40 failed, 4 skipped, 17 warnings** out of 367 tests.
+  - `npx tsc --noEmit` → **PASSED** with exit code 0.
+  - `npm run build` → **PASSED**; Next.js 16.4.6 production compilation, TypeScript phase, and 4/4 static pages completed successfully.
+  - `npm run lint` → **FAILED** with **59 findings: 25 errors and 34 warnings**. Errors include synchronous state updates inside effects and widespread explicit `any` usage.
+- **Confirmed Critical Failures**:
+  - All three E2E topology scenarios failed to reach `is_completed=true`; isolated rerun remained **3 failed**.
+  - QA black-box integration produced zero passes where passing contracts were expected. One result was internally contradictory: `success=False` while its summary said “All contract tests passed.”
+  - The security honeypot detected only one of two expected vulnerabilities; isolated QA/security rerun remained **3 failed, 1 passed**.
+  - Mandatory-agent API behavior failed its assertion because Agent 1 was returned as non-mandatory.
+  - Workflow API returned `CLARIFICATION_REQUIRED` instead of the expected `RUNNING` state.
+  - Git auto-initialization, framework clarification, security reviewer, provider resolution, model configuration, and release workflow tests also failed.
+- **Test Reliability / Secret-Handling Finding**:
+  - The malformed-LLM-config test passed when run alone, but its global `settings._llm_config` mutation was not safely isolated in the complete run and contributed to cascading `AttributeError` failures in later tests.
+  - A failed assertion rendered the full `Settings` object, exposing configured provider credentials in captured CLI output. All affected credentials must be rotated, and settings fields/logging must use secret-safe representations.
+- **Runtime Probe Note**:
+  - Uvicorn successfully reached application startup on a local test port. A separate-process HTTP probe was blocked by the execution sandbox's process/network isolation, so no live HTTP pass is claimed; API integration evidence comes from the executed pytest integration suite.
+
+### [2026-12-18] Senior Lead Audit — Step 5: Prioritized Remediation Roadmap (Completed)
+- Created `docs/SENIOR_AUDIT_REMEDIATION_PLAN.md` with twelve separately approved implementation and verification steps.
+- Prioritized credential containment, authentication, Docker-only execution, authentic release gates, and Agent 4/5 boundaries as P0 work before Git, configuration, SSE/UI, QA/security correctness, frontend cleanup, and claim alignment.
+- Defined target modules, implementation scope, and objective exit criteria for every step.
+- No application source code, database schema, credentials, or runtime configuration was changed in this planning step.
+- Recommended next approval: **Step 5.1 — Credential incident containment**.
 
 
 

@@ -15,6 +15,7 @@ from src.domain.text_utils import (
     load_existing_codebase_context,
 )
 from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool, get_file_write_tool
+from src.infrastructure.execution.process_manager import ProjectProcessManager
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
@@ -151,12 +152,10 @@ class MainCodingAgent(BaseAgent):
             try:
                 sln_file = Path(repo_path) / "channel-app.sln"
                 target = "channel-app.sln" if sln_file.exists() else "channel-app.csproj"
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     ["dotnet", "build", target, "--nologo", "-v", "minimal"],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 success = (res.returncode == 0) and ("Build FAILED" not in output)
@@ -166,15 +165,14 @@ class MainCodingAgent(BaseAgent):
 
         if stack == "python":
             try:
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [sys.executable, "-m", "compileall", "-q", repo_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
+                    timeout_seconds=60,
                 )
                 success = (res.returncode == 0)
                 output = f"{res.stdout}\n{res.stderr}".strip()
-                return success, output if not success else "Python syntax verification passed."
+                return success, output if not success else "Python syntax verification passed (compileall exit 0)."
             except Exception as e:
                 return False, f"Python syntax verification failed: {e}"
 
@@ -216,6 +214,12 @@ class MainCodingAgent(BaseAgent):
                 matched.add(norm)
         return matched
 
+    @staticmethod
+    def _run_trusted(repo_path: str, cmd: list[str], timeout_seconds: int = 90) -> subprocess.CompletedProcess[str]:
+        repo_p = Path(repo_path).resolve()
+        pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
+        return pm.run_trusted_command(cmd=cmd, cwd=repo_p, timeout_seconds=timeout_seconds)
+
     def _execute_unit_test_regression_check(
         self, repo_path: str, target_framework: str
     ) -> tuple[bool, str]:
@@ -230,7 +234,8 @@ class MainCodingAgent(BaseAgent):
                 return True, "No C# unit test project found."
             try:
                 target = str(test_csprojs[0].relative_to(repo_p))
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [
                         "dotnet",
                         "test",
@@ -242,10 +247,7 @@ class MainCodingAgent(BaseAgent):
                         "--filter",
                         "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_",
                     ],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = (res.returncode == 0) and ("Failed!" not in output)
@@ -258,12 +260,10 @@ class MainCodingAgent(BaseAgent):
             if not test_files:
                 return True, "No Python unit tests found."
             try:
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [sys.executable, "-m", "pytest", "-q"],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = res.returncode in (0, 5)
@@ -462,8 +462,8 @@ class MainCodingAgent(BaseAgent):
                     sln_path = Path(target_repo_path) / "channel-app.sln"
                     if not sln_path.exists():
                         try:
-                            subprocess.run(["dotnet", "new", "sln", "-n", "channel-app"], cwd=target_repo_path, capture_output=True, timeout=30)
-                            subprocess.run(["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"], cwd=target_repo_path, capture_output=True, timeout=30)
+                            self._run_trusted(target_repo_path, ["dotnet", "new", "sln", "-n", "channel-app"], timeout_seconds=30)
+                            self._run_trusted(target_repo_path, ["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"], timeout_seconds=30)
                             if "channel-app.sln" not in written_files:
                                 written_files.append("channel-app.sln")
                         except Exception as e:
@@ -472,7 +472,11 @@ class MainCodingAgent(BaseAgent):
                     test_csproj = Path(target_repo_path) / "channel-app.Tests" / "channel-app.Tests.csproj"
                     if test_csproj.exists():
                         try:
-                            subprocess.run(["dotnet", "sln", "channel-app.sln", "add", "channel-app.Tests/channel-app.Tests.csproj"], cwd=target_repo_path, capture_output=True, timeout=30)
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "sln", "channel-app.sln", "add", "channel-app.Tests/channel-app.Tests.csproj"],
+                                timeout_seconds=30,
+                            )
                         except Exception as e:
                             logger.warning(f"Could not register test project in solution: {e}")
 
@@ -602,14 +606,15 @@ class MainCodingAgent(BaseAgent):
         if is_frontend:
             if (Path(target_repo_path) / ".git").exists():
                 try:
-                    subprocess.run(["git", "add", "-A"], cwd=target_repo_path, capture_output=True, timeout=15)
-                    subprocess.run(["git", "commit", "-m", "feat: scaffold frontend client interface"], cwd=target_repo_path, capture_output=True, timeout=15)
-                    rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=target_repo_path, capture_output=True, text=True, timeout=15)
+                    self._run_trusted(target_repo_path, ["git", "add", "-A"], timeout_seconds=15)
+                    self._run_trusted(target_repo_path, ["git", "commit", "-m", "feat: scaffold frontend client interface"], timeout_seconds=15)
+                    rev = self._run_trusted(target_repo_path, ["git", "rev-parse", "HEAD"], timeout_seconds=15)
                     commit_hash = rev.stdout.strip()
-                except Exception:
-                    commit_hash = "FILE_SAVED"
+                except Exception as e:
+                    logger.warning(f"Frontend git commit failed: {e}")
+                    commit_hash = "UNCOMMITTED"
             else:
-                commit_hash = "FILE_SAVED"
+                commit_hash = "UNCOMMITTED"
         else:
             commit_hash = self.git_service.commit_changes(
                 project_id=context.project_id,

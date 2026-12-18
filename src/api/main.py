@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -7,8 +8,9 @@ if _git_bin_dir and Path(_git_bin_dir).exists():
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.api.routes.health import router as health_router
 from src.api.routes.projects import router as projects_router
@@ -16,10 +18,14 @@ from src.api.routes.workflow import router as workflow_router
 from src.api.routes.analytics import router as analytics_router
 from src.infrastructure.config import settings
 from src.infrastructure.db.session import check_database_connection
+from src.infrastructure.logging_sanitizer import install_global_log_sanitizer, redact_sensitive_text
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    install_global_log_sanitizer()
     check_database_connection()
     yield
 
@@ -31,6 +37,15 @@ def create_app() -> FastAPI:
         debug=settings.DEBUG,
         lifespan=lifespan,
     )
+
+    @app.exception_handler(Exception)
+    async def sanitized_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        safe_msg = redact_sensitive_text(str(exc))
+        logger.error("Unhandled API error on %s %s: %s", request.method, request.url.path, safe_msg)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Internal server error: {safe_msg}" if settings.DEBUG else "Internal server error"},
+        )
 
     app.add_middleware(
         CORSMiddleware,

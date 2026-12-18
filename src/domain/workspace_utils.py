@@ -44,15 +44,17 @@ def resolve_project_workspace(
             from src.infrastructure.db.models import GitRepositoryORM, ProjectORM
 
             pid_uuid = project_id if isinstance(project_id, uuid.UUID) else uuid.UUID(pid_str)
+            proj = db.query(ProjectORM).filter_by(id=pid_uuid).first()
+            if proj and getattr(proj, "custom_workspace_path", None):
+                custom_dir = Path(proj.custom_workspace_path).resolve()
+                return custom_dir
             repo_rec = db.query(GitRepositoryORM).filter_by(project_id=pid_uuid).first()
             if repo_rec and repo_rec.local_path:
                 parent_dir = Path(repo_rec.local_path).resolve().parent
                 if parent_dir.exists():
                     return parent_dir
-            if not project_name:
-                proj = db.query(ProjectORM).filter_by(id=pid_uuid).first()
-                if proj and proj.name:
-                    project_name = proj.name
+            if not project_name and proj and proj.name:
+                project_name = proj.name
         except Exception:
             pass
 

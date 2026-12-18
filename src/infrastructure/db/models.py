@@ -71,6 +71,7 @@ class ProjectORM(AuditModelMixin, Base):
     target_framework: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="ACTIVE")
     git_remote_url: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    custom_workspace_path: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
 
     agent_configs: Mapped[list["ProjectAgentConfigORM"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
@@ -323,6 +324,13 @@ class GitReleaseManifestORM(AuditModelMixin, Base):
     mock_commit_hash: Mapped[str | None] = mapped_column(String(40), nullable=True)
     test_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("test_runs.id", ondelete="SET NULL"), nullable=True)
     security_scan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("security_scans.id", ondelete="SET NULL"), nullable=True)
+    build_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    build_evidence: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True, default=None)
+    qa_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    qa_bypass_reason: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    security_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    security_bypass_reason: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    approved_by: Mapped[str | None] = mapped_column(String(200), nullable=True, default=None)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="release_manifests")
 
@@ -349,6 +357,7 @@ class TestRunORM(AuditModelMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True, nullable=True)
     execution_type: Mapped[str] = mapped_column(String(50), nullable=False)
     passed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -393,6 +402,7 @@ class SecurityScanORM(AuditModelMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True, nullable=True)
     scanner_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PASSED")
     scanned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)

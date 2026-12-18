@@ -1563,10 +1563,34 @@ async def start_workflow_multipart_endpoint(
     extracted_docs: list[str] = []
     uploaded_zips: list[tuple[str, bytes]] = []
 
+    MAX_SINGLE_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
+    MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024   # 25 MB per request
+    UPLOAD_CHUNK_BYTES = 64 * 1024
+    total_upload_bytes = 0
+
     if files:
         for f in files:
-            content = await f.read()
             fname = f.filename or "document"
+            chunks: list[bytes] = []
+            file_size = 0
+            while True:
+                chunk = await f.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                file_size += len(chunk)
+                total_upload_bytes += len(chunk)
+                if file_size > MAX_SINGLE_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file '{fname}' exceeds the maximum allowed size of 10 MB.",
+                    )
+                if total_upload_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Total uploaded payload exceeds the maximum allowed size of 25 MB.",
+                    )
+                chunks.append(chunk)
+            content = b"".join(chunks)
             if fname.lower().endswith(".zip"):
                 uploaded_zips.append((fname, content))
             else:

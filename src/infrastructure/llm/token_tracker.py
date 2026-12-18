@@ -54,7 +54,9 @@ class TokenTrackerService:
         # Sanitize error message to ensure no secrets or full tracebacks leak
         sanitized_error = None
         if error_message:
-            sanitized_error = error_message.strip()[:1000]
+            from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+            sanitized_error = redact_sensitive_text(error_message.strip())[:1000]
 
         invocation = LLMInvocationORM(
             agent_execution_id=agent_execution_id,

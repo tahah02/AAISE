@@ -377,7 +377,7 @@ class OrchestratorService:
             and not is_revision_intent
             and tdd_check.exists()
             and has_existing_channel_code
-            and is_code_fix_intent(requirements)
+            and is_code_fix_intent(user_requirement)
         )
         if is_direct_code_fix:
             is_spec_approved = True
@@ -567,6 +567,38 @@ class OrchestratorService:
             "solo_agent": solo_agent,
         }
 
+        # Restore persisted build/commit/QA/security evidence across human-approval resumes
+        try:
+            import json as _json
+            from src.infrastructure.db.models import WorkflowCheckpointORM
+
+            prior_cps = (
+                self.db.query(WorkflowCheckpointORM)
+                .join(WorkflowRunORM, WorkflowCheckpointORM.workflow_run_id == WorkflowRunORM.id)
+                .filter(WorkflowRunORM.project_id == project_id)
+                .order_by(WorkflowCheckpointORM.created_at.desc())
+                .limit(5)
+                .all()
+            )
+            for cp_row in reversed(prior_cps):
+                prior_cp = _json.loads(cp_row.state_data) if cp_row.state_data else {}
+                if isinstance(prior_cp, dict):
+                    for restore_key in (
+                        "build_success",
+                        "build_evidence",
+                        "channel_commit_hash",
+                        "mock_commit_hash",
+                        "qa_status",
+                        "qa_passed_count",
+                        "qa_failed_count",
+                        "security_status",
+                        "security_findings_count",
+                    ):
+                        if restore_key in prior_cp and prior_cp[restore_key] is not None:
+                            initial_state[restore_key] = prior_cp[restore_key]
+        except Exception as cp_err:
+            logger.warning(f"Could not restore prior checkpoint evidence for run {run.id}: {cp_err}")
+
         # Build agents
 
         agent1 = DocumentationReviewerAgent(
@@ -582,7 +614,7 @@ class OrchestratorService:
         )
 
         agent4 = QAEngineerAgent(
-            resolver=self.resolver, git_service=self.git_service, tracker=self.tracker, db=self.db
+            resolver=self.resolver, tracker=self.tracker, db=self.db
         )
 
         agent5 = SecurityReviewerAgent(
@@ -616,6 +648,7 @@ class OrchestratorService:
                 workspace_path=state["workspace_path"],
                 target_framework=state["target_framework"],
                 additional_metadata={
+                    "workflow_run_id": str(run.id),
                     "is_incremental": state.get("is_incremental", False),
                     "target_subsystem": state.get("target_subsystem", "channel-app"),
                     "subsystem_framework": state.get("subsystem_framework"),
@@ -1165,7 +1198,9 @@ class OrchestratorService:
 
             s["channel_commit_hash"] = res.metadata.get("commit_hash")
 
-            s["build_success"] = res.metadata.get("build_success", True)
+            s["build_success"] = bool(res.metadata.get("build_success", False))
+
+            s["build_evidence"] = (res.metadata.get("build_log") or "").strip()
 
             s["current_phase"] = "DEVELOPMENT"
 
@@ -1316,7 +1351,7 @@ class OrchestratorService:
             remediation_count = s.get("defect_remediation_count", 0)
             attempt_num = remediation_count + 1
 
-            if not s.get("build_success", True):
+            if s.get("build_success") is False:
                 s["qa_status"] = "FAILED (BUILD_FAILED)"
                 s["qa_passed_count"] = 0
                 s["qa_failed_count"] = 1
@@ -1353,9 +1388,62 @@ class OrchestratorService:
                 f"For each test case, verify HTTP method, expected status code, request/response JSON payload schemas, and headers."
             )
 
-            ctx = _make_context(s, "Agent 4: Independent QA Engineer", "QA_VERIFICATION")
-            res = await agent4.execute(ctx, eval_prompt)
-            s["qa_status"] = res.metadata.get("overall_status", "PASSED")
+            ws_root = Path(s["workspace_path"])
+            test_spec_content = ""
+            for spec_rel in ("docs/XUNIT_TEST_SPEC.md", "docs/TEST_SPECIFICATION.md", "docs/TECHNICAL_DESIGN.md"):
+                spec_path = ws_root / spec_rel
+                if spec_path.exists():
+                    try:
+                        test_spec_content = spec_path.read_text(encoding="utf-8")[:35000]
+                        break
+                    except Exception:
+                        pass
+
+            from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+            pm = ProjectProcessManager(base_workspace_dir=str(self.git_service.base_workspace_dir))
+            started_mock = False
+            started_channel = False
+            channel_base_url = f"http://127.0.0.1:{live_port}"
+            mock_base_url: str | None = None
+            try:
+                if s.get("requires_mock_vendor") and (ws_root / "mock-vendor-api").exists():
+                    try:
+                        mock_res = pm.start_project(project_id, project.target_framework, subsystem="mock-vendor-api")
+                        m_port = mock_res.get("info", {}).get("port")
+                        if m_port:
+                            mock_base_url = f"http://127.0.0.1:{m_port}"
+                            started_mock = mock_res.get("status") == "RUNNING"
+                    except Exception as e:
+                        logger.warning(f"Orchestrator could not start mock-vendor-api for QA: {e}")
+
+                if (ws_root / "channel-app").exists():
+                    try:
+                        ch_res = pm.start_project(project_id, project.target_framework, subsystem="channel-app")
+                        c_port = ch_res.get("info", {}).get("port")
+                        if c_port:
+                            channel_base_url = f"http://127.0.0.1:{c_port}"
+                            started_channel = ch_res.get("status") == "RUNNING"
+                    except Exception as e:
+                        logger.warning(f"Orchestrator could not start channel-app for QA: {e}")
+
+                ctx = _make_context(s, "Agent 4: Independent QA Engineer", "QA_VERIFICATION")
+                ctx.additional_metadata.update(
+                    {
+                        "test_spec_content": test_spec_content,
+                        "channel_base_url": channel_base_url,
+                        "mock_base_url": mock_base_url,
+                        "requires_mock_vendor": bool(s.get("requires_mock_vendor")),
+                    }
+                )
+                res = await agent4.execute(ctx, eval_prompt)
+            finally:
+                if started_channel:
+                    pm.stop_project(project_id, subsystem="channel-app")
+                if started_mock:
+                    pm.stop_project(project_id, subsystem="mock-vendor-api")
+
+            s["qa_status"] = res.metadata.get("overall_status", "PASSED" if res.success else "FAILED")
             s["qa_passed_count"] = res.metadata.get("passed_count", 0)
             s["qa_failed_count"] = res.metadata.get("failed_count", 0)
             s["current_phase"] = "QA_VERIFICATION"
@@ -1709,7 +1797,7 @@ class OrchestratorService:
                     new_app = self.approval_engine.create_approval_request(
                         workflow_run_id=run.id,
                         gate_type="SECURITY_AUDIT",
-                        prompt_text=f"Agent 5 has completed Security SAST Audit ({s.get('security_status', 'PASSED')}). Shall I proceed to Release Promotion & Manifest generation?",
+                        prompt_text=f"Agent 5 has completed Security SAST Audit ({s.get('security_status', 'NOT_RUN')}). Shall I proceed to Release Promotion & Manifest generation?",
                     )
                     save_chat_message(
                         self.db,
@@ -1738,12 +1826,81 @@ class OrchestratorService:
                 s["is_cancelled"] = True
                 return s
 
-            # Generate GitReleaseManifest
+            # Gather authentic build, QA, security, and human approval evidence strictly for current workflow run
+            from src.infrastructure.db.models import SecurityScanORM, TestRunORM
 
-            manifest = self.git_service.create_release_manifest(
-                project_id=uuid.UUID(s["project_id"]),
-                release_tag=f"v0.1.{s.get('iteration', 0)}",
+            enabled_map = s.get("enabled_agents") or {}
+            qa_enabled = bool(enabled_map.get(AgentType.QA_ENGINEER.name, enabled_map.get("AGENT_4", True)))
+            sec_enabled = bool(enabled_map.get(AgentType.SECURITY_REVIEWER.name, enabled_map.get("AGENT_5", True)))
+
+            latest_test_run = (
+                self.db.query(TestRunORM)
+                .filter_by(project_id=project_id, workflow_run_id=run.id)
+                .order_by(TestRunORM.created_at.desc())
+                .first()
             )
+            latest_sec_scan = (
+                self.db.query(SecurityScanORM)
+                .filter_by(project_id=project_id, workflow_run_id=run.id)
+                .order_by(SecurityScanORM.created_at.desc())
+                .first()
+            )
+            expected_release_gate = (
+                "SECURITY_AUDIT" if sec_enabled else ("QA_VERIFICATION" if qa_enabled else "DEVELOPMENT")
+            )
+            latest_approval = (
+                self.db.query(HumanApprovalORM)
+                .filter_by(workflow_run_id=run.id, gate_type=expected_release_gate, status="APPROVED")
+                .order_by(HumanApprovalORM.resolved_at.desc())
+                .first()
+            )
+            build_status = (
+                "PASSED"
+                if s.get("build_success") is True
+                else ("FAILED" if s.get("build_success") is False else "NOT_RUN")
+            )
+            build_evidence = (s.get("build_evidence") or "").strip() or None
+            qa_status_val = s.get("qa_status") or ("SKIPPED (MANUAL_QA_ELECTED)" if not qa_enabled else "NOT_RUN")
+            sec_status_val = s.get("security_status") or (
+                "SKIPPED (SECURITY_BYPASSED_BY_CONFIG)" if not sec_enabled else "NOT_RUN"
+            )
+            approved_by_val = (
+                f"approval:{latest_approval.id}:{latest_approval.gate_type}" if latest_approval else None
+            )
+
+            # Generate GitReleaseManifest with strict authentic evidence enforcement
+            try:
+                manifest = self.git_service.create_release_manifest(
+                    project_id=uuid.UUID(s["project_id"]),
+                    release_tag=f"v0.1.{s.get('iteration', 0)}",
+                    test_run_id=latest_test_run.id if (qa_enabled and latest_test_run) else None,
+                    security_scan_id=latest_sec_scan.id if (sec_enabled and latest_sec_scan) else None,
+                    workflow_run_id=run.id,
+                    build_status=build_status,
+                    build_evidence=build_evidence,
+                    qa_enabled=qa_enabled,
+                    qa_status=qa_status_val,
+                    qa_bypass_reason="MANUAL_QA_ELECTED" if not qa_enabled else None,
+                    security_enabled=sec_enabled,
+                    security_status=sec_status_val,
+                    security_bypass_reason="SECURITY_BYPASSED_BY_CONFIG" if not sec_enabled else None,
+                    approved_by=approved_by_val,
+                    strict_evidence=True,
+                )
+            except (ValueError, Exception) as manifest_err:
+                s["is_completed"] = False
+                s["current_phase"] = "RELEASE_BLOCKED"
+                run.status = "FAILED"
+                run.current_phase = "RELEASE_BLOCKED"
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "assistant",
+                    f"### Release Promotion Blocked\n\nRelease manifest could not be created because mandatory verification evidence is missing or invalid:\n- `{manifest_err}`",
+                )
+                self.checkpoint_service.save_checkpoint(run.id, "RELEASE_BLOCKED", s)
+                self.db.commit()
+                return s
 
             s["release_tag"] = manifest.release_tag
 
@@ -1762,7 +1919,7 @@ class OrchestratorService:
                 bool(s.get("mock_commit_hash")) or (workspace_dir / "mock-vendor-api").exists()
             )
 
-            if not s.get("build_success", True):
+            if s.get("build_success") is not True:
                 run.status = "FAILED"
                 release_msg = "Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
             elif str(s.get("qa_status", "")).startswith("FAILED"):

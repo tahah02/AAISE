@@ -18,6 +18,7 @@ from src.domain.text_utils import (
     load_existing_codebase_context,
 )
 from src.domain.tools import execute_file_write, get_file_write_tool
+from src.infrastructure.execution.process_manager import ProjectProcessManager
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
@@ -160,6 +161,12 @@ class MockVendorDeveloperAgent(BaseAgent):
                 changed = True
         return changed
 
+    @staticmethod
+    def _run_trusted(repo_path: str, cmd: list[str], timeout_seconds: int = 90) -> subprocess.CompletedProcess[str]:
+        repo_p = Path(repo_path).resolve()
+        pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
+        return pm.run_trusted_command(cmd=cmd, cwd=repo_p, timeout_seconds=timeout_seconds)
+
     def _verify_mock_build_and_tests(
         self, repo_path: str, effective_framework: str
     ) -> tuple[bool, bool, str]:
@@ -174,13 +181,7 @@ class MockVendorDeveloperAgent(BaseAgent):
                 return False, False, "No .csproj found in mock-vendor-api repository."
 
             main_csproj = csproj_files[0]
-            build_proc = subprocess.run(
-                ["dotnet", "build", str(main_csproj)],
-                cwd=repo_path,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            build_proc = self._run_trusted(repo_path, ["dotnet", "build", str(main_csproj)], timeout_seconds=120)
             build_out = (build_proc.stdout or "") + "\n" + (build_proc.stderr or "")
             logs.append(build_out.strip())
             if build_proc.returncode != 0:
@@ -188,13 +189,7 @@ class MockVendorDeveloperAgent(BaseAgent):
 
             test_csprojs = list(root.rglob("*Tests*.csproj"))
             if test_csprojs:
-                test_proc = subprocess.run(
-                    ["dotnet", "test", str(test_csprojs[0])],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
+                test_proc = self._run_trusted(repo_path, ["dotnet", "test", str(test_csprojs[0])], timeout_seconds=120)
                 test_out = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")
                 logs.append(test_out.strip())
                 if test_proc.returncode != 0:
@@ -207,26 +202,14 @@ class MockVendorDeveloperAgent(BaseAgent):
                 js_files = list(root.glob("*.js"))
                 server_js = js_files[0] if js_files else server_js
             if server_js.exists():
-                chk = subprocess.run(
-                    ["node", "--check", str(server_js)],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
+                chk = self._run_trusted(repo_path, ["node", "--check", str(server_js)], timeout_seconds=30)
                 out = (chk.stdout or "") + "\n" + (chk.stderr or "")
                 logs.append(out.strip())
                 if chk.returncode != 0:
                     return False, False, "\n".join(logs)
             test_js = root / "server.test.js"
             if test_js.exists():
-                tproc = subprocess.run(
-                    ["node", "--test", str(test_js)],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                tproc = self._run_trusted(repo_path, ["node", "--test", str(test_js)], timeout_seconds=60)
                 tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
                 logs.append(tout.strip())
                 if tproc.returncode != 0:
@@ -243,12 +226,10 @@ class MockVendorDeveloperAgent(BaseAgent):
 
         test_py_files = list(root.glob("test_*.py"))
         if test_py_files:
-            tproc = subprocess.run(
+            tproc = self._run_trusted(
+                repo_path,
                 [sys.executable, "-m", "pytest", "-q", "-p", "no:langsmith"],
-                cwd=repo_path,
-                capture_output=True,
-                text=True,
-                timeout=60,
+                timeout_seconds=60,
             )
             tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
             logs.append(tout.strip())
@@ -434,19 +415,9 @@ class MockVendorDeveloperAgent(BaseAgent):
                 sln_path = Path(mock_repo_path) / "mock-vendor-api.sln"
                 if not sln_path.exists():
                     try:
-                        subprocess.run(
-                            ["dotnet", "new", "sln", "-n", "mock-vendor-api"],
-                            cwd=mock_repo_path,
-                            capture_output=True,
-                            timeout=30,
-                        )
+                        self._run_trusted(mock_repo_path, ["dotnet", "new", "sln", "-n", "mock-vendor-api"], timeout_seconds=30)
                         for csproj in Path(mock_repo_path).rglob("*.csproj"):
-                            subprocess.run(
-                                ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)],
-                                cwd=mock_repo_path,
-                                capture_output=True,
-                                timeout=30,
-                            )
+                            self._run_trusted(mock_repo_path, ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)], timeout_seconds=30)
                     except Exception as exc:
                         logger.warning(f"Could not create mock-vendor-api.sln: {exc}")
 

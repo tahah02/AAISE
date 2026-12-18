@@ -74,7 +74,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
         (
             "AGENT_1",
             "Agent 1: Documentation Reviewer",
-            False,
+            True,
             True,
             "bedrock",
             "global.anthropic.claude-sonnet-4-6",
@@ -87,7 +87,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             "bedrock",
             "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", True, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
@@ -161,6 +161,11 @@ def ensure_project_agent_configs(
                     is_enabled = agent_toggles.get(
                         "agent5", agent_toggles.get("agent5_enabled", spec["default_enabled"])
                     )
+            if spec["is_mandatory"] and not is_enabled:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} is mandatory and cannot be disabled.",
+                )
 
             orm = ProjectAgentConfigORM(
                 project_id=project_id,
@@ -201,21 +206,46 @@ def list_projects(db: Session = Depends(get_db)):
 
 @router.post("", response_model=ProjectItem, status_code=status.HTTP_201_CREATED)
 def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
+    if req.git_remote_url and req.git_remote_url.strip():
+        from src.application.guardrails.high_risk_guard import HighRiskGuard
+
+        allowed, reason = HighRiskGuard.validate_git_remote_url(req.git_remote_url.strip())
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason or "Invalid git_remote_url")
+
+    validated_custom_ws: str | None = None
+    if req.custom_workspace_path and req.custom_workspace_path.strip():
+        raw_ws = req.custom_workspace_path.strip()
+        if ".." in Path(raw_ws).parts:
+            raise HTTPException(status_code=400, detail="custom_workspace_path cannot contain parent traversal ('..').")
+        workspace_root = Path(os.getenv("AAISE_WORKSPACE_ROOT", "./workspace")).resolve()
+        candidate_ws = Path(raw_ws)
+        resolved_ws = (workspace_root / candidate_ws).resolve() if not candidate_ws.is_absolute() else candidate_ws.resolve()
+        if resolved_ws == workspace_root or not resolved_ws.is_relative_to(workspace_root):
+            raise HTTPException(
+                status_code=400,
+                detail=f"custom_workspace_path must reside inside the configured workspace root '{workspace_root}'.",
+            )
+        validated_custom_ws = str(resolved_ws)
+
+    if req.agent_toggles:
+        for mand_key, aliases in (("AGENT_1", ("agent1", "agent1_enabled")), ("AGENT_3", ("agent3", "agent3_enabled"))):
+            for alias in aliases:
+                if alias in req.agent_toggles and req.agent_toggles[alias] is False:
+                    raise HTTPException(status_code=400, detail=f"{mand_key} is mandatory and cannot be disabled.")
 
     project = ProjectORM(
         name=req.name,
         description=req.description,
         target_framework=req.target_framework,
         status="ACTIVE",
-        git_remote_url=req.git_remote_url,
+        git_remote_url=req.git_remote_url.strip() if req.git_remote_url and req.git_remote_url.strip() else None,
+        custom_workspace_path=validated_custom_ws,
     )
 
     db.add(project)
 
     db.flush()
-
-    if req.custom_workspace_path:
-        project.custom_workspace_path = req.custom_workspace_path
 
     db.commit()
 
@@ -244,8 +274,7 @@ def delete_project(
     confirm: bool = False,
     db: Session = Depends(get_db),
 ):
-    strict_delete = os.getenv("AAISE_STRICT_DELETE_APPROVAL", "false").strip().lower() == "true"
-    if strict_delete and not confirm:
+    if not confirm:
         raise HTTPException(
             status_code=403,
             detail="Explicit human confirmation required for irreversible project deletion (pass ?confirm=true).",
@@ -256,10 +285,25 @@ def delete_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     try:
+        from src.domain.workspace_utils import MARKER_FILENAME
+
         git_service = GitService(db=db)
-        repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+        base_ws_root = git_service.base_workspace_dir.resolve()
+        repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP)).resolve()
         ws_dir = repo_dir.parent if repo_dir.name in ("channel-app", "mock-vendor-api") else repo_dir
-        if ws_dir.exists() and ws_dir.is_dir():
+        marker_file = ws_dir / MARKER_FILENAME
+        is_owned_by_project = (
+            marker_file.exists()
+            and marker_file.read_text(encoding="utf-8").strip() == str(project.id)
+        )
+        is_uuid_subdir = ws_dir.name == str(project.id)
+        if (
+            ws_dir.exists()
+            and ws_dir.is_dir()
+            and ws_dir != base_ws_root
+            and ws_dir.is_relative_to(base_ws_root)
+            and (is_owned_by_project or is_uuid_subdir)
+        ):
             shutil.rmtree(ws_dir, ignore_errors=True)
     except Exception as e:
         logger.warning(f"Could not delete workspace directory for project {project_id}: {e}")
@@ -522,6 +566,13 @@ def update_project_agents(
         if "agent5" in req.toggles:
             toggles_to_apply["AGENT_5"] = req.toggles["agent5"]
 
+    for mand_key in ("AGENT_1", "AGENT_3"):
+        if toggles_to_apply.get(mand_key) is False:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{mand_key} is mandatory and cannot be disabled.",
+            )
+
     for c in configs:
         atype = str(c.agent_type).upper()
         for key, val in toggles_to_apply.items():
@@ -581,6 +632,14 @@ def update_project_agent_config(
 
     if target:
         if req.is_enabled is not None:
+            atype_upper = str(target.agent_type).upper()
+            if req.is_enabled is False and (
+                "AGENT_1" in atype_upper or "DOC" in atype_upper or "AGENT_3" in atype_upper or "MAIN" in atype_upper
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{target.agent_type} is mandatory and cannot be disabled.",
+                )
             target.is_enabled = req.is_enabled
         if req.provider is not None:
             target.provider = req.provider

@@ -4,7 +4,7 @@ os.environ["LITELLM_MODE"] = "DEV"
 os.environ["LITELLM_TELEMETRY"] = "False"
 import json
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.domain.enums import LLMProvider
@@ -65,15 +65,15 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_RECYCLE: int = 1800
 
-    GEMINI_API_KEY: str | None = None
-    GROQ_API_KEY: str | None = None
-    OPENROUTER_API_KEY: str | None = None
-    ANTHROPIC_API_KEY: str | None = None
-    AWS_BEARER_TOKEN_BEDROCK: str | None = None
+    GEMINI_API_KEY: SecretStr | None = None
+    GROQ_API_KEY: SecretStr | None = None
+    OPENROUTER_API_KEY: SecretStr | None = None
+    ANTHROPIC_API_KEY: SecretStr | None = None
+    AWS_BEARER_TOKEN_BEDROCK: SecretStr | None = None
     AWS_REGION_NAME: str = "ap-southeast-5"
-    OPENAI_API_KEY: str | None = None
-    DEEPSEEK_API_KEY: str | None = None
-    CUSTOM_LLM_API_KEY: str | None = None
+    OPENAI_API_KEY: SecretStr | None = None
+    DEEPSEEK_API_KEY: SecretStr | None = None
+    CUSTOM_LLM_API_KEY: SecretStr | None = None
     CUSTOM_LLM_API_BASE: str | None = None
     OLLAMA_BASE_URL: str = "http://localhost:11434"
 
@@ -90,6 +90,32 @@ class Settings(BaseSettings):
     ]
 
     _llm_config: LLMConfigFile | None = None
+
+    def get_secret(self, field_name: str) -> str | None:
+        val = getattr(self, field_name, None)
+        if val is None:
+            return None
+        if isinstance(val, SecretStr):
+            return val.get_secret_value()
+        return str(val)
+
+    def iter_secret_values(self) -> list[str]:
+        secret_fields = (
+            "GEMINI_API_KEY",
+            "GROQ_API_KEY",
+            "OPENROUTER_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "CUSTOM_LLM_API_KEY",
+        )
+        out: list[str] = []
+        for fname in secret_fields:
+            v = self.get_secret(fname)
+            if v and len(v) > 4:
+                out.append(v)
+        return out
 
     def ensure_data_dir(self) -> None:
         if self.DATABASE_URL.startswith("sqlite:///"):
