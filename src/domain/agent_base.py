@@ -1,6 +1,7 @@
 import logging
 from abc import ABC, abstractmethod
 from typing import Any
+
 from sqlalchemy.orm import Session
 
 from src.domain.enums import AgentType
@@ -115,6 +116,6 @@ class BaseAgent(ABC, IAgent):
                     success=True,
                     response=response,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - token tracking must not fail agent execution
                 logger.warning(f"Could not track tokens for {self.agent_type}: {e}")
         return response

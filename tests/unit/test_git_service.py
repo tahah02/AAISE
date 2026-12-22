@@ -1,13 +1,13 @@
 import shutil
 import tempfile
-import uuid
-import pytest
 from pathlib import Path
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.enums import RepositoryType
-from src.infrastructure.db.models import Base, ProjectORM, GitRepositoryORM
+from src.infrastructure.db.models import Base, GitRepositoryORM, ProjectORM
 from src.infrastructure.git.git_service import GitService
 from src.ports.git_service import IGitService
 

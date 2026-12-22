@@ -54,25 +54,25 @@ def build_doc_reviewer_tdd_prompt(
 
     if is_dotnet:
         stack_normative_rules = (
-            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable C# classes, methods, interceptor implementations, or code snippets inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and rules purely through prose, Markdown tables, and interface definitions. Actual code implementation belongs strictly to Agent 3.\n"
-            f"   - SQLite PRAGMA & Interceptor: Mandate 'SqlitePragmaInterceptor' (DbConnectionInterceptor) in EF Core configuration to strictly enforce PRAGMA foreign_keys = ON; and PRAGMA journal_mode = WAL; on every connection.\n"
-            f"   - Reverse Proxy & Headers: Mandate app.UseForwardedHeaders() at the very top of Program.cs middleware pipeline.\n"
-            f"   - Strict JSON & Duplicate Key Check: Mandate Utf8JsonReader duplicate-property validation or strict System.Text.Json options (JsonUnmappedMemberHandling.Disallow, JsonNumberHandling.Strict) to reject duplicate JSON keys with HTTP 400 Bad Request.\n"
-            f"   - DateTime Persistence: Mandate explicit UTC roundtrip 'ValueConverter<DateTime, DateTime>' for all entity DateTime properties.\n"
-            f"   - Unicode Counting: Validate string length boundaries using Unicode scalar counting (EnumerateRunes().Count()).\n"
+            "   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable C# classes, methods, interceptor implementations, or code snippets inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and rules purely through prose, Markdown tables, and interface definitions. Actual code implementation belongs strictly to Agent 3.\n"
+            "   - SQLite PRAGMA & Interceptor: Mandate 'SqlitePragmaInterceptor' (DbConnectionInterceptor) in EF Core configuration to strictly enforce PRAGMA foreign_keys = ON; and PRAGMA journal_mode = WAL; on every connection.\n"
+            "   - Reverse Proxy & Headers: Mandate app.UseForwardedHeaders() at the very top of Program.cs middleware pipeline.\n"
+            "   - Strict JSON & Duplicate Key Check: Mandate Utf8JsonReader duplicate-property validation or strict System.Text.Json options (JsonUnmappedMemberHandling.Disallow, JsonNumberHandling.Strict) to reject duplicate JSON keys with HTTP 400 Bad Request.\n"
+            "   - DateTime Persistence: Mandate explicit UTC roundtrip 'ValueConverter<DateTime, DateTime>' for all entity DateTime properties.\n"
+            "   - Unicode Counting: Validate string length boundaries using Unicode scalar counting (EnumerateRunes().Count()).\n"
         )
     elif is_python:
         stack_normative_rules = (
-            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable Python source files or full function implementations inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and contracts through prose, Markdown tables, and Pydantic/interface signatures. Actual code implementation belongs strictly to Agent 3.\n"
-            f"   - Persistence & SQLite PRAGMAs: Mandate SQLAlchemy 2.x declarative models with explicit engine connect event enforcing `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL` (when using SQLite) and clean session lifecycle management.\n"
-            f"   - Request Validation & Strict Schemas: Mandate Pydantic v2 request/response models with `extra='forbid'`, strict field constraints, and timezone-aware UTC `datetime` serialization.\n"
-            f"   - Middleware & Proxy Headers: Mandate FastAPI middleware for correlation IDs, structured logging, and global exception handling.\n"
+            "   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable Python source files or full function implementations inside docs/TECHNICAL_DESIGN.md. Specify architectural patterns, schemas, tables, and contracts through prose, Markdown tables, and Pydantic/interface signatures. Actual code implementation belongs strictly to Agent 3.\n"
+            "   - Persistence & SQLite PRAGMAs: Mandate SQLAlchemy 2.x declarative models with explicit engine connect event enforcing `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL` (when using SQLite) and clean session lifecycle management.\n"
+            "   - Request Validation & Strict Schemas: Mandate Pydantic v2 request/response models with `extra='forbid'`, strict field constraints, and timezone-aware UTC `datetime` serialization.\n"
+            "   - Middleware & Proxy Headers: Mandate FastAPI middleware for correlation IDs, structured logging, and global exception handling.\n"
         )
     elif is_node_ts:
         stack_normative_rules = (
-            f"   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable TypeScript/JavaScript source files inside docs/TECHNICAL_DESIGN.md. Specify component hierarchy, API contracts, schemas, and validation rules through prose and Markdown tables. Actual code implementation belongs strictly to Agent 3.\n"
-            f"   - Strict Typing & Validation: Mandate strict TypeScript interfaces and runtime schema validation (e.g. Zod) for all API request/response payloads.\n"
-            f"   - Error Handling & Middleware: Mandate centralized error handling emitting consistent JSON error payloads and structured request logging.\n"
+            "   - ARCHITECTURAL SPECIFICATION RULE: DO NOT write raw executable TypeScript/JavaScript source files inside docs/TECHNICAL_DESIGN.md. Specify component hierarchy, API contracts, schemas, and validation rules through prose and Markdown tables. Actual code implementation belongs strictly to Agent 3.\n"
+            "   - Strict Typing & Validation: Mandate strict TypeScript interfaces and runtime schema validation (e.g. Zod) for all API request/response payloads.\n"
+            "   - Error Handling & Middleware: Mandate centralized error handling emitting consistent JSON error payloads and structured request logging.\n"
         )
     else:
         stack_normative_rules = (

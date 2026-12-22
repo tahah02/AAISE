@@ -1,5 +1,8 @@
 import json
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,8 +92,8 @@ class PreLLMGuardrailService:
         if self.config_path.exists():
             try:
                 raw_data = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                logger.warning("Failed to load guardrail config %s: %s", self.config_path, exc)
 
         jailbreak = raw_data.get("jailbreak_patterns", [])
         malicious = raw_data.get("malicious_request_patterns", [])
@@ -380,9 +383,9 @@ class PreLLMGuardrailService:
     async def evaluate_semantic_scope(
         self,
         initial_result: GuardrailResult,
-        db: object | None = None,
-        project_id: object | None = None,
-        resolver: object | None = None,
+        db: Any = None,
+        project_id: Any = None,
+        resolver: Any = None,
     ) -> GuardrailResult:
         """
         Secondary semantic scope judge invoked ONLY when fast-pass keywords return OUT_OF_SCOPE.
@@ -402,7 +405,12 @@ class PreLLMGuardrailService:
             from src.ports.llm_gateway import LLMMessage, LLMRequest
 
             active_resolver = resolver or LLMProviderResolver()
-            resolved = active_resolver.resolve(
+            resolve_fn = getattr(active_resolver, "resolve_agent_config", None) or getattr(
+                active_resolver, "resolve", None
+            )
+            if resolve_fn is None:
+                return initial_result
+            resolved = resolve_fn(
                 session=db,
                 project_id=project_id,
                 agent=AgentType.DOC_REVIEWER,
@@ -433,7 +441,7 @@ class PreLLMGuardrailService:
                     sanitized_text=initial_result.sanitized_text,
                     redacted_items=initial_result.redacted_items,
                 )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - optional LLM guardrail fails open to deterministic result
+            logger.debug("Optional LLM guardrail classifier skipped: %s", exc)
 
         return initial_result

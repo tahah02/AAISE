@@ -604,10 +604,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         </div>
                       )}
 
-                      {(m.text?.includes("Would you like to push this release to GitHub") || (m as any).is_release_completed || (m as any).metadata?.is_release_completed) && (() => {
+                      {(m.text?.includes("Would you like to push this release to GitHub") || m.is_release_completed || m.metadata?.is_release_completed) && (() => {
                         const showDualRepoInputs =
-                          Boolean((m as any).has_mock_repo) ||
-                          Boolean((m as any).metadata?.has_mock_repo) ||
+                          Boolean(m.has_mock_repo) ||
+                          Boolean(m.metadata?.has_mock_repo) ||
                           Boolean(m.text?.includes("mock:")) ||
                           hasMockRepo;
 

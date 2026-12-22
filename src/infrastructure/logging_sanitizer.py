@@ -23,8 +23,8 @@ def _collect_runtime_secrets() -> list[str]:
         from src.infrastructure.config import settings
 
         secrets.extend(settings.iter_secret_values())
-    except Exception:
-        pass
+    except (ImportError, AttributeError):
+        secrets = list(secrets)
     for env_k, env_v in os.environ.items():
         if env_v and len(env_v) > 4 and any(tok in env_k.upper() for tok in _SENSITIVE_ENV_TOKENS):
             secrets.append(env_v)

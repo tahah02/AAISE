@@ -1,5 +1,6 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from sqlalchemy.orm import Session
 
 from src.domain.enums import ApprovalGateType, ApprovalStatus
@@ -40,7 +41,7 @@ class ApprovalEngine:
 
         approval.status = ApprovalStatus.APPROVED.value if approved else ApprovalStatus.REJECTED.value
         approval.reviewer_comments = reviewer_comments
-        approval.resolved_at = datetime.now(timezone.utc)
+        approval.resolved_at = datetime.now(UTC)
 
         self.db.flush()
         return approval

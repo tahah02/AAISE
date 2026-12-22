@@ -1,7 +1,7 @@
 import json
 import shutil
 import tempfile
-import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -10,10 +10,10 @@ from src.application.orchestration.orchestrator_service import OrchestratorServi
 from src.domain.enums import AgentType, LLMProvider
 from src.infrastructure.db.models import (
     Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    WorkflowRunORM,
     GitReleaseManifestORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
+    WorkflowRunORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -134,7 +134,7 @@ def orchestrator_setup():
 
 @pytest.mark.asyncio
 async def test_orchestrator_runs_end_to_end_workflow(orchestrator_setup):
-    session, project, tmp, git_service = orchestrator_setup
+    session, project, _tmp, git_service = orchestrator_setup
 
     resolver = LLMProviderResolver(litellm_adapter=FakeOrchestratorLLMAdapter())
     tracker = TokenTrackerService(db=session)

@@ -1,7 +1,6 @@
-import pytest
 from sqlalchemy import text
 
-from src.infrastructure.db.session import engine, check_database_connection, SessionLocal
+from src.infrastructure.db.session import SessionLocal, check_database_connection, engine
 
 
 def test_sqlite_connection_check():

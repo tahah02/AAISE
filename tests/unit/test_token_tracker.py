@@ -1,15 +1,15 @@
 import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.enums import LLMProvider
 from src.infrastructure.db.models import (
+    AgentExecutionORM,
+    AgentTaskORM,
     Base,
     ProjectORM,
-    AgentTaskORM,
-    AgentExecutionORM,
-    LLMInvocationORM,
     TokenUsageORM,
 )
 from src.infrastructure.llm.token_tracker import TokenTrackerService

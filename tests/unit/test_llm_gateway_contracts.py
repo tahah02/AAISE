@@ -3,11 +3,11 @@ from pydantic import ValidationError as PydanticValidationError
 
 from src.domain.enums import LLMProvider
 from src.domain.exceptions import (
+    LLMAuthError,
     LLMError,
+    LLMModelNotFoundError,
     LLMRateLimitError,
     LLMTimeoutError,
-    LLMAuthError,
-    LLMModelNotFoundError,
 )
 from src.ports.llm_gateway import (
     ILLMGateway,
@@ -22,11 +22,11 @@ from src.ports.llm_gateway import (
 
 
 def _base_request(**overrides) -> LLMRequest:
-    defaults = dict(
-        provider=LLMProvider.OLLAMA,
-        model="qwen2.5-coder:7b",
-        messages=[LLMMessage(role="user", content="Write a FastAPI health endpoint.")],
-    )
+    defaults = {
+        "provider": LLMProvider.OLLAMA,
+        "model": "qwen2.5-coder:7b",
+        "messages": [LLMMessage(role="user", content="Write a FastAPI health endpoint.")],
+    }
     return LLMRequest(**(defaults | overrides))
 
 

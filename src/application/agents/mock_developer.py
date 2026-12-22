@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
 import httpx
 from sqlalchemy.orm import Session
 
@@ -55,8 +56,8 @@ class MockVendorDeveloperAgent(BaseAgent):
         if tdd_path.exists():
             try:
                 return tdd_path.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read TDD file %s: %s", tdd_path, exc)
         return ""
 
     def _read_test_spec(self, workspace_path: str) -> str:
@@ -64,8 +65,8 @@ class MockVendorDeveloperAgent(BaseAgent):
         if spec_path.exists():
             try:
                 return spec_path.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read test spec %s: %s", spec_path, exc)
         return ""
 
     _MOCK_REQUIRED_EXPLICIT_YES = re.compile(
@@ -145,7 +146,7 @@ class MockVendorDeveloperAgent(BaseAgent):
         changed = False
         for csproj in root.glob("*.csproj"):
             name_lower = csproj.name.lower()
-            if name_lower.endswith("tests.csproj") or name_lower.endswith("test.csproj"):
+            if name_lower.endswith(("tests.csproj", "test.csproj")):
                 continue
             tests_dirs = [d.name for d in root.iterdir() if d.is_dir() and "tests" in d.name.lower()]
             if not tests_dirs:
@@ -272,21 +273,21 @@ class MockVendorDeveloperAgent(BaseAgent):
                     try:
                         h = await client.get(f"{base_url}/health")
                         health_ok = h.status_code == 200
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        health_ok = False
                     for sp in spec_paths:
                         try:
                             r = await client.get(f"{base_url}{sp}")
                             if r.status_code == 200:
                                 spec_ok = True
                                 break
-                        except Exception:
-                            pass
+                        except (httpx.HTTPError, OSError):
+                            spec_ok = False
                     if health_ok and spec_ok:
                         return True, swagger_url
                     await asyncio.sleep(0.5)
             return False, swagger_url
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - smoke check returns False on any failure
             logger.warning(f"Live Swagger smoke check for mock-vendor-api failed: {exc}")
             return False, None
 
@@ -368,7 +369,7 @@ class MockVendorDeveloperAgent(BaseAgent):
                 response_schema={"type": "object"},
             )
 
-            content_data = extract_json_object(response.content) or {}
+            content_data = extract_json_object(response.content or "") or {}
             files_dict = content_data.get("files", {})
             if not files_dict:
                 logger.warning(f"Agent 2 attempt {attempt}: no files parsed from LLM response.")
@@ -410,7 +411,7 @@ class MockVendorDeveloperAgent(BaseAgent):
             if effective_framework == "DOTNET_CSHARP":
                 try:
                     self.ensure_csharp_test_exclusion(mock_repo_path)
-                except Exception as exc:
+                except OSError as exc:
                     logger.warning(f"Could not enforce test exclusion in mock csproj: {exc}")
                 sln_path = Path(mock_repo_path) / "mock-vendor-api.sln"
                 if not sln_path.exists():
@@ -418,14 +419,14 @@ class MockVendorDeveloperAgent(BaseAgent):
                         self._run_trusted(mock_repo_path, ["dotnet", "new", "sln", "-n", "mock-vendor-api"], timeout_seconds=30)
                         for csproj in Path(mock_repo_path).rglob("*.csproj"):
                             self._run_trusted(mock_repo_path, ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)], timeout_seconds=30)
-                    except Exception as exc:
+                    except (OSError, subprocess.SubprocessError, ValueError) as exc:
                         logger.warning(f"Could not create mock-vendor-api.sln: {exc}")
 
             try:
                 build_success, tests_passed, build_log = self._verify_mock_build_and_tests(
                     mock_repo_path, effective_framework
                 )
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 build_success, tests_passed, build_log = False, False, str(exc)
 
             if build_success and tests_passed:
@@ -449,8 +450,8 @@ class MockVendorDeveloperAgent(BaseAgent):
                                     )
                                 )
                                 failing_snips.append(f"### Current `{art_norm}`:\n```\n{numbered}\n```")
-                            except Exception:
-                                pass
+                            except OSError as exc:
+                                logger.debug("Could not read failing snippet %s: %s", art_norm, exc)
                 file_context = "\n\n".join(failing_snips[:3])
                 if effective_framework == "DOTNET_CSHARP" and any(
                     c.name.lower().endswith(".csproj") and c.name.lower() in build_log.lower()
@@ -460,9 +461,9 @@ class MockVendorDeveloperAgent(BaseAgent):
                         if c.name.lower() in build_log.lower() and not c.name.lower().endswith("tests.csproj"):
                             try:
                                 file_context += f"\n\n### Current `{c.name}`:\n```\n{c.read_text(encoding='utf-8')}\n```"
-                            except Exception:
-                                pass
-                messages.append(LLMMessage(role="assistant", content=response.content))
+                            except OSError as exc:
+                                logger.debug("Could not read csproj %s: %s", c.name, exc)
+                messages.append(LLMMessage(role="assistant", content=response.content or ""))
                 messages.append(
                     LLMMessage(
                         role="user",
@@ -491,8 +492,8 @@ class MockVendorDeveloperAgent(BaseAgent):
                 source_branch=branch_name,
                 target_branch="develop",
             )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - merge into develop is best-effort
+            logger.warning("Could not merge mock branch into develop: %s", exc)
 
         swagger_verified = False
         swagger_url = None

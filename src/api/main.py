@@ -1,6 +1,7 @@
 import logging
 import os
 from pathlib import Path
+
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 _git_bin_dir = (os.getenv("AAISE_GIT_BIN_DIR") or "").strip()
 if _git_bin_dir and Path(_git_bin_dir).exists():
@@ -12,10 +13,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from src.api.routes.analytics import router as analytics_router
 from src.api.routes.health import router as health_router
 from src.api.routes.projects import router as projects_router
 from src.api.routes.workflow import router as workflow_router
-from src.api.routes.analytics import router as analytics_router
 from src.infrastructure.config import settings
 from src.infrastructure.db.session import check_database_connection
 from src.infrastructure.logging_sanitizer import install_global_log_sanitizer, redact_sensitive_text

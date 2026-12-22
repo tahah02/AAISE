@@ -1,7 +1,8 @@
 import tempfile
 import uuid
-import pytest
 from pathlib import Path
+
+import pytest
 
 from src.domain.agent_base import BaseAgent
 from src.domain.enums import AgentType
@@ -84,6 +85,7 @@ def test_tools_reject_path_traversal():
 async def test_base_agent_applies_custom_system_prompt():
     import uuid
     from types import SimpleNamespace
+
     from src.domain.agent_base import BaseAgent
     from src.domain.enums import AgentType, LLMProvider
     from src.ports.agent import AgentContext, AgentResult

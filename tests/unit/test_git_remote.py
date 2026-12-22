@@ -1,17 +1,15 @@
-import os
 import shutil
 import tempfile
 import uuid
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.domain.enums import LLMProvider, RepositoryType
-from src.infrastructure.db.models import Base, ProjectORM, GitRepositoryORM
+from src.domain.enums import RepositoryType
+from src.infrastructure.db.models import Base, GitRepositoryORM, ProjectORM
 from src.infrastructure.git.git_service import GitService
-from src.ports.llm_gateway import LLMResponse, TokenUsage
 
 
 @pytest.fixture

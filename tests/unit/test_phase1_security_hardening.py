@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 from pydantic import SecretStr
 
 from src.application.agents.security_reviewer import SecurityReviewerAgent
-from src.domain.enums import AgentType, LLMProvider, RepositoryType
+from src.domain.enums import LLMProvider, RepositoryType
 from src.infrastructure.config import Settings
 from src.infrastructure.logging_sanitizer import SecretRedactingFilter, redact_sensitive_text
 from src.ports.agent import AgentContext
@@ -26,7 +26,7 @@ def test_settings_api_keys_are_secret_str_and_masked_in_repr() -> None:
     assert isinstance(cfg.GROQ_API_KEY, SecretStr)
     assert isinstance(cfg.AWS_BEARER_TOKEN_BEDROCK, SecretStr)
 
-    serialized = f"{repr(cfg)} {str(cfg)}"
+    serialized = f"{cfg!r} {cfg!s}"
     assert "AIzaSyFakeSecretValueForTesting1234567890" not in serialized
     assert "gsk_fakeSecretGroqKeyForTesting1234567890" not in serialized
     assert "bedrock-api-key-superSecretToken1234567890" not in serialized

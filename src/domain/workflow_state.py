@@ -55,6 +55,7 @@ class WorkflowState(TypedDict, total=False):
     current_phase: str
     iteration: int
     is_completed: bool
+    is_cancelled: bool
     error: str | None
 
     # Incremental Subsystem / Extension Tracking

@@ -1,9 +1,8 @@
 import json
 import shutil
 import tempfile
-import uuid
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine

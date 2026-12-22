@@ -1,11 +1,12 @@
 import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.enums import ApprovalGateType, ApprovalStatus
 from src.domain.workflow_state import WorkflowState
-from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM, HumanApprovalORM
+from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
 from src.infrastructure.orchestration.graph_builder import WorkflowGraphBuilder
 
@@ -30,7 +31,7 @@ def db_session():
 
 
 def test_create_and_resolve_approval(db_session):
-    session, project, run = db_session
+    session, _project, run = db_session
     engine = ApprovalEngine(db=session)
 
     # 1. Create approval request
@@ -91,7 +92,7 @@ def test_human_revision_feedback_loops_back_to_agent_1():
     )
 
     # Override gate node to simulate human interaction
-    workflow_graph = builder.build_graph()
+    _workflow_graph = builder.build_graph()
 
     initial_state: WorkflowState = {
         "project_id": str(uuid.uuid4()),
@@ -117,7 +118,7 @@ def test_human_revision_feedback_loops_back_to_agent_1():
 
 
 def test_all_five_agent_approval_gates_sequence(db_session):
-    session, project, run = db_session
+    session, _project, run = db_session
     engine = ApprovalEngine(db=session)
 
     gates = [

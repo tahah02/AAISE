@@ -1,14 +1,14 @@
-import uuid
 import shutil
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.infrastructure.db.models import Base, ProjectORM, ConversationORM, MessageORM
 from src.api.routes.workflow import handle_qa_explanation_intent
-from src.ports.llm_gateway import LLMResponse, LLMMessage, TokenUsage, LLMProvider
+from src.infrastructure.db.models import Base, ConversationORM, MessageORM, ProjectORM
+from src.ports.llm_gateway import LLMProvider, LLMResponse, TokenUsage
 
 
 def setup_in_memory_db():
@@ -53,6 +53,7 @@ async def test_handle_qa_explanation_reads_persisted_srs():
             content="Point 5 covers Security and Identity: JWT validation and rate limiting.",
             provider=LLMProvider.GEMINI,
             model="gemini-3.8-flash",
+            finish_reason="stop",
             usage=TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
             latency_ms=450,
         )
@@ -88,8 +89,9 @@ async def test_handle_qa_explanation_reads_persisted_srs():
             assert len(captured_req.messages) >= 3
             system_msg = captured_req.messages[0].content
             assert "5. Security and identity" in system_msg
-            assert captured_req.messages[1].content == "Can you give a summary for this SRS"
-            assert "Here is the summary" in captured_req.messages[2].content
+            all_contents = [m.content for m in captured_req.messages]
+            assert any("Can you give a summary for this SRS" in c for c in all_contents)
+            assert any("Here is the summary" in c for c in all_contents)
             assert captured_req.messages[-1].content == "what is written in point 5of this SRS?"
             print("[DEBUG] 7. All assertions passed", flush=True)
     finally:

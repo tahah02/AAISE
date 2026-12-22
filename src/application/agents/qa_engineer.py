@@ -6,9 +6,10 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+import httpx
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
-import httpx
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
@@ -53,7 +54,8 @@ def parse_planned_http_tests(content_data: dict[str, Any] | None) -> list[dict[s
         try:
             case = PlannedHTTPTestCase.model_validate(item)
             planned.append(case.model_dump())
-        except Exception:
+        except (ValueError, TypeError) as exc:
+            logger.debug("Skipping invalid planned HTTP test case: %s", exc)
             continue
     return planned
 
@@ -90,7 +92,8 @@ def _capture_created_ids(
 ) -> None:
     if not isinstance(resp_json, dict):
         return
-    inner = resp_json.get("data") if isinstance(resp_json.get("data"), dict) else resp_json
+    raw_data = resp_json.get("data")
+    inner: dict[str, Any] = raw_data if isinstance(raw_data, dict) else resp_json
     lowered = {str(k).lower(): v for k, v in inner.items()}
 
     base_ep = ep.split("?", 1)[0].rstrip("/").lower()
@@ -192,7 +195,7 @@ def _chain_payload_ids(
 
     def _walk(obj: object) -> object:
         if isinstance(obj, dict):
-            out = {}
+            out: dict[str, Any] = {}
             for k, v in obj.items():
                 k_low = str(k).lower()
                 res = _resolve_resource_for_key(k_low)
@@ -248,13 +251,13 @@ class QAEngineerAgent(BaseAgent):
         return []
 
     @staticmethod
-    def _parse_trx_file(trx_path: Path) -> list[dict]:
-        import xml.etree.ElementTree as ET
+    def _parse_trx_file(trx_path: Path) -> list[dict[str, Any]]:
         import re
+        import xml.etree.ElementTree as ET
 
         try:
             tree = ET.parse(trx_path)
-        except Exception as e:
+        except (OSError, ET.ParseError) as e:
             logger.warning(f"Could not parse TRX file at {trx_path}: {e}")
             return []
 
@@ -275,7 +278,7 @@ class QAEngineerAgent(BaseAgent):
                             clean_dur = f"{int(secs * 1000)}ms"
                         else:
                             clean_dur = f"{secs:.2f}s"
-                    except Exception:
+                    except (ValueError, TypeError):
                         clean_dur = duration
 
                 error_msg = ""
@@ -332,12 +335,12 @@ class QAEngineerAgent(BaseAgent):
 
     async def _execute_live_http_tests(
         self,
-        test_cases: list[dict],
+        test_cases: list[dict[str, Any]],
         channel_base_url: str,
         mock_base_url: str | None = None,
         enable_chaos_probes: bool = False,
-    ) -> tuple[bool, list[dict], str]:
-        live_results: list[dict] = []
+    ) -> tuple[bool, list[dict[str, Any]], str]:
+        live_results: list[dict[str, Any]] = []
         execution_log = ""
         base_url = (channel_base_url or "").rstrip("/")
         if not base_url:
@@ -352,15 +355,15 @@ class QAEngineerAgent(BaseAgent):
                         if res.status_code < 500:
                             ready = True
                             break
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        ready = False
                     try:
                         res = await probe.get(f"{base_url}/swagger/v1/swagger.json")
                         if res.status_code == 200:
                             ready = True
                             break
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        ready = False
                     await asyncio.sleep(0.5)
 
             if not ready:
@@ -444,7 +447,7 @@ class QAEngineerAgent(BaseAgent):
 
                     # Dynamically randomize unique fields to prevent false-negative 409 conflict loops with seed data.
                     # When mock vendor is active, preserve deterministic lookup fields (accountNumber, bankCode).
-                    def _randomize_payload(obj):
+                    def _randomize_payload(obj: Any, _tokens: tuple[str, ...] = unique_key_tokens) -> Any:
                         if isinstance(obj, dict):
                             new_obj = {}
                             for k, v in obj.items():
@@ -459,7 +462,7 @@ class QAEngineerAgent(BaseAgent):
                                     and isinstance(v, str)
                                     and v.strip()
                                     and not v.startswith("conflict_")
-                                    and any(tok in kl for tok in unique_key_tokens)
+                                    and any(tok in kl for tok in _tokens)
                                 ):
                                     rand_digits = str(uuid.uuid4().int % 10000).zfill(4)
                                     new_obj[k] = f"{v[:-4]}{rand_digits}" if len(v) >= 8 and v.isdigit() else f"{v}_{rand_digits}"
@@ -502,15 +505,15 @@ class QAEngineerAgent(BaseAgent):
                             seed_resp = await client.request(method, full_url, headers=headers, json=effective_payload)
                             if payload_ident and seed_resp.status_code in (200, 201, 409):
                                 consumed_post_identities.add(payload_ident)
-                        except Exception:
-                            pass
+                        except (httpx.HTTPError, OSError) as exc:
+                            logger.debug("Seed request failed during QA prep: %s", exc)
 
                     t0 = time.perf_counter()
                     try:
-                        req_kw = {"headers": headers}
+                        req_kw: dict[str, Any] = {"headers": headers}
                         if is_large_payload_test:
                             req_kw["content"] = b"X" * (32 * 1024 * 1024)
-                            req_kw["headers"]["Content-Type"] = "application/json"
+                            headers["Content-Type"] = "application/json"
                         elif effective_payload is not None:
                             if method in ("POST", "PUT", "PATCH"):
                                 req_kw["json"] = effective_payload
@@ -546,9 +549,9 @@ class QAEngineerAgent(BaseAgent):
                         if method == "POST" and actual_status in (200, 201) and resp.text:
                             try:
                                 _capture_created_ids(ep, resp.json(), created_ids_by_base, created_ids_by_resource)
-                            except Exception:
-                                pass
-                    except Exception as exc:
+                            except (ValueError, TypeError, KeyError) as exc:
+                                logger.debug("Could not parse response JSON for ID chaining: %s", exc)
+                    except (httpx.HTTPError, OSError) as exc:
                         latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                         actual_status = 0
                         resp_snippet = f"Connection error: {exc}"
@@ -578,13 +581,13 @@ class QAEngineerAgent(BaseAgent):
 
                         chaos_results = await run_chaos_probes(base_url, test_cases, client)
                         live_results.extend(chaos_results)
-                    except Exception as chaos_exc:
+                    except Exception as chaos_exc:  # noqa: BLE001 - chaos probes are advisory
                         logger.warning(f"Chaos probes skipped: {chaos_exc}")
 
             all_passed = bool(live_results) and all(r.get("status") == "PASSED" for r in live_results)
             return all_passed, live_results, execution_log
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - capture any runtime/HTTP failure as structured QA failure
             logger.warning(f"Live HTTP execution encountered an issue: {e}")
             startup_failure = [
                 {
@@ -629,18 +632,18 @@ class QAEngineerAgent(BaseAgent):
         messages = self.build_initial_messages(context, user_content)
         response = await self.execute_llm(context, messages, temperature=0.0)
 
-        content_data = extract_json_object(response.content) or {}
+        content_data = extract_json_object(response.content or "") or {}
         results_list = parse_planned_http_tests(content_data)
         if not results_list:
             retry_msgs = list(messages) + [
-                LLMMessage(role="assistant", content=response.content),
+                LLMMessage(role="assistant", content=response.content or ""),
                 LLMMessage(
                     role="user",
                     content='Your response could not be parsed or omitted `test_plan`. Return ONLY compact valid JSON `{"test_plan": [...], "overall_summary": "..."}` with NO `test_files`, NO `actual_status`, NO `status`, and NO markdown prose.',
                 ),
             ]
             response = await self.execute_llm(context, retry_msgs, temperature=0.0)
-            content_data = extract_json_object(response.content) or {}
+            content_data = extract_json_object(response.content or "") or {}
             results_list = parse_planned_http_tests(content_data)
 
         written_test_files: list[str] = []
@@ -697,10 +700,10 @@ class QAEngineerAgent(BaseAgent):
                     has_mock_health = True
 
         precomputed_unit_results = list(input_data.get("precomputed_unit_results") or [])
-        executed_results: list[dict] = []
+        executed_results: list[dict[str, Any]] = []
 
         if channel_base_url and results_list:
-            live_success, live_results, live_log = await self._execute_live_http_tests(
+            _live_success, live_results, live_log = await self._execute_live_http_tests(
                 test_cases=results_list,
                 channel_base_url=channel_base_url,
                 mock_base_url=mock_base_url,
@@ -830,7 +833,7 @@ class QAEngineerAgent(BaseAgent):
                     if payload_obj is not None:
                         try:
                             payload_snippet = f" | Payload: {json.dumps(payload_obj)[:240]}"
-                        except Exception:
+                        except (TypeError, ValueError):
                             payload_snippet = f" | Payload: {str(payload_obj)[:240]}"
                     defect = DefectORM(
                         project_id=context.project_id,

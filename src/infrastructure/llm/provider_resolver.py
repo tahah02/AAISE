@@ -1,10 +1,11 @@
 import uuid
 from typing import Any
+
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from src.domain.enums import AgentType, LLMProvider
-from src.domain.exceptions import ConfigurationError, EntityNotFoundError, ValidationError
+from src.domain.exceptions import EntityNotFoundError, ValidationError
 from src.infrastructure.config import settings
 from src.infrastructure.db.models import ProjectAgentConfigORM
 from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
@@ -118,7 +119,7 @@ class LLMProviderResolver:
                 if assignment.fallback_provider:
                     try:
                         fallback_adapter = self._get_adapter(assignment.fallback_provider)
-                    except Exception:
+                    except (ValueError, KeyError):
                         fallback_adapter = None
 
                 return ResolvedAgentExecutionConfig(
@@ -162,7 +163,7 @@ class LLMProviderResolver:
             fallback_model = assignment.fallback_model
             try:
                 fallback_adapter = self._get_adapter(fallback_provider)
-            except Exception:
+            except (ValueError, KeyError):
                 fallback_adapter = None
 
         return ResolvedAgentExecutionConfig(

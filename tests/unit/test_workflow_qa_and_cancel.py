@@ -1,29 +1,35 @@
-import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM, ConversationORM, MessageORM
 from src.api.routes.workflow import (
-    is_qa_explanation_query,
-    is_explicit_build_command,
-    handle_qa_explanation_intent,
-    start_workflow_multipart_endpoint,
-    cancel_workflow_run,
     cancel_workflow_for_project,
+    cancel_workflow_run,
+    handle_qa_explanation_intent,
+    is_explicit_build_command,
+    is_qa_explanation_query,
+    start_workflow_multipart_endpoint,
+)
+from src.domain.enums import LLMProvider
+from src.infrastructure.db.models import (
+    Base,
+    ConversationORM,
+    MessageORM,
+    ProjectORM,
+    WorkflowRunORM,
 )
 from src.infrastructure.orchestration.graph_builder import (
-    route_entry,
-    route_after_spec_approval,
-    route_after_mock_approval,
+    END,
     route_after_code_approval,
+    route_after_mock_approval,
     route_after_qa_approval,
     route_after_security_approval,
-    END,
+    route_after_spec_approval,
+    route_entry,
 )
 from src.ports.llm_gateway import LLMResponse, TokenUsage
-from src.domain.enums import LLMProvider
 
 
 @pytest.fixture
@@ -83,7 +89,10 @@ async def test_handle_qa_explanation_intent_answers_without_triggering_build(db_
         latency_ms=1100,
     )
 
-    with patch("src.api.routes.workflow.LLMProviderResolver") as MockResolverClass:
+    with (
+        patch("src.infrastructure.llm.litellm_adapter.LiteLLMAdapter.complete", new_callable=AsyncMock, side_effect=RuntimeError("offline unit test")),
+        patch("src.api.routes.workflow.LLMProviderResolver") as MockResolverClass,
+    ):
         mock_adapter = AsyncMock()
         mock_adapter.complete.return_value = mock_llm_response
         mock_config = MagicMock()
@@ -120,6 +129,7 @@ async def test_handle_qa_explanation_intent_answers_without_triggering_build(db_
 @pytest.mark.asyncio
 async def test_cancel_workflow_run_endpoint(db_session):
     from unittest.mock import MagicMock, patch
+
     from src.api.routes.workflow import ACTIVE_WORKFLOW_TASKS
 
     run = db_session.query(WorkflowRunORM).first()
@@ -208,8 +218,8 @@ def test_is_explicit_build_command_classification():
 
 @pytest.mark.asyncio
 async def test_multipart_upload_with_question_answers_without_triggering_tdd_or_specs(db_session):
+
     from fastapi import BackgroundTasks
-    import io
 
     project = db_session.query(ProjectORM).first()
 
@@ -227,7 +237,10 @@ async def test_multipart_upload_with_question_answers_without_triggering_tdd_or_
             self.filename = filename
             self._content = content
 
-        async def read(self):
+        async def read(self, size: int = -1):
+            if getattr(self, "_done", False):
+                return b""
+            self._done = True
             return self._content
 
     fake_file = DummyUploadFile(
@@ -237,7 +250,10 @@ async def test_multipart_upload_with_question_answers_without_triggering_tdd_or_
 
     bg_tasks = BackgroundTasks()
 
-    with patch("src.api.routes.workflow.LLMProviderResolver") as MockResolverClass:
+    with (
+        patch("src.infrastructure.llm.litellm_adapter.LiteLLMAdapter.complete", new_callable=AsyncMock, side_effect=RuntimeError("offline unit test")),
+        patch("src.api.routes.workflow.LLMProviderResolver") as MockResolverClass,
+    ):
         mock_adapter = AsyncMock()
         mock_adapter.complete.return_value = mock_llm_response
         mock_config = MagicMock()
@@ -254,6 +270,7 @@ async def test_multipart_upload_with_question_answers_without_triggering_tdd_or_
             project_id=str(project.id),
             project_name=None,
             user_requirement="Can you explain point no 5",
+            target_agent=None,
             files=[fake_file],
             db=db_session,
         )

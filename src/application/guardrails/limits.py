@@ -1,6 +1,7 @@
 import os
 import uuid
 from dataclasses import dataclass
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -61,7 +62,7 @@ class ExecutionLimitsGuard:
         try:
             from src.infrastructure.config import settings
             return settings.llm_config.token_limits.project_max_tokens
-        except Exception:
+        except (ImportError, AttributeError):
             return DEFAULT_MAX_PROJECT_TOKENS
 
     @staticmethod

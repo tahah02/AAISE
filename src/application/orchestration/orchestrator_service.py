@@ -1,32 +1,24 @@
-from src.application.chat.chat_service import save_chat_message
-
 import logging
 import re
 import uuid
-
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy.orm import Session
 
+from src.application.chat.chat_service import save_chat_message
+
 logger = logging.getLogger(__name__)
-
-from src.application.agents.doc_reviewer import DocumentationReviewerAgent
-
-from src.application.agents.main_coder import MainCodingAgent
-
-from src.application.agents.mock_developer import MockVendorDeveloperAgent
-
-from src.application.agents.qa_engineer import QAEngineerAgent
-
-from src.application.agents.security_reviewer import SecurityReviewerAgent
-from src.application.prompt_engine import prompt_wrapper
-
-from src.domain.enums import AgentType, RepositoryType
-
-from src.domain.workflow_state import WorkflowState
 
 from pathlib import Path
 
+from src.application.agents.doc_reviewer import DocumentationReviewerAgent
+from src.application.agents.main_coder import MainCodingAgent
+from src.application.agents.mock_developer import MockVendorDeveloperAgent
+from src.application.agents.qa_engineer import QAEngineerAgent
+from src.application.agents.security_reviewer import SecurityReviewerAgent
+from src.application.prompt_engine import prompt_wrapper
+from src.domain.enums import AgentType, RepositoryType
+from src.domain.workflow_state import WorkflowState
 from src.infrastructure.db.models import (
     AgentExecutionORM,
     AgentTaskORM,
@@ -36,19 +28,12 @@ from src.infrastructure.db.models import (
     ProjectORM,
     WorkflowRunORM,
 )
-
 from src.infrastructure.git.git_service import GitService
-
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-
 from src.infrastructure.llm.token_tracker import TokenTrackerService
-
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
-
 from src.infrastructure.orchestration.checkpointer import WorkflowCheckpointService
-
 from src.infrastructure.orchestration.graph_builder import WorkflowGraphBuilder
-
 from src.ports.agent import AgentContext
 
 
@@ -194,17 +179,6 @@ class OrchestratorService:
 
         if not project:
             raise ValueError(f"Project {project_id} not found.")
-
-        latest_spec_approval = (
-            self.db.query(HumanApprovalORM)
-            .join(WorkflowRunORM, HumanApprovalORM.workflow_run_id == WorkflowRunORM.id)
-            .filter(
-                WorkflowRunORM.project_id == project_id,
-                HumanApprovalORM.gate_type == "SPECIFICATION",
-            )
-            .order_by(HumanApprovalORM.requested_at.desc())
-            .first()
-        )
 
         user_directive = user_requirement
         if "## Attached Specifications:" in user_directive:
@@ -415,9 +389,7 @@ class OrchestratorService:
                 target_phase = "SECURITY_AUDIT"
             elif is_code_approved:
                 target_phase = "QA_VERIFICATION"
-            elif is_mock_approved:
-                target_phase = "DEVELOPMENT"
-            elif is_spec_approved:
+            elif is_mock_approved or is_spec_approved:
                 target_phase = "DEVELOPMENT"
 
         if not run or run.status in ("COMPLETED", "FAILED"):
@@ -474,8 +446,8 @@ class OrchestratorService:
         if tdd_disk.exists():
             try:
                 tdd_existing_text = tdd_disk.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read existing TDD %s: %s", tdd_disk, exc)
 
         requires_mock = self._inspect_tdd_for_mock_vendor(tdd_existing_text)
         if solo_agent == "agent2":
@@ -531,7 +503,7 @@ class OrchestratorService:
 
         subsystem_framework = None
         if is_incremental:
-            from src.api.routes.workflow import detect_target_framework
+            from src.application.routing.intent_classifier import detect_target_framework
 
             subsystem_framework = detect_target_framework(
                 user_requirement, default="TYPESCRIPT_NEXTJS"
@@ -570,6 +542,7 @@ class OrchestratorService:
         # Restore persisted build/commit/QA/security evidence across human-approval resumes
         try:
             import json as _json
+
             from src.infrastructure.db.models import WorkflowCheckpointORM
 
             prior_cps = (
@@ -596,7 +569,7 @@ class OrchestratorService:
                     ):
                         if restore_key in prior_cp and prior_cp[restore_key] is not None:
                             initial_state[restore_key] = prior_cp[restore_key]
-        except Exception as cp_err:
+        except Exception as cp_err:  # noqa: BLE001 - checkpoint restore is best-effort
             logger.warning(f"Could not restore prior checkpoint evidence for run {run.id}: {cp_err}")
 
         # Build agents
@@ -659,7 +632,7 @@ class OrchestratorService:
             try:
                 self.db.refresh(run)
                 return run.status == "CANCELLED"
-            except Exception:
+            except Exception:  # noqa: BLE001 - cancel probe returns False if DB session closed
                 return False
 
         async def doc_node(s: WorkflowState) -> WorkflowState:
@@ -668,8 +641,6 @@ class OrchestratorService:
                 return s
 
             tdd_disk = Path(s["workspace_path"]) / "docs" / "TECHNICAL_DESIGN.md"
-
-            xunit_disk = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
 
             # Fast-path bypass to coding if TDD exists and user approved / continued
             if not solo_agent and tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
@@ -704,7 +675,7 @@ class OrchestratorService:
                 if res.metadata.get("target_framework"):
                     s["target_framework"] = res.metadata["target_framework"]
 
-                telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
                 standalone_doc = res.metadata.get("standalone_doc")
                 if standalone_doc:
@@ -834,8 +805,8 @@ class OrchestratorService:
             if tdd_disk.exists():
                 try:
                     fresh_tdd_text = tdd_disk.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read fresh TDD %s: %s", tdd_disk, exc)
             requires_mock = self._inspect_tdd_for_mock_vendor(fresh_tdd_text)
             s["requires_mock_vendor"] = requires_mock
             if requires_mock:
@@ -932,10 +903,10 @@ class OrchestratorService:
             if tdd_path_candidate.exists():
                 try:
                     tdd_content = tdd_path_candidate.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read TDD candidate %s: %s", tdd_path_candidate, exc)
             if not tdd_content:
-                tdd_content = s.get("technical_design", "")
+                tdd_content = str(s.get("technical_design") or "")
 
             # Guard: If TDD indicates Agent 2 is skipped or not required
             if (
@@ -987,8 +958,8 @@ class OrchestratorService:
             if test_spec_candidate.exists():
                 try:
                     test_spec_content = test_spec_candidate.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read test spec candidate %s: %s", test_spec_candidate, exc)
 
             mock_prompt = prompt_wrapper.build_mock_developer_user_prompt(
                 workspace_tdd=tdd_content,
@@ -1021,7 +992,7 @@ class OrchestratorService:
 
             s["current_phase"] = "MOCK_DEVELOPMENT"
 
-            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
             mock_fw_label = res.metadata.get("effective_framework", mock_framework)
             mock_build_ok = res.metadata.get("build_success", True)
             mock_tests_ok = res.metadata.get("tests_passed", True)
@@ -1132,8 +1103,8 @@ class OrchestratorService:
                 from src.infrastructure.execution.process_manager import ProjectProcessManager
 
                 ProjectProcessManager.get_instance().stop_project(project_id)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - pre-build stop is best-effort
+                logger.debug("Pre-build process stop skipped: %s", exc)
 
             app_dir = Path(s["workspace_path"]) / "channel-app"
 
@@ -1268,7 +1239,7 @@ class OrchestratorService:
                     "Build verification: FAILED (compiler errors detected)",
                 ]
 
-            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
             scope_audit = None
             if s["build_success"] and not is_frontend:
@@ -1278,7 +1249,7 @@ class OrchestratorService:
                     scope_audit = audit_code_against_tdd(s["workspace_path"])
                     if scope_audit.get("markdown_summary"):
                         agent3_msg = f"{agent3_msg}\n{scope_audit['markdown_summary']}"
-                except Exception as scope_exc:
+                except Exception as scope_exc:  # noqa: BLE001 - scope audit is advisory
                     logger.warning(f"Scope audit skipped: {scope_exc}")
 
             save_chat_message(
@@ -1396,8 +1367,8 @@ class OrchestratorService:
                     try:
                         test_spec_content = spec_path.read_text(encoding="utf-8")[:35000]
                         break
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Could not read test spec %s: %s", spec_path, exc)
 
             from src.infrastructure.execution.process_manager import ProjectProcessManager
 
@@ -1414,7 +1385,7 @@ class OrchestratorService:
                         if m_port:
                             mock_base_url = f"http://127.0.0.1:{m_port}"
                             started_mock = mock_res.get("status") == "RUNNING"
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - mock startup failure handled by QA runner
                         logger.warning(f"Orchestrator could not start mock-vendor-api for QA: {e}")
 
                 if (ws_root / "channel-app").exists():
@@ -1424,7 +1395,7 @@ class OrchestratorService:
                         if c_port:
                             channel_base_url = f"http://127.0.0.1:{c_port}"
                             started_channel = ch_res.get("status") == "RUNNING"
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - channel startup failure handled by QA runner
                         logger.warning(f"Orchestrator could not start channel-app for QA: {e}")
 
                 ctx = _make_context(s, "Agent 4: Independent QA Engineer", "QA_VERIFICATION")
@@ -1611,7 +1582,7 @@ class OrchestratorService:
                         f"{table_md}"
                         f"{cli_md}"
                     )
-                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
                 save_chat_message(
                     self.db,
                     project_id,
@@ -1637,7 +1608,7 @@ class OrchestratorService:
                     f"{table_md}"
                     f"{cli_md}"
                 )
-                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
                 save_chat_message(
                     self.db,
                     project_id,
@@ -1726,7 +1697,7 @@ class OrchestratorService:
 
             s["current_phase"] = "SECURITY_AUDIT"
 
-            sec_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            sec_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
             evaluated_checks = res.metadata.get("evaluated_checks", [])
             scanned_files = res.metadata.get("scanned_files", [])
@@ -1887,7 +1858,7 @@ class OrchestratorService:
                     approved_by=approved_by_val,
                     strict_evidence=True,
                 )
-            except (ValueError, Exception) as manifest_err:
+            except Exception as manifest_err:  # noqa: BLE001 - release gate blocks on any evidence/git failure
                 s["is_completed"] = False
                 s["current_phase"] = "RELEASE_BLOCKED"
                 run.status = "FAILED"
@@ -1978,8 +1949,8 @@ class OrchestratorService:
                 self.git_service.checkout_branch(project.id, RepositoryType.CHANNEL_APP, "develop")
                 if has_mock:
                     self.git_service.checkout_branch(project.id, RepositoryType.MOCK_VENDOR_API, "develop")
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - post-release branch checkout is best-effort
+                logger.debug("Could not checkout develop branch after release: %s", exc)
 
             readme_lines = [
                 f"# {project.name}",
@@ -2033,7 +2004,7 @@ class OrchestratorService:
             readme_content = "\n".join(readme_lines)
             try:
                 (workspace_dir / "README.md").write_text(readme_content, encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not write root README: {e}")
 
             run_script_lines = [
@@ -2059,7 +2030,7 @@ class OrchestratorService:
             run_script_content = "\n".join(run_script_lines)
             try:
                 (workspace_dir / "run.ps1").write_text(run_script_content, encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not write run.ps1: {e}")
 
             save_chat_message(
@@ -2091,8 +2062,9 @@ class OrchestratorService:
 
         graph = builder.build_graph()
 
-        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
         import asyncio
+
+        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
 
         recursion_limit = ExecutionLimitsGuard.get_graph_recursion_limit()
         timeout_sec = ExecutionLimitsGuard.get_workflow_timeout_seconds()
@@ -2113,7 +2085,7 @@ class OrchestratorService:
             self.db.commit()
             initial_state["is_cancelled"] = True
             return initial_state
-        except asyncio.TimeoutError:
+        except TimeoutError:
             run.status = "FAILED"
             save_chat_message(
                 self.db,
@@ -2148,12 +2120,12 @@ class OrchestratorService:
                 project_name=project.name,
                 step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
             )
-        except Exception as handoff_exc:
+        except Exception as handoff_exc:  # noqa: BLE001 - handoff doc write is best-effort
             logger.warning(f"Could not write project handoff docs: {handoff_exc}")
 
         self.db.commit()
 
-        return final_state
+        return cast(WorkflowState, final_state)
 
 
 def build_solo_next_agent_suggestions(

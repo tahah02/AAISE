@@ -3,24 +3,24 @@ import uuid
 
 import pytest
 from alembic.config import Config
-from alembic import command
-from sqlalchemy import create_engine, text, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
+from alembic import command
 from src.infrastructure.db.models import (
-    ProjectORM,
-    ProjectAgentConfigORM,
     ConversationORM,
-    MessageORM,
-    WorkflowRunORM,
-    WorkflowCheckpointORM,
-    HumanApprovalORM,
     GitReleaseManifestORM,
-    TestRunORM,
-    SecurityScanORM,
+    HumanApprovalORM,
+    MessageORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
     SecurityFindingORM,
+    SecurityScanORM,
+    TestRunORM,
+    WorkflowCheckpointORM,
+    WorkflowRunORM,
 )
 
 
@@ -64,7 +64,7 @@ def test_crud_temp_db_schema(temp_db_session: Session):
     assert len(app_tables) == 22
 
     rev = temp_db_session.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert rev == "c2a9f1d48e11"
+    assert rev == "e5a9c3b12f04"
 
 
 def test_crud_project_with_all_five_agent_configs(temp_db_session: Session):

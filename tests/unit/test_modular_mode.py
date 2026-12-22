@@ -1,14 +1,13 @@
 import inspect
-import uuid
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.api.routes import workflow as workflow_routes
+from src.application.orchestration.orchestrator_service import OrchestratorService
 from src.domain.enums import AgentType
 from src.infrastructure.db.models import Base, ProjectAgentConfigORM, ProjectORM
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-from src.application.orchestration.orchestrator_service import OrchestratorService
 
 
 def _make_memory_db():
@@ -78,10 +77,10 @@ def test_solo_prerequisites_block_missing_tdd_or_code_and_suggest_next(tmp_path)
     assert ok_a2 is False and "TECHNICAL_DESIGN.md" in (msg_a2 or "")
     assert sug_a2[0]["agentId"] == "agent1"
 
-    ok_a3, msg_a3, sug_a3 = workflow_routes._check_solo_prerequisites("agent3", tmp_path)
+    ok_a3, _msg_a3, sug_a3 = workflow_routes._check_solo_prerequisites("agent3", tmp_path)
     assert ok_a3 is False and sug_a3[0]["agentId"] == "agent1"
 
-    ok_a4, msg_a4, sug_a4 = workflow_routes._check_solo_prerequisites("agent4", tmp_path)
+    ok_a4, _msg_a4, sug_a4 = workflow_routes._check_solo_prerequisites("agent4", tmp_path)
     assert ok_a4 is False and sug_a4[0]["agentId"] == "agent3"
 
     # Once TDD exists, A2 and A3 pass; A4 still requires channel-app source code

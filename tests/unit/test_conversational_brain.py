@@ -1,4 +1,5 @@
 import uuid
+
 import pytest
 
 from src.application.routing.conversational_brain import (

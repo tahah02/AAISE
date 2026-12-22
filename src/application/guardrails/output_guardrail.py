@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from typing import Any
+
 from pydantic import BaseModel, Field, ValidationError
 
 from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
@@ -129,8 +130,8 @@ class OutputGuardrailService:
                 obj = extract_json_object(cleaned)
                 if isinstance(obj, dict) and isinstance(obj.get("reply"), str) and obj["reply"].strip():
                     cleaned = obj["reply"].strip()
-            except Exception:
-                pass
+            except (ValueError, TypeError, KeyError):
+                cleaned = cleaned.strip()
         cleaned = OutputGuardrailService.sanitize_chat_output(cleaned)
         cleaned = _DECORATIVE_EMOJI_RE.sub("", cleaned)
         cleaned = _EM_EN_DASH_RE.sub(": ", cleaned)

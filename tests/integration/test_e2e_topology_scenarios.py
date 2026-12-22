@@ -1,7 +1,7 @@
 import json
 import shutil
 import tempfile
-import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,7 +14,6 @@ from src.infrastructure.db.models import (
     HumanApprovalORM,
     ProjectAgentConfigORM,
     ProjectORM,
-    WorkflowRunORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -122,7 +121,7 @@ def topology_env():
 @pytest.mark.asyncio
 async def test_scenario_a_full_5_agent_enterprise_topology(topology_env):
     """Scenario A: All 5 agents enabled."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Full 5-Agent Banking System", target_framework="fastapi")
     session.add(project)
@@ -188,7 +187,7 @@ async def test_scenario_a_full_5_agent_enterprise_topology(topology_env):
 @pytest.mark.asyncio
 async def test_scenario_b_standalone_microservice_agent2_disabled(topology_env):
     """Scenario B: Standalone microservice with Agent 2 (Mock Vendor) disabled."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Standalone Microservice", target_framework="fastapi")
     session.add(project)
@@ -251,7 +250,7 @@ async def test_scenario_b_standalone_microservice_agent2_disabled(topology_env):
 @pytest.mark.asyncio
 async def test_scenario_c_rapid_prototype_agent4_disabled_honest_reporting(topology_env):
     """Scenario C: Rapid prototype flow with Agent 4 (QA) disabled. Honest reporting: SKIPPED."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Rapid Prototype System", target_framework="fastapi")
     session.add(project)

@@ -1,17 +1,18 @@
-import pytest
 import uuid
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.infrastructure.db.models import Base, ProjectORM, ConversationORM, MessageORM
-from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
 from src.api.routes.workflow import (
+    FRAMEWORK_CLARIFICATION_PROMPT,
+    check_is_answering_clarification,
     detect_target_framework,
     is_clarification_required,
-    check_is_answering_clarification,
     is_qa_explanation_query,
-    FRAMEWORK_CLARIFICATION_PROMPT,
 )
+from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+from src.infrastructure.db.models import Base, ConversationORM, MessageORM, ProjectORM
 
 
 def test_detect_target_framework_unspecified():
@@ -55,7 +56,7 @@ def test_is_clarification_required_ignores_git_and_readme_placeholders(tmp_path,
     proj = ProjectORM(
         id=uuid.uuid4(),
         name="Student Management System",
-        target_framework="PYTHON_FASTAPI",
+        target_framework="UNSPECIFIED",
         status="ACTIVE",
     )
     ws = tmp_path / "Student_Management_System"
@@ -157,8 +158,8 @@ def test_word_boundary_framework_detection_prevents_trails_rails_false_positive(
 def test_dynamic_clarification_prompt_asks_only_missing_decisions():
     from src.application.routing.intent_classifier import (
         build_clarification_prompt,
-        detect_database_engine,
         detect_architecture_style,
+        detect_database_engine,
     )
 
     # All 3 missing (like HMS SRS)
@@ -194,6 +195,7 @@ def test_dynamic_clarification_prompt_asks_only_missing_decisions():
 async def test_hybrid_semantic_intent_router_shortcuts_llm_and_fallback():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+
     from src.application.routing.intent_classifier import classify_user_intent_semantic
 
     fake_adapter = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(content="QA_REVIEW")))

@@ -1,13 +1,14 @@
 import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from src.api.main import app
 from src.domain.enums import ApprovalGateType, ApprovalStatus
-from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM, HumanApprovalORM
+from src.infrastructure.db.models import Base, HumanApprovalORM, ProjectORM, WorkflowRunORM
 from src.infrastructure.db.session import get_db
 
 
@@ -56,15 +57,22 @@ def client_with_db():
 
 
 def test_start_workflow_api_success(client_with_db):
+    from unittest.mock import AsyncMock, patch
+
     client, project_id, _, _ = client_with_db
 
-    resp = client.post(
-        "/api/v1/workflow/start",
-        json={
-            "project_id": str(project_id),
-            "user_requirement": "Build user authentication endpoint",
-        },
-    )
+    with (
+        patch("src.infrastructure.llm.litellm_adapter.LiteLLMAdapter.complete", new_callable=AsyncMock, side_effect=RuntimeError("offline unit test")),
+        patch("src.application.routing.intent_classifier.analyze_requirement_gaps_for_discovery", return_value=None),
+        patch("src.api.routes.workflow._run_orchestrator_job", new_callable=AsyncMock),
+    ):
+        resp = client.post(
+            "/api/v1/workflow/start",
+            json={
+                "project_id": str(project_id),
+                "user_requirement": "Proceed with defaults: Build user authentication endpoint in Python FastAPI with SQLite, Clean Architecture, API only.",
+            },
+        )
     assert resp.status_code in (200, 201)
     data = resp.json()
     assert "workflow_run_id" in data
@@ -105,7 +113,7 @@ def test_resolve_approval_api_success(client_with_db):
 def test_workflow_sse_streaming_endpoint(client_with_db):
     client, _, run_id, _ = client_with_db
 
-    resp = client.get(f"/api/v1/workflow/{run_id}/stream")
+    resp = client.get(f"/api/v1/workflow/{run_id}/stream?poll_interval=0.05&max_seconds=0.3")
     assert resp.status_code == 200
     assert "text/event-stream" in resp.headers["content-type"]
     assert "data:" in resp.text

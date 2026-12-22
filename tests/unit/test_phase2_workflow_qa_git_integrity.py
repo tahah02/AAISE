@@ -300,8 +300,10 @@ def test_honest_git_worktrees_and_conditional_release_manifest(db_session, tmp_p
 
 def test_alembic_migration_enforces_workflow_run_foreign_keys_in_sqlite(tmp_path: Path) -> None:
     import sqlite3
-    from alembic import command
+
     from alembic.config import Config
+
+    from alembic import command
 
     db_path = tmp_path / "alembic_fk_verify.db"
     alembic_cfg = Config("alembic.ini")

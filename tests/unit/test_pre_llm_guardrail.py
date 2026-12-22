@@ -1,5 +1,7 @@
 import time
+
 import pytest
+
 from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
 
 
@@ -116,8 +118,9 @@ def test_start_workflow_endpoint_blocks_out_of_scope_without_calling_llm():
     from fastapi import BackgroundTasks
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from src.infrastructure.db.models import Base, ProjectORM, ConversationORM, MessageORM
-    from src.api.routes.workflow import start_workflow_endpoint, StartWorkflowRequest
+
+    from src.api.routes.workflow import StartWorkflowRequest, start_workflow_endpoint
+    from src.infrastructure.db.models import Base, ConversationORM, MessageORM, ProjectORM
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -159,8 +162,9 @@ def test_start_workflow_endpoint_blocks_prompt_injection():
     from fastapi import BackgroundTasks
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
+    from src.api.routes.workflow import StartWorkflowRequest, start_workflow_endpoint
     from src.infrastructure.db.models import Base, ProjectORM
-    from src.api.routes.workflow import start_workflow_endpoint, StartWorkflowRequest
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

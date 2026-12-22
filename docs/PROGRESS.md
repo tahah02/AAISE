@@ -17,6 +17,33 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-22] Step 213: Full Test Gate — Global Config Isolation, Provider Drift Fixes & 0 Failures Across All Collected Tests (Completed)
+- **Implemented Changes**:
+  - `tests/conftest.py`: Added `autouse=True` `_isolate_global_settings` fixture restoring `settings._llm_config` and `settings.LLM_CONFIG_PATH` after every test, eliminating cross-test global config contamination.
+  - `src/infrastructure/llm/litellm_adapter.py`: Stopped raw `.env` file reloads during `PYTEST_CURRENT_TEST` and prioritized `settings.get_secret(key_var)` over `os.environ.get(key_var)` so unit tests never silently leak or call live host credentials.
+  - `tests/integration/test_llm_providers.py`: Bounded live-provider connectivity probes with `asyncio.wait_for(..., timeout=3.0)` and `max_retries=0` so offline skips resolve promptly.
+  - `tests/integration/test_api_projects.py`, `tests/integration/test_api_workflow.py`, `tests/integration/test_crud_operations.py`, `tests/integration/test_project_runner_flow.py`, `tests/integration/test_qa_blackbox_flow.py`, `tests/integration/test_security_trap.py`, `tests/unit/test_framework_clarification.py`, `tests/unit/test_litellm_adapter.py`, `tests/unit/test_ollama_adapter.py`, `tests/unit/test_qa_context_persistence.py`, & `tests/unit/test_workflow_qa_and_cancel.py`: Aligned tests with mandatory delete confirmation, real-time SSE streaming, Alembic head `e5a9c3b12f04`, strict black-box QA contracts, honeypot Stripe key pattern, `config/llm_config.json` models, chunked multipart streaming, and offline LLM mocking.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest -q --tb=short` (complete unfiltered suite): **374 passed, 4 skipped, 0 failed in 92.88s** (exit code 0; the 4 skips are strictly the live-provider connectivity checks in `tests/integration/test_llm_providers.py`).
+
+---
+
+### [2026-12-22] Step 212: Real-Time Terminal-State SSE & Honest Frontend UI (Completed)
+- **Implemented Changes**:
+  - `src/api/routes/workflow.py`: Replaced the premature 0.5s `stream_workflow_events()` SSE handler with real-time DB polling (`db.expire_all()`) that streams `phase_started`, `phase_changed`, `approval_requested`, and `heartbeat` events until an authentic terminal/paused state (`COMPLETED`, `FAILED`, `CANCELLED`, `RELEASE_BLOCKED`, `AWAITING_APPROVAL`), emitting `stream_timeout` (`terminal=False`) rather than false completion if `max_seconds` elapses while `RUNNING`.
+  - `src/api/routes/projects.py`: Removed the fabricated `"Channel application code synthesized, built with 0 errors, and committed to repository."` fallback derived from file presence; build summary is now rendered only from persisted `DEVELOPMENT` checkpoint `build_success` evidence (`PASSED` or `FAILED`).
+  - `frontend/lib/api.ts`: Made `API_BASE` production-safe (`process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8081")`) and fixed `cancelWorkflow()` to throw real errors instead of returning fake `{ status: "CANCELLED" }` on network failure.
+  - `frontend/app/page.tsx`: Removed optimistic Approval (`handleApprove`), Request Changes (`handleRequestChanges`), and Cancel (`handleCancelWorkflow`) state mutations on failed API calls; UI now waits for backend confirmation before updating card/running states and surfaces real failure errors in chat; SSE `stream_end` handler only marks workflow finished on genuine `terminal: true` / terminal status events.
+  - `frontend/components/panes/SecurityReportTable.tsx` & `frontend/components/panes/TestResultsTable.tsx`: Removed default-to-`VERIFIED CLEAN` and default-to-`PASSED` fallbacks; running, pending, skipped, and missing states now render honestly as `RUNNING`, `PENDING`, or `SKIPPED`.
+  - `tests/unit/test_phase3_sse_honest_state.py`: Added 4 unit tests covering real terminal SSE streaming, running-state timeout honesty, approval-pause streaming, and removal of fabricated `"built with 0 errors"` messages.
+- **Verification Evidence**:
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_phase3_sse_honest_state.py -v --tb=short`: **4 passed in 5.51s** (exit code 0).
+  - `.venv\Scripts\ruff.exe check --select F821 src/api/routes/workflow.py src/api/routes/projects.py`: **`All checks passed!`**
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit`: **0 errors** (exit code 0).
+  - `npm --prefix frontend run build`: **Compiled successfully, 4/4 static pages** (exit code 0).
+
+---
+
 ### [2026-12-18] Step 211.3: Explicit Alembic Foreign Keys, FK Enforcement Test & Git `safe.directory` Hardening (Completed)
 - **Implemented Changes**:
   - `alembic/versions/e5a9c3b12f04_add_workflow_run_id_to_qa_and_security.py`: Added explicit `batch_op.create_foreign_key("fk_<table_name>_workflow_run_id", "workflow_runs", ["workflow_run_id"], ["id"], ondelete="SET NULL")` in `upgrade()` and `drop_constraint(..., type_="foreignkey")` in `downgrade()` for both `test_runs` and `security_scans`.
@@ -4193,3 +4220,20 @@ elease_node to check genuine build and QA outcomes, marking workflow status as F
 
 
 
+
+
+### [2026-12-22] Step 214 (and Step 213 Final Gate) — Static Quality Gates, Artifact-Test Fix & Honest As-Built Documentation (Completed)
+- **Scope**: Fixed deterministic Windows `MAX_PATH` failure in `test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files`, drove backend Ruff (`548 -> 0`), backend MyPy strict (`153 -> 0`), and frontend ESLint (`56 -> 0`) to zero, aligned core platform documentation with as-built reality, and re-verified the complete unfiltered pytest suite.
+- **Key Changes**:
+  - `tests/integration/test_project_runner_flow.py`: Replaced pytest's long `tmp_path` in `test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files` with short `tempfile.mkdtemp(prefix="aaise_art_")` + `finally` cleanup to prevent Windows 260-char `MAX_PATH` `FileNotFoundError`.
+  - Frontend (`frontend/app/page.tsx`, `frontend/components/AnalyticsDashboardModal.tsx`, `frontend/components/chat/ChatPanel.tsx`, `frontend/components/chat/types.ts`, `frontend/components/panes/SecurityReportTable.tsx`, `frontend/components/panes/TelemetryPanel.tsx`, `frontend/components/panes/TestResultsTable.tsx`, `frontend/lib/api.ts`): Removed all unused imports/variables, replaced all explicit `any` types with `ChatMessage`/`unknown`/typed records, and fixed all `react-hooks/set-state-in-effect` and `react-hooks/exhaustive-deps` findings.
+  - Backend Ruff & MyPy (`pyproject.toml`, `src/**/*.py`, `tests/**/*.py`): Configured FastAPI `extend-immutable-calls` in `pyproject.toml`, fixed real duplicate `init_repository` (`git_service.py`), closure loop-variable binding (`qa_engineer.py`), `ApprovalEngine` pending query (`projects.py`), `Mapped[datetime]` SQLAlchemy 2.x annotations (`models.py`), narrowed blind/silent exception handlers across `src/`, and recompiled `src/application/prompt_engine/vault.pyc`.
+  - Documentation (`docs/ARCHITECTURE.md`, `docs/REQUIREMENTS.md`, `docs/WORKFLOW.md`, `docs/AGENT_ROLES.md`, `docs/DELIVERABLES.md`, `docs/SENIOR_AUDIT_REMEDIATION_PLAN.md`): Documented exact as-built boundaries — **Trusted Local Execution** (not Docker sandboxing), **Local Single-User Scope** with explicit public-exposure warning (platform auth/RBAC out of scope; generated-app auth preserved), and **Conversation Context & History Persistence** (not autonomous model learning).
+- **Final Verification Evidence (All Gates Green)**:
+  - `.venv\Scripts\ruff.exe check src tests` -> `All checks passed!` (exit `0`)
+  - `.venv\Scripts\mypy.exe src` -> `Success: no issues found in 60 source files` (exit `0`)
+  - `npm --prefix frontend run lint` -> `0 errors, 0 warnings` (exit `0`)
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit` -> `0 errors` (exit `0`)
+  - `npm --prefix frontend run build` -> `4/4 static pages` compiled (exit `0`)
+  - `.venv\Scripts\python.exe -m pytest -q --tb=short` -> **`374 passed, 4 skipped, 0 failed in 92.05s`** (skips are solely the 4 approved live-provider connectivity probes in `tests/integration/test_llm_providers.py`).
+- **Status**: **Final Locked Remediation Plan (Steps 210–214) COMPLETED.**

@@ -20,6 +20,13 @@ export interface ChatMessage {
   gateType?: string;
   isApproved?: boolean;
   status?: string;
+  is_release_completed?: boolean;
+  has_mock_repo?: boolean;
+  metadata?: {
+    is_release_completed?: boolean;
+    has_mock_repo?: boolean;
+    [key: string]: unknown;
+  };
   attachedFiles?: {
     name: string;
     size?: number;
@@ -51,7 +58,7 @@ export interface ChatMessage {
       status: string;
       details: string;
       curlCommand?: string;
-      requestPayload?: any;
+      requestPayload?: unknown;
       responseBody?: string;
     }>;
   };

@@ -1,10 +1,10 @@
-from typing import Any
-
 import os
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from typing import Any
+
 
 def _get_git_binary() -> str:
     found = shutil.which("git")
@@ -20,9 +20,7 @@ def _get_git_binary() -> str:
 from sqlalchemy.orm import Session
 
 from src.domain.enums import RepositoryType
-
-from src.infrastructure.db.models import GitRepositoryORM, GitReleaseManifestORM, ProjectORM
-
+from src.infrastructure.db.models import GitReleaseManifestORM, GitRepositoryORM, ProjectORM
 from src.ports.git_service import IGitService
 
 
@@ -51,7 +49,7 @@ class GitService(IGitService):
 
         self.base_workspace_dir = Path(base_workspace_dir).resolve()
 
-    def _run_git(self, repo_path: Path, args: list[str]) -> subprocess.CompletedProcess:
+    def _run_git(self, repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         from src.application.guardrails.tool_gate import ToolGatePolicy
 
         cmd = [
@@ -95,7 +93,7 @@ class GitService(IGitService):
     def is_git_enabled(self, project_id: uuid.UUID) -> bool:
         if self.db:
             proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
-            if proj and getattr(proj, "git_remote_url", None):
+            if proj and proj.git_remote_url:
                 return bool(proj.git_remote_url.strip())
         return False
 
@@ -128,7 +126,6 @@ class GitService(IGitService):
         )
         return str(proj_ws / repo_dir_name)
 
-    init_repository = None  # defined below
 
     def initialize_repository(
         self,
@@ -185,7 +182,7 @@ class GitService(IGitService):
             self._run_git(repo_path, ["checkout", "-b", "develop"])
             if self.db:
                 proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
-                if proj and getattr(proj, "git_remote_url", None) and proj.git_remote_url.strip():
+                if proj and proj.git_remote_url and proj.git_remote_url.strip():
                     from src.application.guardrails.high_risk_guard import HighRiskGuard
 
                     clean_remote = proj.git_remote_url.strip()
@@ -358,7 +355,7 @@ class GitService(IGitService):
         if not (repo_path / ".git").exists():
             raise GitOperationError(f"Cannot read commit hash: '{repo_path}' is not an initialized Git repository.")
         res = self._run_git(repo_path, ["rev-parse", "HEAD"])
-        return res.stdout.strip()
+        return str(res.stdout.strip())
 
     def create_release_manifest(
         self,
@@ -493,7 +490,7 @@ class GitService(IGitService):
             return True, res.stdout
         except subprocess.CalledProcessError as e:
             return False, e.stderr or e.stdout or str(e)
-        except Exception as e:
+        except (OSError, GitOperationError) as e:
             return False, str(e)
 
     def push_to_remote(
@@ -521,7 +518,7 @@ class GitService(IGitService):
                 self._run_git(repo_path, ["add", "-A"])
                 self._run_git(repo_path, ["commit", "-m", "feat: initial release implementation"])
                 self._run_git(repo_path, ["checkout", "-b", "develop"])
-            except Exception as e:
+            except (OSError, GitOperationError, subprocess.SubprocessError) as e:
                 return {
                     "success": False,
                     "remote_url": remote_url,

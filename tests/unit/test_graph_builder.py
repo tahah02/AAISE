@@ -1,4 +1,5 @@
 import uuid
+
 import pytest
 
 from src.domain.workflow_state import WorkflowState
@@ -145,8 +146,6 @@ def test_skip_agent_2_when_enabled_in_config_but_tdd_requires_mock_is_false():
 
 
 def test_skip_qa_and_security_reports_honest_status():
-    visited_nodes = []
-
     builder = WorkflowGraphBuilder(
         doc_reviewer_fn=lambda s: {**s, "current_phase": "doc_reviewer"},
         mock_developer_fn=lambda s: {**s, "current_phase": "mock_developer"},
@@ -629,6 +628,7 @@ def test_code_approval_revision_for_mock_vendor_handoffs_to_agent2():
 
 def test_failed_build_never_advances_to_qa_even_if_code_approved_true():
     from langgraph.graph import END
+
     from src.infrastructure.orchestration.graph_builder import route_after_code_approval
 
     state_failed_build: WorkflowState = {

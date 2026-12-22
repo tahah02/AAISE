@@ -1,4 +1,3 @@
-import pytest
 from src.application.prompt_engine.wrapper import PromptEngineWrapper, prompt_wrapper
 from src.domain.enums import AgentType
 
@@ -88,6 +87,7 @@ def test_prompt_wrapper_reload():
 
 def test_prompt_wrapper_mock_developer_multi_framework_and_mixed_stack():
     import uuid
+
     from src.ports.agent import AgentContext
 
     cs_prompt = prompt_wrapper.get_mock_developer_prompt_for_framework("DOTNET_CSHARP")

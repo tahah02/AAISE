@@ -1,13 +1,12 @@
-import pytest
 from unittest.mock import AsyncMock, MagicMock
-from typing import Any
-import litellm
+
+import pytest
 
 from src.domain.enums import LLMProvider
 from src.infrastructure.config import settings
 from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-from src.ports.llm_gateway import LLMRequest, LLMMessage
+from src.ports.llm_gateway import LLMMessage, LLMRequest
 
 
 def _build_mock_response(content: str = "Test response", prompt_tokens: int = 50, completion_tokens: int = 25):

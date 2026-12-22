@@ -35,7 +35,7 @@ def resolve_project_workspace(
                 try:
                     if marker.read_text(encoding="utf-8").strip() == pid_str:
                         return child
-                except Exception:
+                except OSError:
                     continue
 
     # 3. Look up persisted repo path or project name from DB if available
@@ -55,8 +55,8 @@ def resolve_project_workspace(
                     return parent_dir
             if not project_name and proj and proj.name:
                 project_name = proj.name
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - DB lookup fallback to filesystem naming
+            project_name = project_name or None
 
     if not project_name or not project_name.strip():
         return legacy_dir
@@ -70,8 +70,8 @@ def resolve_project_workspace(
                 if marker.read_text(encoding="utf-8").strip() == pid_str:
                     return preferred
                 return base / f"{slug}_{pid_str[:6]}"
-            except Exception:
-                pass
+            except OSError:
+                return base / f"{slug}_{pid_str[:6]}"
         return base / f"{slug}_{pid_str[:6]}"
 
     return preferred
@@ -94,6 +94,6 @@ def ensure_project_workspace(
     if not marker.exists():
         try:
             marker.write_text(str(project_id), encoding="utf-8")
-        except Exception:
-            pass
+        except OSError:
+            return ws_dir
     return ws_dir

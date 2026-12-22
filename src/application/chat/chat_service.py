@@ -1,6 +1,9 @@
 import json
 import uuid
+from typing import Any
+
 from sqlalchemy.orm import Session
+
 from src.infrastructure.db.models import ConversationORM, MessageORM
 
 
@@ -10,7 +13,7 @@ def save_chat_message(
     sender_type: str,
     content: str,
     agent_id: str | None = None,
-    metadata: dict | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> MessageORM:
     conv = db.query(ConversationORM).filter_by(project_id=project_id).first()
     if not conv:

@@ -1,6 +1,7 @@
-import os
-import pytest
+import asyncio
+
 import httpx
+import pytest
 
 from src.domain.enums import LLMProvider
 from src.infrastructure.config import Settings
@@ -23,7 +24,7 @@ async def test_live_ollama_connectivity(settings):
             resp = await client.get(f"{base_url}/api/tags")
             if resp.status_code != 200:
                 pytest.skip("Local Ollama daemon is not responding with HTTP 200.")
-    except Exception:
+    except (httpx.HTTPError, OSError):
         pytest.skip("Local Ollama daemon is not running on configured port.")
 
     adapter = OllamaAdapter()
@@ -54,14 +55,14 @@ async def test_live_gemini_connectivity(settings):
         model=default_model,
         messages=[LLMMessage(role="user", content="ping")],
         max_tokens=5,
-        timeout_seconds=3.0,
-        max_retries=1,
+        timeout_seconds=2.0,
+        max_retries=0,
     )
     try:
-        res = await adapter.complete(req)
+        res = await asyncio.wait_for(adapter.complete(req), timeout=3.0)
         assert res.content is not None
         assert res.usage is not None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - live cloud probe skips when provider unavailable
         pytest.skip(f"Live Gemini endpoint timeout/unavailable: {e}")
 
 
@@ -77,14 +78,14 @@ async def test_live_groq_connectivity(settings):
         model=default_model,
         messages=[LLMMessage(role="user", content="ping")],
         max_tokens=5,
-        timeout_seconds=10.0,
-        max_retries=1,
+        timeout_seconds=2.0,
+        max_retries=0,
     )
     try:
-        res = await adapter.complete(req)
+        res = await asyncio.wait_for(adapter.complete(req), timeout=3.0)
         assert res.content is not None
         assert res.usage is not None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - live cloud probe skips when provider unavailable
         pytest.skip(f"Live Groq endpoint failed: {e}")
 
 
@@ -100,12 +101,12 @@ async def test_live_openrouter_connectivity(settings):
         model=default_model,
         messages=[LLMMessage(role="user", content="ping")],
         max_tokens=5,
-        timeout_seconds=10.0,
-        max_retries=1,
+        timeout_seconds=2.0,
+        max_retries=0,
     )
     try:
-        res = await adapter.complete(req)
+        res = await asyncio.wait_for(adapter.complete(req), timeout=3.0)
         assert res.content is not None
         assert res.usage is not None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - live cloud probe skips when provider unavailable
         pytest.skip(f"Live OpenRouter endpoint failed: {e}")

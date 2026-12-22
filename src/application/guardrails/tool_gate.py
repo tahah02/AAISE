@@ -1,6 +1,7 @@
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
+from typing import Any
 
 from src.domain.enums import AgentType
 from src.ports.llm_gateway import ToolDefinition
@@ -127,10 +128,10 @@ class ToolGatePolicy:
 
     @staticmethod
     def record_tool_execution(
-        db: object | None,
+        db: Any,
         agent_execution_id: object | None,
         tool_name: str,
-        arguments: str | dict,
+        arguments: str | dict[str, Any],
         output_result: str,
         exit_code: int = 0,
     ) -> object | None:
@@ -138,6 +139,7 @@ class ToolGatePolicy:
             return None
         import json
         import uuid
+
         from src.infrastructure.db.models import ToolExecutionORM
 
         exec_uuid = (

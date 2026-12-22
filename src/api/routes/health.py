@@ -24,7 +24,7 @@ class HealthResponse(BaseModel):
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Database or dependent service unavailable"},
     },
 )
-def get_health(db: Session = Depends(get_db)):
+def get_health(db: Session = Depends(get_db)) -> HealthResponse | JSONResponse:
     try:
         db.execute(text("SELECT 1"))
         return HealthResponse(
@@ -32,7 +32,7 @@ def get_health(db: Session = Depends(get_db)):
             database="connected",
             version=settings.API_VERSION,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - health check must return 503 on any DB failure
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

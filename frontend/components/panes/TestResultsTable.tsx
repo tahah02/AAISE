@@ -1,5 +1,6 @@
 import React from "react";
 import { FlaskConical, Activity } from "lucide-react";
+import type { ChatMessage } from "@/components/chat/types";
 
 interface TestResultItem {
   id?: string;
@@ -19,7 +20,7 @@ interface LiveQaRun {
 }
 
 interface TestResultsTableProps {
-  messages: Array<{ sender: string; text?: string; [key: string]: any }>;
+  messages: ChatMessage[];
   liveQaRuns: LiveQaRun[];
   setShowAnalyticsModal: (show: boolean) => void;
 }
@@ -118,15 +119,33 @@ export const TestResultsTable: React.FC<TestResultsTableProps> = ({
 
   const latestQa = qaMsgs[qaMsgs.length - 1];
   const qaText = latestQa.text || "";
-  const isFailed = qaText.includes("FAILED");
-  const isSkipped = qaText.includes("SKIPPED");
+  const qaUpper = qaText.toUpperCase();
+  const isRunning =
+    qaUpper.includes("RUNNING") ||
+    qaUpper.includes("EXECUTING") ||
+    qaUpper.includes("IN PROGRESS");
+  const isSkipped = qaUpper.includes("SKIPPED");
+  const isFailed = qaUpper.includes("FAILED");
+  const isPassed = !isRunning && !isSkipped && !isFailed && qaUpper.includes("PASSED");
 
-  const badgeClass = isSkipped
+  const badgeClass = isRunning
+    ? "text-amber-300 bg-amber-500/10 border-amber-500/25"
+    : isSkipped
     ? "text-zinc-400 bg-white/[0.04] border-white/[0.08]"
     : isFailed
     ? "text-rose-400 bg-rose-500/10 border-rose-500/25"
-    : "text-emerald-400 bg-emerald-500/10 border-emerald-500/25";
-  const badgeText = isSkipped ? "SKIPPED" : isFailed ? "FAILED" : "PASSED";
+    : isPassed
+    ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/25"
+    : "text-zinc-400 bg-white/[0.04] border-white/[0.08]";
+  const badgeText = isRunning
+    ? "RUNNING"
+    : isSkipped
+    ? "SKIPPED"
+    : isFailed
+    ? "FAILED"
+    : isPassed
+    ? "PASSED"
+    : "PENDING";
 
   const lines = qaText.split("\n");
   const tableRows = lines

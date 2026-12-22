@@ -14,7 +14,6 @@ import collections
 import datetime
 import logging
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -37,7 +36,7 @@ class ProcessInfo:
         url: str,
         command: list[str],
         cwd: str,
-        process: subprocess.Popen,
+        process: subprocess.Popen[str],
     ) -> None:
         self.project_id = project_id
         self.subsystem = subsystem
@@ -48,7 +47,7 @@ class ProcessInfo:
         self.cwd = cwd
         self.process = process
         self.status = "RUNNING"
-        self.started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.started_at = datetime.datetime.now(datetime.UTC).isoformat()
         self.log_lines: collections.deque[str] = collections.deque(maxlen=1000)
 
     def to_dict(self) -> dict[str, Any]:
@@ -141,7 +140,7 @@ class ProjectProcessManager:
             self._terminate_process_tree(proc)
             try:
                 stdout, stderr = proc.communicate(timeout=5)
-            except Exception:
+            except (subprocess.SubprocessError, OSError):
                 stdout, stderr = "", ""
             raise subprocess.TimeoutExpired(
                 cmd=cmd,
@@ -151,7 +150,7 @@ class ProjectProcessManager:
             )
 
     @staticmethod
-    def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         if proc.poll() is not None:
             return
         try:
@@ -172,8 +171,9 @@ class ProjectProcessManager:
                     capture_output=True,
                     timeout=5,
                     shell=False,
+                    check=False,
                 )
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError) as e:
             logger.warning(f"Error terminating process {proc.pid}: {e}")
 
     def stop_all(self) -> None:
@@ -334,9 +334,9 @@ class ProjectProcessManager:
                     env=env,
                     shell=False,
                 )
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError) as e:
                 logger.error(f"Failed to spawn project process: {e}")
-                raise RuntimeError(f"Could not launch {cmd}: {e}")
+                raise RuntimeError(f"Could not launch {cmd}: {e}") from e
 
             info = ProcessInfo(
                 project_id=p_id,
@@ -351,15 +351,17 @@ class ProjectProcessManager:
             self._processes[key] = info
 
             # Background thread to capture stdout/stderr safely
-            def _log_reader(process: subprocess.Popen, log_buffer: collections.deque):
+            def _log_reader(process: "subprocess.Popen[str]", log_buffer: "collections.deque[str]") -> None:
                 try:
+                    if process.stdout is None:
+                        return
                     for line in iter(process.stdout.readline, ""):
                         if line:
                             log_buffer.append(line.rstrip())
                         else:
                             break
-                except Exception:
-                    pass
+                except (OSError, ValueError) as exc:
+                    logger.debug("Process log reader ended: %s", exc)
                 finally:
                     if process.stdout:
                         process.stdout.close()
@@ -382,8 +384,9 @@ class ProjectProcessManager:
                         s.settimeout(0.2)
                         if s.connect_ex(("127.0.0.1", port)) == 0:
                             break
-                except Exception:
-                    pass
+                except OSError:
+                    time.sleep(0.2)
+                    continue
                 time.sleep(0.2)
 
             logger.info(f"Project {p_id} ({subsystem}) ready on port {port} (PID: {proc.pid})")

@@ -2,7 +2,8 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -16,7 +17,7 @@ from src.infrastructure.db.models import ConversationORM, MessageORM, ProjectFil
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
-from src.ports.llm_gateway import LLMRequest, ToolDefinition
+from src.ports.llm_gateway import ToolDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +39,17 @@ class SpecReviewReport(BaseModel):
     repaired_targets: list[str] = Field(default_factory=list)
 
 
-def _extract_json_object(raw: str) -> dict:
+def _extract_json_object(raw: str) -> dict[str, Any]:
     cleaned = clean_markdown_fence(raw).strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {}
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", cleaned, re.DOTALL)
         if not match:
             raise
-        return json.loads(match.group(0))
+        parsed = json.loads(match.group(0))
+        return parsed if isinstance(parsed, dict) else {}
 
 
 _SAMPLE_ID_SEG_RE = re.compile(
@@ -347,7 +350,7 @@ class DocumentationReviewerAgent(BaseAgent):
         context: AgentContext,
         input_text: str,
         doc_spec: dict[str, str],
-        conversation_history: list,
+        conversation_history: list[Any],
     ) -> AgentResult:
         rel_path = doc_spec["file_path"]
         doc_title = doc_spec["title"]
@@ -360,7 +363,7 @@ class DocumentationReviewerAgent(BaseAgent):
         if disk_path.exists():
             try:
                 existing_doc = disk_path.read_text(encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not read existing {rel_path}: {e}")
 
         if existing_doc:
@@ -393,7 +396,7 @@ class DocumentationReviewerAgent(BaseAgent):
             {"role": "user", "content": user_prompt},
         ]
         response = await self.execute_llm(context, messages, temperature=0.2)
-        doc_content = clean_markdown_fence(response.content)
+        doc_content = clean_markdown_fence(response.content or "")
 
         execute_file_write(context.workspace_path, rel_path, doc_content)
 
@@ -443,7 +446,7 @@ class DocumentationReviewerAgent(BaseAgent):
         if existing_tdd_path.exists():
             try:
                 existing_tdd = existing_tdd_path.read_text(encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not read existing technical design: {e}")
 
         existing_test_spec = ""
@@ -451,10 +454,10 @@ class DocumentationReviewerAgent(BaseAgent):
         if existing_test_spec_path.exists():
             try:
                 existing_test_spec = existing_test_spec_path.read_text(encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not read existing test spec: {e}")
 
-        conversation_history: list = []
+        conversation_history: list[Any] = []
         original_req = ""
         if self.db and context.project_id:
             try:
@@ -472,7 +475,7 @@ class DocumentationReviewerAgent(BaseAgent):
                     )
                     if first_msg:
                         original_req = first_msg.content
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - history lookup is best-effort
                 logger.warning(f"Could not load conversation history or original requirement: {e}")
 
         framework = context.target_framework or "DOTNET_CSHARP"
@@ -503,7 +506,7 @@ class DocumentationReviewerAgent(BaseAgent):
                     content = req_path.read_text(encoding="utf-8").strip()
                     if content:
                         workspace_req_docs.append(f"### Existing Workspace Specification (`{req_file}`):\n\n{content}")
-                except Exception as e:
+                except OSError as e:
                     logger.warning(f"Could not read {req_file}: {e}")
         workspace_req_context = "\n\n".join(workspace_req_docs)
 
@@ -546,7 +549,7 @@ class DocumentationReviewerAgent(BaseAgent):
             {"role": "user", "content": prompt_tdd},
         ]
         response_tdd = await self.execute_llm(context, messages_tdd, temperature=0.2)
-        tech_design = clean_markdown_fence(response_tdd.content)
+        tech_design = clean_markdown_fence(response_tdd.content or "")
 
         # Pass 2: Generate exhaustive XUNIT_TEST_SPEC.md in pure Markdown
         test_user_content = input_text
@@ -582,7 +585,7 @@ class DocumentationReviewerAgent(BaseAgent):
             {"role": "user", "content": prompt_test},
         ]
         response_test = await self.execute_llm(context, messages_test, temperature=0.2)
-        test_spec = clean_markdown_fence(response_test.content)
+        test_spec = clean_markdown_fence(response_test.content or "")
 
         # Pass 3: Automated Spec Critic & conditional 1-shot auto-repair before human approval
         source_requirements = original_req if (original_req and len(original_req) >= len(input_text)) else input_text
@@ -698,9 +701,9 @@ class DocumentationReviewerAgent(BaseAgent):
                 temperature=0.0,
                 max_tokens=settings.llm_config.token_limits.spec_critic_max_tokens,
             )
-            raw_data = _extract_json_object(critic_resp.content)
+            raw_data = _extract_json_object(critic_resp.content or "")
             report = SpecReviewReport.model_validate(raw_data)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - critic LLM failure falls back to deterministic report
             logger.warning(f"Agent 1 Spec Critic skipped due to error: {exc}")
             if not deterministic_findings:
                 return tech_design, test_spec, SpecReviewReport(
@@ -776,11 +779,11 @@ class DocumentationReviewerAgent(BaseAgent):
                     ],
                     temperature=0.1,
                 )
-                repaired = clean_markdown_fence(repair_resp.content).strip()
+                repaired = clean_markdown_fence(repair_resp.content or "").strip()
                 if repaired:
                     tech_design = repaired
                     repaired_targets.append("docs/TECHNICAL_DESIGN.md")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - auto-repair is best-effort
                 logger.warning(f"Agent 1 TDD auto-repair failed: {exc}")
 
         if test_fix:
@@ -801,11 +804,11 @@ class DocumentationReviewerAgent(BaseAgent):
                     ],
                     temperature=0.1,
                 )
-                repaired = clean_markdown_fence(repair_resp.content).strip()
+                repaired = clean_markdown_fence(repair_resp.content or "").strip()
                 if repaired:
                     test_spec = repaired
                     repaired_targets.append("docs/XUNIT_TEST_SPEC.md")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - auto-repair is best-effort
                 logger.warning(f"Agent 1 Test Spec auto-repair failed: {exc}")
 
         if repaired_targets:

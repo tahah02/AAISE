@@ -16,7 +16,7 @@ interface QuickTelemetry {
     passed_tests: number;
     total_tests: number;
   };
-  projects_summary?: Array<{ tokens: number; [key: string]: any }>;
+  projects_summary?: Array<{ tokens: number; [key: string]: unknown }>;
 }
 
 interface TelemetryPanelProps {

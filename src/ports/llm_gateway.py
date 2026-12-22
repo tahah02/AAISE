@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
-from typing import Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 

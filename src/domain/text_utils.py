@@ -51,7 +51,9 @@ def load_existing_codebase_context(
             continue
         try:
             content = p.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
+        except OSError:
+            content = ""
+        if not content:
             continue
         if len(content) > max_file_chars:
             content = content[:max_file_chars] + "\n... [truncated]"
@@ -152,7 +154,7 @@ def extract_project_zip_safely(
 
     detected_framework: str | None = None
     lower_set = {p.lower() for p in extracted_paths}
-    if any(p.endswith(".csproj") or p.endswith(".cs") for p in lower_set):
+    if any(p.endswith((".csproj", ".cs")) for p in lower_set):
         detected_framework = "DOTNET_CSHARP"
     elif any(p.endswith(".py") for p in lower_set):
         detected_framework = "PYTHON_FASTAPI"
@@ -169,8 +171,7 @@ def clean_markdown_fence(text: str) -> str:
         if s.startswith(prefix):
             s = s[len(prefix) :]
             break
-    if s.endswith("```"):
-        s = s[:-3]
+    s = s.removesuffix("```")
     return s.strip()
 
 
@@ -183,8 +184,8 @@ def extract_json_object(raw_content: str) -> dict[str, Any] | None:
         data = json.loads(cleaned)
         if isinstance(data, dict):
             return data
-    except Exception:
-        pass
+    except (json.JSONDecodeError, ValueError, TypeError):
+        data = None
 
     match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_content, re.DOTALL)
     if match:
@@ -192,8 +193,8 @@ def extract_json_object(raw_content: str) -> dict[str, Any] | None:
             data = json.loads(match.group(1))
             if isinstance(data, dict):
                 return data
-        except Exception:
-            pass
+        except (json.JSONDecodeError, ValueError, TypeError):
+            data = None
 
     start = raw_content.find("{")
     end = raw_content.rfind("}")
@@ -202,7 +203,7 @@ def extract_json_object(raw_content: str) -> dict[str, Any] | None:
             data = json.loads(raw_content[start : end + 1])
             if isinstance(data, dict):
                 return data
-        except Exception:
-            pass
+        except (json.JSONDecodeError, ValueError, TypeError):
+            data = None
 
     return None

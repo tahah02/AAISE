@@ -1,6 +1,7 @@
 import json
 import shutil
 import tempfile
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -9,13 +10,13 @@ from src.application.agents.security_reviewer import SecurityReviewerAgent
 from src.domain.enums import AgentType, LLMProvider, RepositoryType
 from src.domain.tools import execute_file_write
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
-    SecurityScanORM,
+    AgentTaskORM,
+    Base,
+    ProjectAgentConfigORM,
+    ProjectORM,
     SecurityFindingORM,
+    SecurityScanORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -243,7 +244,10 @@ async def test_security_reviewer_dual_repo_scans_mock_vendor_api(security_setup)
 
 
 def test_deterministic_sast_rules_and_owasp_posture():
-    from src.application.agents.deterministic_sast import compute_security_posture, run_deterministic_sast
+    from src.application.agents.deterministic_sast import (
+        compute_security_posture,
+        run_deterministic_sast,
+    )
 
     files = {
         ".env": "SECRET_KEY=super_secret_value_123\n",

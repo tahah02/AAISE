@@ -1,11 +1,12 @@
 from collections.abc import Generator
 from typing import Any
-from sqlalchemy import create_engine, text, event
+
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from src.infrastructure.config import settings
-from src.infrastructure.db.models import Base
+from src.infrastructure.db.models import Base  # noqa: F401
 
 
 def is_sqlite_url(database_url: str) -> bool:
@@ -37,8 +38,8 @@ engine = create_engine(
 
 if is_sqlite:
     @event.listens_for(Engine, "connect")
-    def set_sqlite_pragma(dbapi_connection, connection_record):
-        cursor = dbapi_connection.cursor()
+    def set_sqlite_pragma(dbapi_connection: object, _connection_record: object) -> None:
+        cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA busy_timeout=30000")
         cursor.execute("PRAGMA foreign_keys=ON")
@@ -67,5 +68,5 @@ def check_database_connection() -> bool:
         with engine.connect() as conn:
             result = conn.execute(text("SELECT 1"))
             return result.scalar() == 1
-    except Exception:
+    except Exception:  # noqa: BLE001 - connectivity check returns False on any DB error
         return False

@@ -1,5 +1,10 @@
 import json
+import logging
 from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
 from sqlalchemy.orm import Session
 
 from src.application.agents.deterministic_sast import (
@@ -9,16 +14,20 @@ from src.application.agents.deterministic_sast import (
 )
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType, Severity
+from src.domain.enums import AgentType, RepositoryType
 from src.domain.text_utils import extract_json_object
-from src.domain.tools import execute_file_read, execute_list_files, get_file_read_tool, get_list_files_tool
+from src.domain.tools import (
+    execute_file_read,
+    execute_list_files,
+    get_file_read_tool,
+    get_list_files_tool,
+)
 from src.infrastructure.db.models import SecurityFindingORM, SecurityScanORM
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
-from src.ports.llm_gateway import LLMRequest, ToolDefinition
-
+from src.ports.llm_gateway import ToolDefinition
 
 SECURITY_SYSTEM_PROMPT = prompt_wrapper.get_system_prompt(AgentType.SECURITY_REVIEWER, None)
 
@@ -57,7 +66,7 @@ class SecurityReviewerAgent(BaseAgent):
         )
 
     def _collect_repo_files(self, repo_path: str, prefix: str = "") -> dict[str, str]:
-        files_content = {}
+        files_content: dict[str, str] = {}
         if not Path(repo_path).exists():
             return files_content
         all_files = execute_list_files(repo_path)
@@ -77,13 +86,14 @@ class SecurityReviewerAgent(BaseAgent):
                     content = execute_file_read(repo_path, rel)
                     key = f"{prefix}{rel}" if prefix else rel
                     files_content[key] = content[:5000]
-                except Exception:
+                except OSError as exc:
+                    logger.debug("Skipping unreadable file %s during security scan: %s", rel, exc)
                     continue
         return files_content
 
-    def _scan_local_secret_files(self, repo_path: str, prefix: str = "") -> list[dict]:
+    def _scan_local_secret_files(self, repo_path: str, prefix: str = "") -> list[dict[str, Any]]:
         """Inspect local .env/secret files strictly offline and emit metadata-only findings (zero raw values persisted)."""
-        findings: list[dict] = []
+        findings: list[dict[str, Any]] = []
         if not Path(repo_path).exists():
             return findings
         target_repo = "MOCK_VENDOR_API" if prefix.startswith("mock-vendor-api") else "CHANNEL_APP"
@@ -96,7 +106,7 @@ class SecurityReviewerAgent(BaseAgent):
             key_path = f"{prefix}{rel}" if prefix else rel
             try:
                 raw = execute_file_read(repo_path, rel)
-            except Exception:
+            except OSError:
                 raw = ""
             non_empty_vars: list[tuple[int, str]] = []
             for idx, line in enumerate(raw.splitlines(), 1):
@@ -141,7 +151,7 @@ class SecurityReviewerAgent(BaseAgent):
         return findings
 
     @staticmethod
-    def _parse_sast_response(raw_content: str) -> dict:
+    def _parse_sast_response(raw_content: str) -> dict[str, Any]:
         return extract_json_object(raw_content) or {}
 
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
@@ -199,7 +209,7 @@ class SecurityReviewerAgent(BaseAgent):
 
         from src.application.guardrails.output_guardrail import OutputGuardrailService
 
-        raw_content_data = self._parse_sast_response(response.content)
+        raw_content_data = self._parse_sast_response(response.content or "")
         content_data = OutputGuardrailService.validate_and_ground_security_audit(
             raw_content_data, files_data
         )

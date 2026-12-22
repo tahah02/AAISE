@@ -1,8 +1,7 @@
 import sys
-import tempfile
 import uuid
-import pytest
 from pathlib import Path
+
 from src.infrastructure.execution.process_manager import (
     ProjectProcessManager,
     find_available_port,
@@ -36,7 +35,7 @@ def test_resolve_launch_details_fastapi(tmp_path):
     (channel_dir / "src").mkdir()
     (channel_dir / "src" / "main.py").write_text("# api", encoding="utf-8")
 
-    cmd, cwd, port, url = mgr._resolve_launch_details(proj_id, "PYTHON_FASTAPI")
+    cmd, _cwd, port, url = mgr._resolve_launch_details(proj_id, "PYTHON_FASTAPI")
     assert "uvicorn" in " ".join(cmd)
     assert f":{port}/docs" in url
 
@@ -107,7 +106,7 @@ def test_resolve_launch_details_mock_vendor_mixed_stack_python_in_csharp_project
     (mock_dir / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
 
     # Even though project target_framework is DOTNET_CSHARP, disk files reveal Python FastAPI mock
-    cmd, cwd, port, url = mgr._resolve_launch_details(proj_id, "DOTNET_CSHARP", subsystem="mock-vendor-api")
+    cmd, _cwd, port, url = mgr._resolve_launch_details(proj_id, "DOTNET_CSHARP", subsystem="mock-vendor-api")
     assert "uvicorn" in " ".join(cmd)
     assert port >= 5100
     assert f":{port}/docs" in url
@@ -120,7 +119,7 @@ def test_resolve_launch_details_mock_vendor_node(tmp_path):
     mock_dir.mkdir(parents=True)
     (mock_dir / "package.json").write_text('{"scripts":{"start":"node server.js"}}', encoding="utf-8")
 
-    cmd, cwd, port, url = mgr._resolve_launch_details(proj_id, "DOTNET_CSHARP", subsystem="mock-vendor-api")
+    cmd, _cwd, port, _url = mgr._resolve_launch_details(proj_id, "DOTNET_CSHARP", subsystem="mock-vendor-api")
     assert "npm" in cmd[0]
     assert "start" in cmd
     assert port >= 5100
