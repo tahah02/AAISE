@@ -81,6 +81,34 @@ class Settings(BaseSettings):
 
     LLM_CONFIG_PATH: str = "config/llm_config.json"
 
+    AAISE_EXECUTION_MODE: str = "local"
+    AAISE_SANDBOX_ALLOWED_REGISTRIES: list[str] = [
+        "mcr.microsoft.com",
+        "docker.io/library",
+    ]
+    AAISE_SANDBOX_IMAGE_DOTNET: str = (
+        "mcr.microsoft.com/dotnet/sdk@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5"
+    )
+    AAISE_SANDBOX_IMAGE_PYTHON: str = (
+        "docker.io/library/python@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf"
+    )
+    AAISE_SANDBOX_IMAGE_NODE: str = (
+        "docker.io/library/node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293"
+    )
+    AAISE_SANDBOX_CPUS: str = "1.0"
+    AAISE_SANDBOX_MEMORY: str = "1g"
+    AAISE_SANDBOX_PIDS_LIMIT: int = 256
+    AAISE_SANDBOX_MAX_WORKSPACE_MB: int = 512
+    AAISE_SANDBOX_TMPFS_SIZE_MB: int = 256
+    AAISE_SANDBOX_CACHE_TMPFS_SIZE_MB: int = 512
+    AAISE_SANDBOX_USER: str = "10001:10001"
+    AAISE_SANDBOX_RESTORE_NETWORK: str = "bridge"
+
+    AAISE_INJECTION_JUDGE_ENABLED: bool = False
+    AAISE_INJECTION_JUDGE_TIMEOUT_SECONDS: float = 8.0
+    AAISE_INJECTION_JUDGE_MAX_TOKENS: int = 256
+    AAISE_INJECTION_JUDGE_MIN_CONFIDENCE: float = 0.75
+
     API_TITLE: str = "AAISE Platform API"
     API_VERSION: str = "0.1.0"
     DEBUG: bool = False

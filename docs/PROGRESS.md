@@ -17,6 +17,51 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-22] Step 216.1: Verified Upstream Docker Image Digests & Workflow-Scoped Persistent Cache Volume (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/config.py`: Replaced placeholder digests with real multi-arch manifest-list SHA-256 digests verified directly via `docker buildx imagetools inspect`:
+    - `mcr.microsoft.com/dotnet/sdk@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5` (`8.0`)
+    - `docker.io/library/python@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf` (`3.11-slim`)
+    - `docker.io/library/node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293` (`20-alpine`)
+  - `src/infrastructure/execution/docker_sandbox.py`: Replaced ephemeral `/cache` tmpfs with labeled workflow-run-scoped Docker named volumes (`aaise-cache-<run_uuid12>`), mounted `:rw` in `DEPENDENCY_RESTORE` and `:ro` in `BUILD_TEST` (keeping writable `HOME`/`DOTNET_CLI_HOME` on `/tmp`), added `ensure_cache_volume()` & `remove_cache_volume()`, and extended `reap_orphan_sandboxes()` to clean up managed volumes alongside containers and networks.
+  - `tests/unit/test_docker_sandbox.py`: Updated assertions to verify workflow-scoped `:rw` (restore) vs `:ro` (build/test) cache volume mounting and orphan volume reaping.
+- **Verification Evidence**:
+  - `docker buildx imagetools inspect` on all 3 official images: **exit code 0**.
+  - `.venv\Scripts\python.exe -m pytest tests/unit/test_docker_sandbox.py tests/unit/test_process_manager.py -v --tb=short`: **`18 passed in 12.86s`** (exit code 0).
+  - `.venv\Scripts\ruff.exe check`: **`All checks passed!`** (exit code 0).
+  - `.venv\Scripts\mypy.exe src/infrastructure/config.py src/infrastructure/execution/docker_sandbox.py`: **`Success: no issues found in 2 source files`** (exit code 0).
+
+---
+
+### [2026-12-22] Step 216: Hardened Docker Sandbox Core, Command Policy & Build/Test Execution (Phase 1 of `P0-2`) (Completed)
+- **Implemented Changes**:
+  - `src/domain/enums.py` & `src/domain/exceptions.py`: Added `SandboxRuntime` (`DOTNET`, `PYTHON`, `NODE`), `SandboxPhase` (`BUILD_TEST`, `DEPENDENCY_RESTORE`, `QA_SERVICE`), `SandboxUnavailableError`, and `SandboxPolicyError`.
+  - `src/infrastructure/config.py`: Added explicit `AAISE_EXECUTION_MODE` (`local` | `docker`), registry allowlist (`AAISE_SANDBOX_ALLOWED_REGISTRIES`), digest-pinned runtime image settings, CPU/memory/PID/workspace-quota/tmpfs limits, non-root `AAISE_SANDBOX_USER`, and `AAISE_SANDBOX_RESTORE_NETWORK`.
+  - `src/infrastructure/execution/docker_sandbox.py`: Implemented `DockerSandboxRunner`, `resolve_repo_runtime()` (per-repository `.aaise_runtime.json` + explicit typed runtime), `validate_image_reference()` (approved registry + `@sha256:<64-hex>`), `validate_and_normalize_command()` (per-`(runtime, phase)` command allowlist + shell/host-path-escape blocking), `to_docker_mount_path()` (Windows `D:\...` & `\\?\` normalization), `enforce_workspace_quota()`, fail-closed `ensure_docker_available()`, non-root hardened `docker run` (`--read-only`, `--tmpfs /tmp:rw,noexec,nosuid`, `--tmpfs /cache`, `--cap-drop ALL`, `no-new-privileges:true`, `--network none` for `BUILD_TEST`, scrubbed env, UUID/workflow-run naming + labels), timeout `docker rm -f`, and `reap_orphan_sandboxes()`.
+  - `src/infrastructure/execution/process_manager.py`: Made `ProcessInfo` Docker-aware (`execution_mode`, `container_id`, `container_name`, `network_name`, `published_ports`, `is_alive()`), wired fail-closed Docker routing in `run_trusted_command()`, and updated `stop_project()`/`stop_all()` for container cleanup.
+  - `src/application/agents/main_coder.py` & `src/application/agents/mock_developer.py`: Passed explicit repo-level `SandboxRuntime` and `SandboxPhase` on all build/test calls, keeping host Git commits on explicit `local` mode.
+  - `tests/unit/test_docker_sandbox.py`: Added 9 unit tests covering registry+digest validation, per-repo runtime resolution, command allowlist & host path escape blocking, hardening flags & scrubbed env, fail-closed Docker unavailable, timeout force-remove & orphan reaper, workspace quota & Windows path conversion, Docker-aware `ProcessInfo`, and Agent 3 self-healing build verification inside Docker mode.
+- **Verification Evidence**:
+  - `.venv\Scripts\ruff.exe check` on all 8 modified/new files: **`All checks passed!`** (exit code 0).
+  - `.venv\Scripts\mypy.exe` on all 7 modified/new source files: **`Success: no issues found in 7 source files`** (exit code 0).
+  - `.venv\Scripts\python.exe -m pytest -q --tb=short`: **`387 passed, 4 skipped, 0 failed in 92.80s`** (exit code 0).
+
+---
+
+### [2026-12-22] Step 215: LLM Fallback Providers & Automatic 2-Tier Cross-Provider Failover (`P0-3` / `F-003`) (Completed)
+- **Implemented Changes**:
+  - `config/llm_config.json`: Configured non-null cross-provider fallbacks for all 5 agents (`AGENT_1`, `AGENT_3`, `AGENT_5` → `gemini / gemini-2.5-flash`; `AGENT_2`, `AGENT_4` → `groq / openai/gpt-oss-120b`), complementing Bedrock's same-provider fallback model (`apac.anthropic.claude-sonnet-4-6`).
+  - `src/infrastructure/llm/provider_resolver.py`: Added `execute_request()` with bounded exponential backoff retries on transient errors (`429`, `5xx`, timeouts, connection failures), ordered 2-tier failover (`primary` → same-provider `fallback_model` → cross-provider `fallback_provider/fallback_model` across any adapter pair including Cloud ↔ Ollama), and secret-redacted structured failover logging. Routed `execute_agent()` through `execute_request()`.
+  - `src/domain/agent_base.py`: Routed `BaseAgent.execute_llm()` through `self.resolver.execute_request()` and updated `TokenTrackerService.record_invocation()` to record actual `response.provider` and `response.model` when failover occurs.
+  - `src/infrastructure/llm/litellm_adapter.py`: Preserved `agent_key` on adapter-level fallback requests.
+  - `tests/unit/test_provider_resolver.py` & `tests/unit/test_agent_base.py`: Added 4 unit tests covering 5-agent fallback config, exponential backoff + 2-tier failover + structured failover logs, cross-adapter failover (`Ollama` → `Gemini`), and accurate fallback token-tracker attribution.
+- **Verification Evidence**:
+  - `.venv\Scripts\ruff.exe check` on modified files: **`All checks passed!`** (exit code 0).
+  - `.venv\Scripts\mypy.exe src/domain/agent_base.py src/infrastructure/llm/provider_resolver.py src/infrastructure/llm/litellm_adapter.py`: **`Success: no issues found in 3 source files`** (exit code 0).
+  - `.venv\Scripts\python.exe -m pytest -q --tb=short`: **`378 passed, 4 skipped, 0 failed in 92.39s`** (exit code 0; 4 skips are live connectivity checks in `tests/integration/test_llm_providers.py`).
+
+---
+
 ### [2026-12-22] Step 213: Full Test Gate — Global Config Isolation, Provider Drift Fixes & 0 Failures Across All Collected Tests (Completed)
 - **Implemented Changes**:
   - `tests/conftest.py`: Added `autouse=True` `_isolate_global_settings` fixture restoring `settings._llm_config` and `settings.LLM_CONFIG_PATH` after every test, eliminating cross-test global config contamination.

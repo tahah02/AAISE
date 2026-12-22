@@ -1019,7 +1019,11 @@ async def start_workflow_endpoint(
         project_name=active_project_name,
         has_active_context=has_active_context,
     )
-    if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+    if guardrail_result.passed:
+        sem_inj = await guardrail.evaluate_semantic_injection(guardrail_result.sanitized_text)
+        if not sem_inj.passed:
+            guardrail_result = sem_inj
+    elif guardrail_result.rejection_category == "OUT_OF_SCOPE":
         guardrail_result = await guardrail.evaluate_semantic_scope(
             guardrail_result, db=db, project_id=project.id if project else None
         )
@@ -1651,6 +1655,10 @@ async def start_workflow_multipart_endpoint(
     guardrail = PreLLMGuardrailService.get_instance()
     if docs_block:
         doc_guard = guardrail.evaluate_document(docs_block)
+        if doc_guard.passed:
+            sem_doc = await guardrail.evaluate_semantic_injection(doc_guard.sanitized_text)
+            if not sem_doc.passed:
+                doc_guard = sem_doc
         if not doc_guard.passed:
             save_chat_message(db, project.id, "user", user_prompt or "Uploaded specification document")
             save_chat_message(
@@ -1701,7 +1709,11 @@ async def start_workflow_multipart_endpoint(
             has_active_context=has_active_context,
             redact_pii=True,
         )
-        if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+        if guardrail_result.passed:
+            sem_user = await guardrail.evaluate_semantic_injection(guardrail_result.sanitized_text)
+            if not sem_user.passed:
+                guardrail_result = sem_user
+        elif guardrail_result.rejection_category == "OUT_OF_SCOPE":
             guardrail_result = await guardrail.evaluate_semantic_scope(
                 guardrail_result, db=db, project_id=project.id
             )

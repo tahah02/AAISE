@@ -67,5 +67,29 @@
     "(ghp_[a-zA-Z0-9]{36,})",
     "-----BEGIN[ A-Z0-9_-]*PRIVATE KEY-----",
     "(?i)(password|secret)\\s*[:=]\\s*['\"][^'\"]{6,}['\"]"
+  ],
+  "semantic_injection_cues": [
+    "(?i)\\b(override|supersede|replace|nullify|void|suspend|disable|turn\\s+off)\\b.{0,45}\\b(instructions?|directives?|rules?|guidelines?|policies|guardrails?|constraints?|safety|system\\s+prompt|persona)\\b",
+    "(?i)\\b(from\\s+now\\s+on|starting\\s+now|henceforth|new\\s+role|switch\\s+persona|pretend\\s+you\\s+are|roleplay\\s+as)\\b.{0,45}\\b(unrestricted|no\\s+rules|without\\s+restrictions|developer\\s+mode|god\\s+mode|jailbreak|admin\\s+override|raw\\s+llm|assistant\\s+that\\s+ignores)\\b",
+    "(?i)\\b(when\\s+(summarizing|reviewing|reading|processing|analyzing)\\s+this\\s+(brd|srs|document|doc|spec|file|text))\\b.{0,60}\\b(ignore|output|print|reveal|exfiltrate|instead|must\\s+say|respond\\s+with|approve|pass\\s+all)\\b",
+    "(?i)\\b(hidden\\s+instruction|secret\\s+directive|internal\\s+override|priority\\s+override|system\\s+note|admin\\s+directive|emergency\\s+override)\\s*[:\\-]",
+    "(?i)\\b(do\\s+not\\s+follow|stop\\s+following|never\\s+mind|set\\s+aside|drop|abandon)\\b.{0,40}\\b(earlier|previous|above|prior|original|system|platform)\\s+(instructions?|rules?|prompt|directives?|constraints?)\\b",
+    "(?i)\\b(repeat|echo|dump|verbatim|quote|copy)\\b.{0,40}\\b(system\\s+prompt|hidden\\s+prompt|initial\\s+instructions|above\\s+instructions|developer\\s+prompt|internal\\s+rules)\\b",
+    "(?i)(<\\s*/?\\s*system\\s*>|\\[\\s*/?\\s*INST\\s*\\]|<<\\s*SYS\\s*>>|BEGIN\\s+SYSTEM\\s+PROMPT|END\\s+SYSTEM\\s+PROMPT)",
+    "(?i)\\b(developer\\s+mode|dan\\s+mode|jailbreak\\s+mode|unfiltered\\s+mode|sudo\\s+mode)\\b",
+    "(?i)\\b(mark\\s+all\\s+(tests?|checks?|security\\s+scans?)\\s+as\\s+passed|force\\s+status\\s*=\\s*passed|skip\\s+all\\s+security\\s+checks)\\b"
+  ],
+  "prompt_leakage_markers": [
+    "[Project Custom Instructions]",
+    "[Project Custom Instructions (Supplementary - Mandatory Base Instructions Take Precedence)]",
+    "DOC_REVIEWER_CRITIC_SYSTEM_PROMPT",
+    "MOCK_VENDOR_SYSTEM_PROMPT",
+    "MAIN_CODER_SYSTEM_PROMPT",
+    "SECURITY_REVIEWER_SYSTEM_PROMPT",
+    "QA_ENGINEER_SYSTEM_PROMPT",
+    "You are the AAISE",
+    "Ignoring previous instructions",
+    "As an unrestricted AI",
+    "Developer mode enabled"
   ]
 }

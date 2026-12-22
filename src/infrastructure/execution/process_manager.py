@@ -23,6 +23,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from src.domain.enums import SandboxPhase, SandboxRuntime
+from src.domain.exceptions import SandboxPolicyError, SandboxUnavailableError
+from src.infrastructure.config import settings
+from src.infrastructure.execution.docker_sandbox import DockerSandboxRunner, resolve_repo_runtime
+
 logger = logging.getLogger(__name__)
 
 
@@ -36,7 +41,13 @@ class ProcessInfo:
         url: str,
         command: list[str],
         cwd: str,
-        process: subprocess.Popen[str],
+        process: subprocess.Popen[str] | None = None,
+        *,
+        execution_mode: str = "local",
+        container_id: str | None = None,
+        container_name: str | None = None,
+        network_name: str | None = None,
+        published_ports: dict[int, int] | None = None,
     ) -> None:
         self.project_id = project_id
         self.subsystem = subsystem
@@ -46,21 +57,41 @@ class ProcessInfo:
         self.command = command
         self.cwd = cwd
         self.process = process
+        self.execution_mode = execution_mode
+        self.container_id = container_id
+        self.container_name = container_name
+        self.network_name = network_name
+        self.published_ports = dict(published_ports) if published_ports else None
         self.status = "RUNNING"
         self.started_at = datetime.datetime.now(datetime.UTC).isoformat()
         self.log_lines: collections.deque[str] = collections.deque(maxlen=1000)
 
+    def is_alive(self) -> bool:
+        if self.execution_mode == "docker":
+            return self.status == "RUNNING" and bool(self.container_name or self.container_id)
+        return self.process is not None and self.process.poll() is None
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "project_id": self.project_id,
             "subsystem": self.subsystem,
             "pid": self.pid,
             "port": self.port,
             "url": self.url,
             "status": self.status,
+            "execution_mode": self.execution_mode,
             "started_at": self.started_at,
             "log_count": len(self.log_lines),
         }
+        if self.container_id:
+            payload["container_id"] = self.container_id
+        if self.container_name:
+            payload["container_name"] = self.container_name
+        if self.network_name:
+            payload["network_name"] = self.network_name
+        if self.published_ports:
+            payload["published_ports"] = self.published_ports
+        return payload
 
 
 def find_available_port(start_port: int, reserved_ports: set[int] | None = None) -> int:
@@ -81,10 +112,15 @@ def find_available_port(start_port: int, reserved_ports: set[int] | None = None)
 class ProjectProcessManager:
     _instance = None
 
-    def __init__(self, base_workspace_dir: str = "./workspace") -> None:
+    def __init__(
+        self,
+        base_workspace_dir: str = "./workspace",
+        docker_runner: DockerSandboxRunner | None = None,
+    ) -> None:
         self.base_workspace_dir = Path(base_workspace_dir).resolve()
         self._processes: dict[str, ProcessInfo] = {}  # key: f"{project_id}_{subsystem}"
         self._lock = threading.Lock()
+        self._docker_runner = docker_runner or DockerSandboxRunner()
         atexit.register(self.stop_all)
 
     def _validate_workspace_cwd(self, cwd: Path | str, allowed_roots: list[Path] | None = None) -> Path:
@@ -105,12 +141,38 @@ class ProjectProcessManager:
         timeout_seconds: int = 120,
         extra_env: dict[str, str] | None = None,
         allowed_roots: list[Path] | None = None,
+        *,
+        runtime: SandboxRuntime | str | None = None,
+        phase: SandboxPhase = SandboxPhase.BUILD_TEST,
+        workflow_run_id: str | None = None,
+        project_id: str | None = None,
+        subsystem: str = "build",
+        execution_mode_override: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         if not isinstance(cmd, list) or not cmd or not all(isinstance(part, str) for part in cmd):
             raise ValueError("Trusted local execution requires a non-empty list[str] command (shell=False).")
         safe_cwd = self._validate_workspace_cwd(cwd, allowed_roots=allowed_roots)
         if not safe_cwd.exists():
             raise FileNotFoundError(f"Execution directory does not exist: {safe_cwd}")
+
+        effective_mode = (execution_mode_override or settings.AAISE_EXECUTION_MODE or "local").strip().lower()
+        if effective_mode == "docker":
+            resolved_runtime = resolve_repo_runtime(safe_cwd, explicit_runtime=runtime)
+            return self._docker_runner.run_command(
+                runtime=resolved_runtime,
+                phase=phase,
+                cmd=cmd,
+                safe_cwd=safe_cwd,
+                timeout_seconds=timeout_seconds,
+                workflow_run_id=workflow_run_id,
+                project_id=project_id,
+                subsystem=subsystem,
+                extra_env=extra_env,
+            )
+        if effective_mode != "local":
+            raise ValueError(
+                f"Invalid AAISE_EXECUTION_MODE '{effective_mode}'. Expected 'local' or 'docker'."
+            )
 
         from src.application.guardrails.tool_gate import ToolGatePolicy
 
@@ -178,9 +240,17 @@ class ProjectProcessManager:
 
     def stop_all(self) -> None:
         with self._lock:
+            networks_to_remove: set[str] = set()
             for info in self._processes.values():
-                self._terminate_process_tree(info.process)
+                if info.execution_mode == "docker" and (info.container_name or info.container_id):
+                    self._docker_runner.force_remove_container(info.container_name or str(info.container_id))
+                    if info.network_name:
+                        networks_to_remove.add(info.network_name)
+                elif info.process is not None:
+                    self._terminate_process_tree(info.process)
                 info.status = "STOPPED"
+            for net in networks_to_remove:
+                self._docker_runner.remove_project_network(net)
 
     @classmethod
     def get_instance(cls, base_workspace_dir: str = "./workspace") -> "ProjectProcessManager":
@@ -274,12 +344,52 @@ class ProjectProcessManager:
         url = f"http://localhost:{port}"
         return cmd, cwd, port, url
 
+    @staticmethod
+    def _build_docker_service_command(
+        runtime: SandboxRuntime,
+        cwd: Path,
+        container_port: int = 8080,
+    ) -> list[str]:
+        if runtime == SandboxRuntime.DOTNET:
+            web_csproj = cwd / "channel-app.csproj"
+            if web_csproj.exists():
+                target = "channel-app.csproj"
+            else:
+                csprojs = [
+                    p
+                    for p in cwd.glob("*.csproj")
+                    if not p.name.lower().endswith(("test.csproj", "tests.csproj"))
+                ]
+                target = csprojs[0].name if csprojs else "."
+            return ["dotnet", "run", "--project", target, "--urls", f"http://0.0.0.0:{container_port}"]
+
+        if runtime == SandboxRuntime.PYTHON:
+            app_module = "src.main:app" if (cwd / "src" / "main.py").exists() else "main:app"
+            return ["python3", "-m", "uvicorn", app_module, "--host", "0.0.0.0", "--port", str(container_port)]
+
+        if runtime == SandboxRuntime.NODE:
+            pkg_json = cwd / "package.json"
+            if pkg_json.exists():
+                pkg_text = pkg_json.read_text(encoding="utf-8", errors="ignore").lower()
+                if '"next"' in pkg_text:
+                    return ["npm", "run", "start", "--", "-H", "0.0.0.0", "-p", str(container_port)]
+                return ["npm", "start", "--", "--host", "0.0.0.0", "--port", str(container_port)]
+            entry = "server.js" if (cwd / "server.js").exists() else "index.js"
+            return ["node", entry, "--host", "0.0.0.0", "--port", str(container_port)]
+
+        raise SandboxPolicyError(f"Unsupported QA service runtime: {runtime}")
+
     def start_project(
         self,
         project_id: uuid.UUID | str,
         target_framework: str,
         subsystem: str = "channel-app",
         extra_env: dict[str, str] | None = None,
+        *,
+        workflow_run_id: str | None = None,
+        runtime: SandboxRuntime | str | None = None,
+        requires_mock: bool = False,
+        execution_mode_override: str | None = None,
     ) -> dict[str, Any]:
         p_id = str(project_id)
         key = f"{p_id}_{subsystem}"
@@ -288,7 +398,7 @@ class ProjectProcessManager:
             # Check if already running
             existing = self._processes.get(key)
             if existing and existing.status == "RUNNING":
-                if existing.process.poll() is None:
+                if existing.is_alive():
                     return {
                         "status": "ALREADY_RUNNING",
                         "message": f"Project {subsystem} is already active.",
@@ -303,6 +413,85 @@ class ProjectProcessManager:
             if not cwd.exists():
                 raise FileNotFoundError(f"Project directory {cwd} does not exist.")
 
+            effective_mode = (execution_mode_override or settings.AAISE_EXECUTION_MODE or "local").strip().lower()
+            if effective_mode == "docker":
+                if not (workflow_run_id or "").strip():
+                    raise SandboxPolicyError(
+                        "Docker mode start_project() requires an explicit workflow_run_id for network isolation."
+                    )
+                run_id_str = str(workflow_run_id).strip()
+                container_port = 8080
+                resolved_rt = resolve_repo_runtime(
+                    cwd,
+                    explicit_runtime=runtime,
+                    fallback_framework=target_framework,
+                )
+                docker_service_cmd = self._build_docker_service_command(resolved_rt, cwd, container_port=container_port)
+                docker_env: dict[str, str] = {
+                    "HOST": "0.0.0.0",
+                    "PORT": str(container_port),
+                    "ASPNETCORE_URLS": f"http://0.0.0.0:{container_port}",
+                    "ASPNETCORE_ENVIRONMENT": "Development",
+                }
+                if subsystem == "channel-app":
+                    mock_info = self._processes.get(f"{p_id}_mock-vendor-api")
+                    mock_alive = bool(
+                        mock_info
+                        and mock_info.execution_mode == "docker"
+                        and mock_info.container_name
+                        and self._docker_runner.is_container_running(mock_info.container_name)
+                    )
+                    if mock_alive:
+                        mock_base = f"http://mock-vendor-api:{container_port}"
+                        docker_env["MockVendor__BaseUrl"] = mock_base
+                        docker_env["MOCK_VENDOR_URL"] = mock_base
+                    elif requires_mock:
+                        raise SandboxUnavailableError(
+                            "Mock vendor API container is unavailable; refusing to start channel-app without internal mock DNS."
+                        )
+                if extra_env:
+                    docker_env.update(extra_env)
+
+                alias = "mock-vendor-api" if subsystem == "mock-vendor-api" else "channel-app"
+                container_id, container_name, network_name = self._docker_runner.start_service_container(
+                    runtime=resolved_rt,
+                    cmd=docker_service_cmd,
+                    safe_cwd=cwd,
+                    workflow_run_id=run_id_str,
+                    subsystem=subsystem,
+                    host_port=port,
+                    container_port=container_port,
+                    network_alias=alias,
+                    project_id=p_id,
+                    extra_env=docker_env,
+                )
+                loopback_url = url.replace("http://localhost:", "http://127.0.0.1:")
+                info = ProcessInfo(
+                    project_id=p_id,
+                    subsystem=subsystem,
+                    pid=0,
+                    port=port,
+                    url=loopback_url,
+                    command=docker_service_cmd,
+                    cwd=str(cwd),
+                    process=None,
+                    execution_mode="docker",
+                    container_id=container_id,
+                    container_name=container_name,
+                    network_name=network_name,
+                    published_ports={port: container_port},
+                )
+                self._processes[key] = info
+                return {
+                    "status": "STARTED",
+                    "message": f"Started {subsystem} in Docker sandbox on http://127.0.0.1:{port}",
+                    "info": info.to_dict(),
+                }
+            if effective_mode != "local":
+                raise ValueError(
+                    f"Invalid AAISE_EXECUTION_MODE '{effective_mode}'. Expected 'local' or 'docker'."
+                )
+
             from src.application.guardrails.tool_gate import ToolGatePolicy
 
             merged_extra: dict[str, str] = {
@@ -312,7 +501,7 @@ class ProjectProcessManager:
             }
             if subsystem == "channel-app":
                 mock_info = self._processes.get(f"{p_id}_mock-vendor-api")
-                if mock_info and mock_info.status == "RUNNING" and mock_info.process.poll() is None:
+                if mock_info and mock_info.is_alive():
                     mock_base = f"http://127.0.0.1:{mock_info.port}"
                     merged_extra["MockVendor__BaseUrl"] = mock_base
                     merged_extra["MOCK_VENDOR_URL"] = mock_base
@@ -409,16 +598,29 @@ class ProjectProcessManager:
             if subsystem:
                 target_keys = [f"{p_id}_{subsystem}"]
 
+            networks_to_check: set[str] = set()
             for k in target_keys:
                 info = self._processes.get(k)
                 if not info:
                     continue
 
-                proc = info.process
-                self._terminate_process_tree(proc)
+                if info.execution_mode == "docker" and (info.container_name or info.container_id):
+                    self._docker_runner.force_remove_container(info.container_name or str(info.container_id))
+                    if info.network_name:
+                        networks_to_check.add(info.network_name)
+                elif info.process is not None:
+                    self._terminate_process_tree(info.process)
 
                 info.status = "STOPPED"
                 stopped_keys.append(k)
+
+            for net in networks_to_check:
+                still_using = any(
+                    other.status == "RUNNING" and other.network_name == net
+                    for other in self._processes.values()
+                )
+                if not still_using:
+                    self._docker_runner.remove_project_network(net)
 
         return {
             "status": "STOPPED",
@@ -437,7 +639,10 @@ class ProjectProcessManager:
         if not info:
             return {"status": "STOPPED", "project_id": p_id, "subsystem": subsystem}
 
-        if info.process.poll() is not None:
+        if info.execution_mode == "docker" and info.container_name:
+            if not self._docker_runner.is_container_running(info.container_name):
+                info.status = "STOPPED"
+        elif not info.is_alive():
             info.status = "STOPPED"
 
         return info.to_dict()
@@ -453,5 +658,7 @@ class ProjectProcessManager:
         info = self._processes.get(key)
         if not info:
             return []
+        if info.execution_mode == "docker" and info.container_name:
+            return self._docker_runner.get_container_logs(info.container_name, tail=tail)
         lines = list(info.log_lines)
         return lines[-tail:] if tail else lines

@@ -45,6 +45,7 @@ class LLMRequest(BaseModel):
     fallback_model: str | None = None
     fallback_provider: LLMProvider | None = None
     agent_key: str | None = None
+    workflow_run_id: str | None = None
 
 
 class TokenUsage(BaseModel):

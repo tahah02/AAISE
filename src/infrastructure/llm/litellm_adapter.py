@@ -352,6 +352,7 @@ class LiteLLMAdapter(ILLMGateway):
                 fallback_req = LLMRequest(
                     provider=fb_provider,
                     model=fb_model,
+                    agent_key=request.agent_key,
                     messages=request.messages,
                     tools=request.tools,
                     response_schema=request.response_schema,

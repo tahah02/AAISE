@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import uuid
 from typing import Any
 
@@ -5,12 +7,24 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from src.domain.enums import AgentType, LLMProvider
-from src.domain.exceptions import EntityNotFoundError, ValidationError
+from src.domain.exceptions import (
+    EntityNotFoundError,
+    LLMError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+    ValidationError,
+)
 from src.infrastructure.config import settings
 from src.infrastructure.db.models import ProjectAgentConfigORM
 from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
 from src.infrastructure.llm.ollama_adapter import OllamaAdapter
-from src.ports.llm_gateway import ILLMGateway, LLMMessage, LLMRequest
+from src.infrastructure.logging_sanitizer import redact_sensitive_text
+from src.infrastructure.observability import get_workflow_run_id, metrics_registry, trace_span
+from src.ports.llm_gateway import ILLMGateway, LLMMessage, LLMRequest, LLMResponse
+
+logger = logging.getLogger(__name__)
+
+_RETRYABLE_ERROR_MARKERS = ("429", "500", "502", "503", "504", "timeout", "timed out", "overloaded", "unavailable", "connection")
 
 
 class ResolvedAgentExecutionConfig:
@@ -212,6 +226,158 @@ class LLMProviderResolver:
             **kwargs,
         )
 
+    def _build_failover_targets(
+        self,
+        resolved: ResolvedAgentExecutionConfig,
+        request: LLMRequest,
+    ) -> list[tuple[LLMProvider, str, ILLMGateway]]:
+        targets: list[tuple[LLMProvider, str, ILLMGateway]] = [
+            (request.provider, request.model, resolved.adapter)
+        ]
+        seen: set[tuple[LLMProvider, str]] = {(request.provider, request.model)}
+
+        provider_cfg = settings.llm_config.providers.get(request.provider)
+        same_provider_fb = provider_cfg.fallback_model if provider_cfg else None
+        if same_provider_fb and (request.provider, same_provider_fb) not in seen:
+            targets.append((request.provider, same_provider_fb, resolved.adapter))
+            seen.add((request.provider, same_provider_fb))
+
+        fb_provider = request.fallback_provider or resolved.fallback_provider
+        fb_model = request.fallback_model or resolved.fallback_model
+        if fb_provider and fb_model and (fb_provider, fb_model) not in seen:
+            fb_adapter = (
+                resolved.fallback_adapter
+                if resolved.fallback_adapter is not None and resolved.fallback_provider == fb_provider
+                else self._get_adapter(fb_provider)
+            )
+            targets.append((fb_provider, fb_model, fb_adapter))
+            seen.add((fb_provider, fb_model))
+
+        return targets
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        if isinstance(exc, (LLMRateLimitError, LLMTimeoutError)):
+            return True
+        if isinstance(exc, LLMError):
+            msg = str(exc).lower()
+            return any(marker in msg for marker in _RETRYABLE_ERROR_MARKERS)
+        return False
+
+    async def execute_request(
+        self,
+        resolved_config: ResolvedAgentExecutionConfig,
+        request: LLMRequest,
+        *,
+        max_primary_retries: int | None = None,
+        base_backoff_seconds: float = 1.0,
+    ) -> LLMResponse:
+        targets = self._build_failover_targets(resolved_config, request)
+        retries = request.max_retries if max_primary_retries is None else max_primary_retries
+        last_exc: Exception | None = None
+        effective_run_id = request.workflow_run_id or get_workflow_run_id()
+        agent_label = request.agent_key or resolved_config.agent_type
+
+        with trace_span(
+            "llm.complete",
+            attributes={
+                "agent": agent_label,
+                "provider": request.provider.value,
+                "model": request.model,
+            },
+            workflow_run_id=effective_run_id,
+        ) as span:
+            for idx, (provider, model, adapter) in enumerate(targets):
+                is_primary = idx == 0
+                attempts = max(1, retries + 1) if is_primary else 1
+                attempt_req = request.model_copy(
+                    update={
+                        "provider": provider,
+                        "model": model,
+                        "fallback_provider": None,
+                        "fallback_model": None,
+                        "max_retries": 0,
+                        "workflow_run_id": effective_run_id,
+                    }
+                )
+
+                for attempt in range(1, attempts + 1):
+                    try:
+                        resp = await adapter.complete(attempt_req)
+                        span.set_attribute("provider", resp.provider.value)
+                        span.set_attribute("model", resp.model)
+                        span.set_attribute("latency_ms", resp.latency_ms)
+                        span.set_attribute("prompt_tokens", resp.usage.prompt_tokens)
+                        span.set_attribute("completion_tokens", resp.usage.completion_tokens)
+                        span.set_attribute("total_tokens", resp.usage.total_tokens)
+                        metrics_registry.inc_counter(
+                            "aaise_llm_requests_total",
+                            labels={"agent": agent_label, "provider": resp.provider.value, "status": "success"},
+                        )
+                        metrics_registry.observe_histogram(
+                            "aaise_llm_latency_seconds",
+                            resp.latency_ms / 1000.0,
+                            labels={"provider": resp.provider.value},
+                        )
+                        metrics_registry.inc_counter(
+                            "aaise_llm_tokens_total",
+                            resp.usage.prompt_tokens,
+                            labels={"agent": agent_label, "provider": resp.provider.value, "token_type": "prompt"},
+                        )
+                        metrics_registry.inc_counter(
+                            "aaise_llm_tokens_total",
+                            resp.usage.completion_tokens,
+                            labels={"agent": agent_label, "provider": resp.provider.value, "token_type": "completion"},
+                        )
+                        return resp
+                    except LLMError as exc:
+                        last_exc = exc
+                        metrics_registry.inc_counter(
+                            "aaise_llm_errors_total",
+                            labels={"provider": provider.value, "error_type": type(exc).__name__},
+                        )
+                        if is_primary and attempt < attempts and self._is_retryable_error(exc):
+                            backoff = min(base_backoff_seconds * (2 ** (attempt - 1)), 4.0)
+                            logger.warning(
+                                "LLM transient failure for agent=%s provider=%s model=%s attempt=%d/%d error=%s; "
+                                "retrying in %.1fs",
+                                resolved_config.agent_type,
+                                provider.value,
+                                model,
+                                attempt,
+                                attempts,
+                                redact_sensitive_text(str(exc)),
+                                backoff,
+                            )
+                            if backoff > 0:
+                                await asyncio.sleep(backoff)
+                            continue
+                        break
+
+                if last_exc is not None and idx + 1 < len(targets):
+                    next_provider, next_model, _ = targets[idx + 1]
+                    metrics_registry.inc_counter(
+                        "aaise_llm_failovers_total",
+                        labels={"from_provider": provider.value, "to_provider": next_provider.value},
+                    )
+                    logger.warning(
+                        "LLM failover triggered for agent=%s from=%s/%s to=%s/%s error=%s",
+                        resolved_config.agent_type,
+                        provider.value,
+                        model,
+                        next_provider.value,
+                        next_model,
+                        redact_sensitive_text(str(last_exc)),
+                    )
+
+            metrics_registry.inc_counter(
+                "aaise_llm_requests_total",
+                labels={"agent": agent_label, "provider": request.provider.value, "status": "error"},
+            )
+            if last_exc is not None:
+                raise last_exc
+            raise LLMError(provider=request.provider.value, model=request.model, message="No LLM targets available")
+
     async def execute_agent(
         self,
         session: Session | None,
@@ -220,7 +386,7 @@ class LLMProviderResolver:
         messages: list[LLMMessage],
         base_system_prompt: str | None = None,
         **kwargs: Any,
-    ) -> Any:
+    ) -> LLMResponse:
         resolved = self.resolve_agent_config(session, project_id, agent)
         req = self.build_agent_request(
             resolved,
@@ -228,4 +394,4 @@ class LLMProviderResolver:
             base_system_prompt=base_system_prompt,
             **kwargs,
         )
-        return await resolved.adapter.complete(req)
+        return await self.execute_request(resolved, req)

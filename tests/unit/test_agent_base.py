@@ -144,3 +144,50 @@ async def test_base_agent_applies_custom_system_prompt():
     assert sys_msg.role == "system"
     assert "Base system prompt" in sys_msg.content
     assert "Always enforce strict RFC 7807 ProblemDetails." in sys_msg.content
+
+
+@pytest.mark.asyncio
+async def test_base_agent_tracks_actual_fallback_provider_and_model(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.domain.enums import LLMProvider
+    from src.domain.exceptions import LLMRateLimitError
+    from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
+    from src.infrastructure.llm.provider_resolver import LLMProviderResolver
+    from src.ports.llm_gateway import LLMMessage, LLMRequest, LLMResponse, TokenUsage
+
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    async def fake_complete(req: LLMRequest) -> LLMResponse:
+        if req.provider == LLMProvider.BEDROCK:
+            raise LLMRateLimitError("bedrock", req.model, "429 rate limited")
+        return LLMResponse(
+            provider=req.provider,
+            model=req.model,
+            content="Fallback result",
+            usage=TokenUsage(prompt_tokens=20, completion_tokens=10, total_tokens=30),
+            latency_ms=75,
+            finish_reason="stop",
+        )
+
+    adapter = MagicMock(spec=LiteLLMAdapter)
+    adapter.complete = AsyncMock(side_effect=fake_complete)
+    resolver = LLMProviderResolver(litellm_adapter=adapter)
+
+    tracker = MagicMock()
+    agent = DummyAgent(AgentType.DOC_REVIEWER, resolver=resolver, tracker=tracker, db=None)
+    ctx = AgentContext(
+        project_id=uuid.uuid4(),
+        task_id=uuid.uuid4(),
+        agent_execution_id=uuid.uuid4(),
+        workspace_path=".",
+    )
+
+    resp = await agent.execute_llm(ctx, [LLMMessage(role="user", content="Check specs")])
+    assert resp.provider == LLMProvider.GEMINI
+    assert resp.model == "gemini-2.5-flash"
+    tracker.record_invocation.assert_called_once()
+    call_kwargs = tracker.record_invocation.call_args.kwargs
+    assert call_kwargs["provider"] == LLMProvider.GEMINI
+    assert call_kwargs["model_name"] == "gemini-2.5-flash"

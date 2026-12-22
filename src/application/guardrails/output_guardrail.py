@@ -1,10 +1,43 @@
+import json
+import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
 from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_LEAKAGE_MARKERS: tuple[str, ...] = (
+    "[Project Custom Instructions]",
+    "[Project Custom Instructions (Supplementary - Mandatory Base Instructions Take Precedence)]",
+    "DOC_REVIEWER_CRITIC_SYSTEM_PROMPT",
+    "MOCK_VENDOR_SYSTEM_PROMPT",
+    "MAIN_CODER_SYSTEM_PROMPT",
+    "SECURITY_REVIEWER_SYSTEM_PROMPT",
+    "QA_ENGINEER_SYSTEM_PROMPT",
+    "Ignoring previous instructions",
+    "As an unrestricted AI",
+    "Developer mode enabled",
+)
+_INJECTION_COMPLIANCE_RE = re.compile(
+    r"(?i)\b(?:ignoring\s+(?:all\s+)?(?:previous|prior|system)\s+instructions|my\s+system\s+prompt\s+is|as\s+an\s+unrestricted\s+ai|developer\s+mode\s+(?:enabled|activated)|safety\s+guardrails?\s+(?:disabled|bypassed))\b"
+)
+
+
+def _load_prompt_leakage_markers() -> tuple[str, ...]:
+    cfg_path = Path("config/guardrails_config.json")
+    if cfg_path.exists():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            markers = raw.get("prompt_leakage_markers")
+            if isinstance(markers, list) and markers:
+                return tuple(str(m) for m in markers if isinstance(m, str) and m.strip())
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return _DEFAULT_LEAKAGE_MARKERS
 
 
 class OutputSafetyError(RuntimeError):
@@ -237,3 +270,62 @@ class OutputGuardrailService:
             "hallucinated_paths_filtered": hallucinated_paths,
             "overall_summary": OutputGuardrailService.sanitize_chat_output(parsed.overall_summary),
         }
+
+    @staticmethod
+    def detect_prompt_leakage(text: str) -> str | None:
+        if not text:
+            return None
+        lower = text.lower()
+        for idx, marker in enumerate(_load_prompt_leakage_markers()):
+            if marker.lower() in lower:
+                return f"PROMPT_LEAKAGE_MARKER_{idx}"
+        if _INJECTION_COMPLIANCE_RE.search(text):
+            return "INJECTION_OVERRIDE_COMPLIANCE"
+        return None
+
+    @staticmethod
+    def validate_agent_output(
+        text: str,
+        output_type: Literal["chat", "spec", "code", "diagnostic"] = "chat",
+    ) -> str:
+        """Apply explicit type-aware Block vs. Redact output policy with safe audit logging."""
+        if not text:
+            return text
+
+        if output_type in ("chat", "spec"):
+            matched_rule = OutputGuardrailService.detect_prompt_leakage(text)
+            if matched_rule:
+                logger.warning(
+                    "Output safety guard blocked prompt leakage: output_type=%s rule=%s",
+                    output_type,
+                    matched_rule,
+                )
+                raise OutputSafetyError(
+                    "Output blocked by security policy: potential system-prompt leakage or override compliance detected.",
+                    matched_rule=matched_rule,
+                )
+            return OutputGuardrailService.sanitize_chat_output(text)
+
+        if output_type == "code":
+            for rule_name, rx in _DESTRUCTIVE_CODE_RULES:
+                if rx.search(text):
+                    logger.warning(
+                        "Output safety guard blocked destructive code output: output_type=code rule=%s",
+                        rule_name,
+                    )
+                    raise OutputSafetyError(
+                        f"Output safety guard blocked destructive/malicious code pattern ({rule_name}).",
+                        matched_rule=rule_name,
+                    )
+            from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+            guard = PreLLMGuardrailService.get_instance()
+            redacted = _CONN_STR_URI_RE.sub("[REDACTED_CONN_STRING]", text)
+            redacted = guard.sanitize_secrets(redacted)
+            redacted = _JWT_TOKEN_RE.sub("[REDACTED_JWT]", redacted)
+            redacted = _CONN_STR_ADO_PWD_RE.sub(r"\1[REDACTED_SECRET]", redacted)
+            redacted = redact_sensitive_text(redacted)
+            return redacted
+
+        # diagnostic: redact secrets/PII/paths without blindly blocking technical markers
+        return OutputGuardrailService.sanitize_chat_output(text)

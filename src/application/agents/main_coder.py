@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType
+from src.domain.enums import AgentType, RepositoryType, SandboxPhase, SandboxRuntime
 from src.domain.text_utils import (
     build_surgical_patch_section,
     extract_json_object,
@@ -161,6 +161,8 @@ class MainCodingAgent(BaseAgent):
                     repo_path,
                     ["dotnet", "build", target, "--nologo", "-v", "minimal"],
                     timeout_seconds=90,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 success = (res.returncode == 0) and ("Build FAILED" not in output)
@@ -174,6 +176,8 @@ class MainCodingAgent(BaseAgent):
                     repo_path,
                     [sys.executable, "-m", "compileall", "-q", repo_path],
                     timeout_seconds=60,
+                    runtime=SandboxRuntime.PYTHON,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 success = (res.returncode == 0)
                 output = f"{res.stdout}\n{res.stderr}".strip()
@@ -220,10 +224,26 @@ class MainCodingAgent(BaseAgent):
         return matched
 
     @staticmethod
-    def _run_trusted(repo_path: str, cmd: list[str], timeout_seconds: int = 90) -> subprocess.CompletedProcess[str]:
+    def _run_trusted(
+        repo_path: str,
+        cmd: list[str],
+        timeout_seconds: int = 90,
+        *,
+        runtime: SandboxRuntime | None = None,
+        phase: SandboxPhase = SandboxPhase.BUILD_TEST,
+        execution_mode_override: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         repo_p = Path(repo_path).resolve()
         pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
-        return pm.run_trusted_command(cmd=cmd, cwd=repo_p, timeout_seconds=timeout_seconds)
+        return pm.run_trusted_command(
+            cmd=cmd,
+            cwd=repo_p,
+            timeout_seconds=timeout_seconds,
+            runtime=runtime,
+            phase=phase,
+            subsystem="channel",
+            execution_mode_override=execution_mode_override,
+        )
 
     def _execute_unit_test_regression_check(
         self, repo_path: str, target_framework: str
@@ -253,6 +273,8 @@ class MainCodingAgent(BaseAgent):
                         "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_",
                     ],
                     timeout_seconds=90,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = (res.returncode == 0) and ("Failed!" not in output)
@@ -269,6 +291,8 @@ class MainCodingAgent(BaseAgent):
                     repo_path,
                     [sys.executable, "-m", "pytest", "-q"],
                     timeout_seconds=90,
+                    runtime=SandboxRuntime.PYTHON,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = res.returncode in (0, 5)
@@ -467,8 +491,20 @@ class MainCodingAgent(BaseAgent):
                     sln_path = Path(target_repo_path) / "channel-app.sln"
                     if not sln_path.exists():
                         try:
-                            self._run_trusted(target_repo_path, ["dotnet", "new", "sln", "-n", "channel-app"], timeout_seconds=30)
-                            self._run_trusted(target_repo_path, ["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"], timeout_seconds=30)
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "new", "sln", "-n", "channel-app"],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
                             if "channel-app.sln" not in written_files:
                                 written_files.append("channel-app.sln")
                         except (OSError, subprocess.SubprocessError, ValueError) as e:
@@ -481,6 +517,8 @@ class MainCodingAgent(BaseAgent):
                                 target_repo_path,
                                 ["dotnet", "sln", "channel-app.sln", "add", "channel-app.Tests/channel-app.Tests.csproj"],
                                 timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
                             )
                         except (OSError, subprocess.SubprocessError, ValueError) as e:
                             logger.warning(f"Could not register test project in solution: {e}")
@@ -611,9 +649,9 @@ class MainCodingAgent(BaseAgent):
         if is_frontend:
             if (Path(target_repo_path) / ".git").exists():
                 try:
-                    self._run_trusted(target_repo_path, ["git", "add", "-A"], timeout_seconds=15)
-                    self._run_trusted(target_repo_path, ["git", "commit", "-m", "feat: scaffold frontend client interface"], timeout_seconds=15)
-                    rev = self._run_trusted(target_repo_path, ["git", "rev-parse", "HEAD"], timeout_seconds=15)
+                    self._run_trusted(target_repo_path, ["git", "add", "-A"], timeout_seconds=15, execution_mode_override="local")
+                    self._run_trusted(target_repo_path, ["git", "commit", "-m", "feat: scaffold frontend client interface"], timeout_seconds=15, execution_mode_override="local")
+                    rev = self._run_trusted(target_repo_path, ["git", "rev-parse", "HEAD"], timeout_seconds=15, execution_mode_override="local")
                     commit_hash = rev.stdout.strip()
                 except (OSError, subprocess.SubprocessError, ValueError) as e:
                     logger.warning(f"Frontend git commit failed: {e}")

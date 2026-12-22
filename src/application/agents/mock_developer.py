@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType
+from src.domain.enums import AgentType, RepositoryType, SandboxPhase, SandboxRuntime
 from src.domain.text_utils import (
     build_surgical_patch_section,
     extract_json_object,
@@ -163,10 +163,24 @@ class MockVendorDeveloperAgent(BaseAgent):
         return changed
 
     @staticmethod
-    def _run_trusted(repo_path: str, cmd: list[str], timeout_seconds: int = 90) -> subprocess.CompletedProcess[str]:
+    def _run_trusted(
+        repo_path: str,
+        cmd: list[str],
+        timeout_seconds: int = 90,
+        *,
+        runtime: SandboxRuntime | None = None,
+        phase: SandboxPhase = SandboxPhase.BUILD_TEST,
+    ) -> subprocess.CompletedProcess[str]:
         repo_p = Path(repo_path).resolve()
         pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
-        return pm.run_trusted_command(cmd=cmd, cwd=repo_p, timeout_seconds=timeout_seconds)
+        return pm.run_trusted_command(
+            cmd=cmd,
+            cwd=repo_p,
+            timeout_seconds=timeout_seconds,
+            runtime=runtime,
+            phase=phase,
+            subsystem="mock",
+        )
 
     def _verify_mock_build_and_tests(
         self, repo_path: str, effective_framework: str
@@ -182,7 +196,13 @@ class MockVendorDeveloperAgent(BaseAgent):
                 return False, False, "No .csproj found in mock-vendor-api repository."
 
             main_csproj = csproj_files[0]
-            build_proc = self._run_trusted(repo_path, ["dotnet", "build", str(main_csproj)], timeout_seconds=120)
+            build_proc = self._run_trusted(
+                repo_path,
+                ["dotnet", "build", str(main_csproj)],
+                timeout_seconds=120,
+                runtime=SandboxRuntime.DOTNET,
+                phase=SandboxPhase.BUILD_TEST,
+            )
             build_out = (build_proc.stdout or "") + "\n" + (build_proc.stderr or "")
             logs.append(build_out.strip())
             if build_proc.returncode != 0:
@@ -190,7 +210,13 @@ class MockVendorDeveloperAgent(BaseAgent):
 
             test_csprojs = list(root.rglob("*Tests*.csproj"))
             if test_csprojs:
-                test_proc = self._run_trusted(repo_path, ["dotnet", "test", str(test_csprojs[0])], timeout_seconds=120)
+                test_proc = self._run_trusted(
+                    repo_path,
+                    ["dotnet", "test", str(test_csprojs[0])],
+                    timeout_seconds=120,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
+                )
                 test_out = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")
                 logs.append(test_out.strip())
                 if test_proc.returncode != 0:
@@ -203,14 +229,26 @@ class MockVendorDeveloperAgent(BaseAgent):
                 js_files = list(root.glob("*.js"))
                 server_js = js_files[0] if js_files else server_js
             if server_js.exists():
-                chk = self._run_trusted(repo_path, ["node", "--check", str(server_js)], timeout_seconds=30)
+                chk = self._run_trusted(
+                    repo_path,
+                    ["node", "--check", str(server_js)],
+                    timeout_seconds=30,
+                    runtime=SandboxRuntime.NODE,
+                    phase=SandboxPhase.BUILD_TEST,
+                )
                 out = (chk.stdout or "") + "\n" + (chk.stderr or "")
                 logs.append(out.strip())
                 if chk.returncode != 0:
                     return False, False, "\n".join(logs)
             test_js = root / "server.test.js"
             if test_js.exists():
-                tproc = self._run_trusted(repo_path, ["node", "--test", str(test_js)], timeout_seconds=60)
+                tproc = self._run_trusted(
+                    repo_path,
+                    ["node", "--test", str(test_js)],
+                    timeout_seconds=60,
+                    runtime=SandboxRuntime.NODE,
+                    phase=SandboxPhase.BUILD_TEST,
+                )
                 tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
                 logs.append(tout.strip())
                 if tproc.returncode != 0:
@@ -231,6 +269,8 @@ class MockVendorDeveloperAgent(BaseAgent):
                 repo_path,
                 [sys.executable, "-m", "pytest", "-q", "-p", "no:langsmith"],
                 timeout_seconds=60,
+                runtime=SandboxRuntime.PYTHON,
+                phase=SandboxPhase.BUILD_TEST,
             )
             tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
             logs.append(tout.strip())
@@ -416,9 +456,21 @@ class MockVendorDeveloperAgent(BaseAgent):
                 sln_path = Path(mock_repo_path) / "mock-vendor-api.sln"
                 if not sln_path.exists():
                     try:
-                        self._run_trusted(mock_repo_path, ["dotnet", "new", "sln", "-n", "mock-vendor-api"], timeout_seconds=30)
+                        self._run_trusted(
+                            mock_repo_path,
+                            ["dotnet", "new", "sln", "-n", "mock-vendor-api"],
+                            timeout_seconds=30,
+                            runtime=SandboxRuntime.DOTNET,
+                            phase=SandboxPhase.BUILD_TEST,
+                        )
                         for csproj in Path(mock_repo_path).rglob("*.csproj"):
-                            self._run_trusted(mock_repo_path, ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)], timeout_seconds=30)
+                            self._run_trusted(
+                                mock_repo_path,
+                                ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
                     except (OSError, subprocess.SubprocessError, ValueError) as exc:
                         logger.warning(f"Could not create mock-vendor-api.sln: {exc}")
 

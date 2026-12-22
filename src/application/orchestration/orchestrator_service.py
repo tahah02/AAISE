@@ -2065,67 +2065,136 @@ class OrchestratorService:
         import asyncio
 
         from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
+        from src.infrastructure.observability import (
+            metrics_registry,
+            record_workflow_event,
+            workflow_run_context,
+        )
 
         recursion_limit = ExecutionLimitsGuard.get_graph_recursion_limit()
         timeout_sec = ExecutionLimitsGuard.get_workflow_timeout_seconds()
+        terminal_cleanup_statuses = frozenset({"COMPLETED", "FAILED", "CANCELLED", "RELEASE_BLOCKED"})
+        unhandled_failure = False
+        metrics_registry.inc_gauge("aaise_workflows_active", 1.0)
         try:
-            final_state = await asyncio.wait_for(
-                graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
-                timeout=timeout_sec,
-            )
-        except TokenBudgetExceededError as exc:
-            run.status = "FAILED"
-            save_chat_message(
+            record_workflow_event(
                 self.db,
-                project_id,
-                "assistant",
-                f"**Execution Limit Reached (Budget Guard)**: {exc}",
-                metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+                run.id,
+                "WORKFLOW_STARTED",
+                phase=run.current_phase,
+                payload={"solo_agent": solo_agent or "pipeline", "target_framework": project.target_framework},
             )
             self.db.commit()
-            initial_state["is_cancelled"] = True
-            return initial_state
-        except TimeoutError:
-            run.status = "FAILED"
-            save_chat_message(
-                self.db,
-                project_id,
-                "assistant",
-                f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
-                metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
-            )
-            self.db.commit()
-            initial_state["is_cancelled"] = True
-            return initial_state
+        except Exception as ev_exc:  # noqa: BLE001 - observability event must not block workflow start
+            logger.warning("Could not persist WORKFLOW_STARTED event: %s", ev_exc)
 
-        if solo_agent and run.status == "RUNNING":
-            run.status = "COMPLETED"
-            final_state["is_completed"] = True
-            suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
-            if suggestions:
-                save_chat_message(
-                    self.db,
-                    project_id,
-                    "assistant",
-                    "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
-                    metadata={"nextAgentSuggestions": suggestions},
+        with workflow_run_context(str(run.id)):
+            try:
+                try:
+                    final_state = await asyncio.wait_for(
+                        graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
+                        timeout=timeout_sec,
+                    )
+                except TokenBudgetExceededError as exc:
+                    run.status = "FAILED"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Execution Limit Reached (Budget Guard)**: {exc}",
+                        metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+                    )
+                    self.db.commit()
+                    initial_state["is_cancelled"] = True
+                    return initial_state
+                except TimeoutError:
+                    run.status = "FAILED"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
+                        metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
+                    )
+                    self.db.commit()
+                    initial_state["is_cancelled"] = True
+                    return initial_state
+                except BaseException:
+                    unhandled_failure = True
+                    raise
+
+                if solo_agent and run.status == "RUNNING":
+                    run.status = "COMPLETED"
+                    final_state["is_completed"] = True
+                    suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
+                    if suggestions:
+                        save_chat_message(
+                            self.db,
+                            project_id,
+                            "assistant",
+                            "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
+                            metadata={"nextAgentSuggestions": suggestions},
+                        )
+
+                try:
+                    from src.application.orchestration.handoff_writer import (
+                        write_project_handoff_docs,
+                    )
+
+                    write_project_handoff_docs(
+                        workspace_path=workspace_path,
+                        state=final_state,
+                        project_name=project.name,
+                        step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
+                    )
+                except Exception as handoff_exc:  # noqa: BLE001 - handoff doc write is best-effort
+                    logger.warning(f"Could not write project handoff docs: {handoff_exc}")
+
+                self.db.commit()
+
+                return cast(WorkflowState, final_state)
+            finally:
+                metrics_registry.inc_gauge("aaise_workflows_active", -1.0)
+                if unhandled_failure:
+                    run.status = "FAILED"
+                final_status = (run.status or "").upper()
+                final_phase = (run.current_phase or "").upper()
+                is_terminal = (
+                    final_status != "AWAITING_APPROVAL"
+                    and (
+                        final_status in terminal_cleanup_statuses
+                        or final_phase == "RELEASE_BLOCKED"
+                        or unhandled_failure
+                    )
                 )
+                try:
+                    event_name = (
+                        "WORKFLOW_AWAITING_APPROVAL"
+                        if final_status == "AWAITING_APPROVAL"
+                        else f"WORKFLOW_{final_phase if final_phase == 'RELEASE_BLOCKED' else (final_status or 'FAILED')}"
+                    )
+                    record_workflow_event(
+                        self.db,
+                        run.id,
+                        event_name,
+                        phase=final_phase,
+                        payload={"status": final_status, "unhandled_failure": unhandled_failure},
+                        commit=True,
+                    )
+                except Exception as ev_exc:  # noqa: BLE001 - never mask workflow outcome
+                    logger.warning("Could not persist terminal workflow event: %s", ev_exc)
 
-        try:
-            from src.application.orchestration.handoff_writer import write_project_handoff_docs
+                if is_terminal:
+                    metrics_registry.inc_counter(
+                        "aaise_workflows_total",
+                        labels={"status": "RELEASE_BLOCKED" if final_phase == "RELEASE_BLOCKED" else (final_status or "FAILED")},
+                    )
+                    from src.infrastructure.config import settings as _app_settings
 
-            write_project_handoff_docs(
-                workspace_path=workspace_path,
-                state=final_state,
-                project_name=project.name,
-                step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
-            )
-        except Exception as handoff_exc:  # noqa: BLE001 - handoff doc write is best-effort
-            logger.warning(f"Could not write project handoff docs: {handoff_exc}")
+                    if (_app_settings.AAISE_EXECUTION_MODE or "local").strip().lower() == "docker":
+                        from src.infrastructure.execution.docker_sandbox import DockerSandboxRunner
 
-        self.db.commit()
-
-        return cast(WorkflowState, final_state)
+                        DockerSandboxRunner().cleanup_workflow_resources(str(run.id))
 
 
 def build_solo_next_agent_suggestions(
