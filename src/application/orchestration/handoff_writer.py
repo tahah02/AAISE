@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +40,7 @@ def write_project_handoff_docs(
     docs_dir = Path(workspace_path) / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
 
-    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    now_utc = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     phase = str(state.get("current_phase") or "SPECIFICATION")
     framework = str(state.get("target_framework") or "unspecified")
     solo_agent = state.get("solo_agent")

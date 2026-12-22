@@ -1,4 +1,3 @@
-import json
 import pytest
 
 from src.application.guardrails.brownfield_guard import BrownfieldGuard, extract_codebase_dna

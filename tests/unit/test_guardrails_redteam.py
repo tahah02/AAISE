@@ -1,4 +1,5 @@
 import json
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -185,9 +186,11 @@ def test_layer2_scoped_per_agent_api_key_precedence_and_redaction(monkeypatch):
 
 def test_layer5_strict_delete_confirmation_and_safe_zip_export(monkeypatch, tmp_path):
     import zipfile
+
     from fastapi import HTTPException
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from src.api.routes.projects import delete_project, download_project_codebase
     from src.infrastructure.db.models import Base, ProjectORM
 
@@ -233,8 +236,15 @@ def test_layer5_strict_delete_confirmation_and_safe_zip_export(monkeypatch, tmp_
 def test_layer6_tool_execution_trace_persisted():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
     from src.application.guardrails.tool_gate import ToolGatePolicy
-    from src.infrastructure.db.models import AgentExecutionORM, AgentTaskORM, Base, ProjectORM, ToolExecutionORM
+    from src.infrastructure.db.models import (
+        AgentExecutionORM,
+        AgentTaskORM,
+        Base,
+        ProjectORM,
+        ToolExecutionORM,
+    )
 
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

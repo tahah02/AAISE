@@ -211,36 +211,36 @@
     "AGENT_1": {
       "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-6",
-      "fallback_provider": null,
-      "fallback_model": null,
+      "fallback_provider": "gemini",
+      "fallback_model": "gemini-2.5-flash",
       "max_tokens": 32000
     },
     "AGENT_2": {
       "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-6",
-      "fallback_provider": null,
-      "fallback_model": null,
+      "fallback_provider": "groq",
+      "fallback_model": "openai/gpt-oss-120b",
       "max_tokens": 16000
     },
     "AGENT_3": {
       "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-6",
-      "fallback_provider": null,
-      "fallback_model": null,
+      "fallback_provider": "gemini",
+      "fallback_model": "gemini-2.5-flash",
       "max_tokens": 24000
     },
     "AGENT_4": {
       "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-6",
-      "fallback_provider": null,
-      "fallback_model": null,
+      "fallback_provider": "groq",
+      "fallback_model": "openai/gpt-oss-120b",
       "max_tokens": 12000
     },
     "AGENT_5": {
       "provider": "bedrock",
       "model": "global.anthropic.claude-sonnet-4-6",
-      "fallback_provider": null,
-      "fallback_model": null,
+      "fallback_provider": "gemini",
+      "fallback_model": "gemini-2.5-flash",
       "max_tokens": 8192
     }
   }

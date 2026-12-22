@@ -1,4 +1,8 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8081";
+import type { ChatMessage } from "@/components/chat/types";
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ||
+  (process.env.NODE_ENV === "production" ? "" : "http://localhost:8081");
 
 export interface ProjectItem {
   id: string;
@@ -124,7 +128,7 @@ export async function fetchProjectFileContent(projectId: string, filePath: strin
   }
 }
 
-export async function fetchProjectMessages(projectId: string): Promise<{ run_id: string | null; run_status?: string | null; messages: any[] }> {
+export async function fetchProjectMessages(projectId: string): Promise<{ run_id: string | null; run_status?: string | null; messages: ChatMessage[] }> {
   try {
     const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/messages`);
     if (!res.ok) return { run_id: null, run_status: null, messages: [] };
@@ -179,7 +183,7 @@ export async function createProject(
         agent_toggles: agent_toggles || undefined,
       }),
     });
-  } catch (netErr: any) {
+  } catch {
     throw new Error(
       `Cannot connect to AAISE backend at ${API_BASE}. Please ensure FastAPI is running (python run_backend.py).`
     );
@@ -267,8 +271,8 @@ export async function startWorkflow(
       throw new Error(`Failed to send message: ${res.status} ${errorText}`);
     }
     return res.json();
-  } catch (err: any) {
-    if (err.message && err.message.includes("Failed to send message")) {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message.includes("Failed to send message")) {
       throw err;
     }
     throw new Error(`Cannot connect to AAISE backend at ${API_BASE}. Please ensure FastAPI is running (python run_backend.py).`);
@@ -283,7 +287,7 @@ export async function resolveApproval(req: ResolveApprovalRequest): Promise<Reso
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     });
-  } catch (netErr: any) {
+  } catch {
     throw new Error(
       `Cannot connect to AAISE backend at ${API_BASE}. Please ensure FastAPI is running (python run_backend.py).`
     );
@@ -295,22 +299,26 @@ export async function resolveApproval(req: ResolveApprovalRequest): Promise<Reso
   return res.json();
 }
 
-export async function cancelWorkflow(runIdOrProjectId: { runId?: string; projectId?: string }): Promise<any> {
+export async function cancelWorkflow(runIdOrProjectId: { runId?: string; projectId?: string }): Promise<{ status: string; [key: string]: unknown }> {
   const url = runIdOrProjectId.runId
     ? `${API_BASE}/api/v1/workflow/${runIdOrProjectId.runId}/cancel`
     : `${API_BASE}/api/v1/workflow/cancel?project_id=${runIdOrProjectId.projectId}`;
+  let res: Response;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
-    if (!res.ok) {
-      return { status: "ERROR" };
-    }
-    return res.json();
   } catch {
-    return { status: "CANCELLED" };
+    throw new Error(
+      `Cannot connect to AAISE backend at ${API_BASE || "same-origin"}. Cancellation was NOT confirmed.`
+    );
   }
+  if (!res.ok) {
+    const errorText = await res.text().catch(() => "");
+    throw new Error(`Failed to cancel workflow (${res.status}): ${errorText || res.statusText}`);
+  }
+  return res.json();
 }
 
 export function subscribeToWorkflowStream(

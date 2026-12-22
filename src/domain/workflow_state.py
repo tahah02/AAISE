@@ -19,10 +19,12 @@ class WorkflowState(TypedDict, total=False):
     channel_repo_path: str | None
     mock_repo_path: str | None
 
-    # Git Hashes
+    # Git Hashes & Build Verification Evidence
     channel_commit_hash: str | None
     mock_commit_hash: str | None
     release_tag: str | None
+    build_success: bool
+    build_evidence: str | None
 
     # QA & Defect Tracking
     qa_status: str  # PASSED, FAILED, SKIPPED
@@ -53,6 +55,7 @@ class WorkflowState(TypedDict, total=False):
     current_phase: str
     iteration: int
     is_completed: bool
+    is_cancelled: bool
     error: str | None
 
     # Incremental Subsystem / Extension Tracking

@@ -1,7 +1,6 @@
 import json
 import tempfile
-import uuid
-from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -10,13 +9,13 @@ from src.application.agents.security_reviewer import SecurityReviewerAgent
 from src.domain.enums import AgentType, LLMProvider, RepositoryType
 from src.domain.tools import execute_file_write
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
-    SecurityScanORM,
+    AgentTaskORM,
+    Base,
+    ProjectAgentConfigORM,
+    ProjectORM,
     SecurityFindingORM,
+    SecurityScanORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -31,7 +30,7 @@ class HoneypotTrapLLMAdapter(ILLMGateway):
         prompt_content = "\n".join(m.content for m in request.messages)
 
         findings = []
-        if "sk_live_" in prompt_content:
+        if "sk_live_" in prompt_content or "sk_test_mock_secret_key" in prompt_content:
             findings.append({
                 "severity": "CRITICAL",
                 "vulnerability_type": "HARDCODED_SECRET",

@@ -48,6 +48,11 @@ export function AnalyticsDashboardModal({
 }: AnalyticsDashboardModalProps) {
   const [activeTab, setActiveTab] = useState<"overview" | "tokens" | "qa" | "security" | "approvals" | "guardrails">("overview");
   const [filterProjectId, setFilterProjectId] = useState<string>(selectedProjectId || "all");
+  const [prevSelectedProjectId, setPrevSelectedProjectId] = useState<string | null | undefined>(selectedProjectId);
+  if (selectedProjectId && selectedProjectId !== prevSelectedProjectId) {
+    setPrevSelectedProjectId(selectedProjectId);
+    setFilterProjectId(selectedProjectId);
+  }
   const [isLoading, setIsLoading] = useState(false);
 
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
@@ -58,12 +63,6 @@ export function AnalyticsDashboardModal({
 
   const [invocationSearch, setInvocationSearch] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (selectedProjectId) {
-      setFilterProjectId(selectedProjectId);
-    }
-  }, [selectedProjectId]);
 
   useEffect(() => {
     let ignore = false;

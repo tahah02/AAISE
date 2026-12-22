@@ -5,26 +5,10 @@
 import React, { useState, useEffect, useRef } from "react";
 
 import {
-  Boxes,
-  FolderGit2,
-  Users,
-  Play,
-  FileCode2,
-  GitBranch,
-  Settings as SettingsIcon,
-  Search,
-  Bell,
   Plus,
-  Code2,
-  Send,
-  Check,
-  ChevronDown,
   Loader2,
   X,
   Download,
-  Square,
-  ExternalLink,
-  Activity,
 } from "lucide-react";
 
 import {
@@ -106,16 +90,19 @@ export default function WorkspacePage() {
   const [resizingPane, setResizingPane] = useState<"left" | "right" | null>(null);
 
   useEffect(() => {
-    try {
-      const savedLeft = Number(localStorage.getItem("aaise_left_width"));
-      if (Number.isFinite(savedLeft) && savedLeft >= 180 && savedLeft <= 420) {
-        setLeftWidth(savedLeft);
-      }
-      const savedRight = Number(localStorage.getItem("aaise_right_width"));
-      if (Number.isFinite(savedRight) && savedRight >= 280 && savedRight <= 720) {
-        setRightWidth(savedRight);
-      }
-    } catch {}
+    const id = requestAnimationFrame(() => {
+      try {
+        const savedLeft = Number(localStorage.getItem("aaise_left_width"));
+        if (Number.isFinite(savedLeft) && savedLeft >= 180 && savedLeft <= 420) {
+          setLeftWidth(savedLeft);
+        }
+        const savedRight = Number(localStorage.getItem("aaise_right_width"));
+        if (Number.isFinite(savedRight) && savedRight >= 280 && savedRight <= 720) {
+          setRightWidth(savedRight);
+        }
+      } catch {}
+    });
+    return () => cancelAnimationFrame(id);
   }, []);
 
   useEffect(() => {
@@ -145,54 +132,29 @@ export default function WorkspacePage() {
   }, [resizingPane, leftWidth, rightWidth]);
 
   const [viewingFile, setViewingFile] = useState<{ path: string; content: string } | null>(null);
-
-  const [isLoadingFile, setIsLoadingFile] = useState(false);
-  const [isCancelling, setIsCancelling] = useState(false);
-
-
+  const [isCancelling] = useState(false);
 
   const handleOpenArtifact = async (filePath: string) => {
-
     if (!selectedProject?.id) return;
-
-    setIsLoadingFile(true);
-
     try {
-
       const c = await fetchProjectFileContent(selectedProject.id, filePath);
-
       setViewingFile({ path: filePath, content: c || "File is empty." });
-
     } catch {
-
       setViewingFile({ path: filePath, content: "Could not load file content." });
-
-    } finally {
-
-      setIsLoadingFile(false);
-
     }
-
   };
 
   const [inputMessage, setInputMessage] = useState("");
-
-  const [specApproved, setSpecApproved] = useState<boolean | null>(null);
-
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
+  useEffect(() => {
+    isSubmittingRef.current = isSubmitting;
+  }, [isSubmitting]);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
   const [gitPushUrl, setGitPushUrl] = useState("");
   const [isPushingGit, setIsPushingGit] = useState(false);
   const [mockGitPushUrl, setMockGitPushUrl] = useState("");
   const [isPushingMockGit, setIsPushingMockGit] = useState(false);
-  const [expandedDocMessages, setExpandedDocMessages] = useState<Record<string, boolean>>({});
-
-  const toggleDocExpanded = (msgId: string) => {
-    setExpandedDocMessages((prev) => ({
-      ...prev,
-      [msgId]: !prev[msgId],
-    }));
-  };
 
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
 
@@ -202,9 +164,6 @@ export default function WorkspacePage() {
 
   const [feedbackInput, setFeedbackInput] = useState("");
 
-  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
-  const [activeFeedbackApprovalId, setActiveFeedbackApprovalId] = useState<string | null>(null);
-
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -212,20 +171,10 @@ export default function WorkspacePage() {
   const [createProjectError, setCreateProjectError] = useState<string | null>(null);
 
   const [selectedAgent, setSelectedAgent] = useState<{ id: string; name: string; color: string }>({
-
     id: "auto",
-
     name: "Auto (All Agents)",
-
     color: "text-cyan-400",
-
   });
-
-  const [showAgentMenu, setShowAgentMenu] = useState(false);
-
-  const [showProjectMenu, setShowProjectMenu] = useState(false);
-
-  const [showBranchMenu, setShowBranchMenu] = useState(false);
 
   const [availableBranches, setAvailableBranches] = useState<string[]>([]);
 
@@ -233,13 +182,9 @@ export default function WorkspacePage() {
 
   const [activeNavView, setActiveNavView] = useState<"projects" | "agents" | "runs" | "artifacts" | "git" | "analytics">("projects");
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const activeEventSourceRef = useRef<EventSource | null>(null);
-
-
 
   // Dynamic project agents toggle states (All 5 agents independently toggleable)
   const [agentToggles, setAgentToggles] = useState({
@@ -249,14 +194,6 @@ export default function WorkspacePage() {
     agent4: true,
     agent5: true,
   });
-
-  const handleToggleAgent = async (agentKey: "agent1" | "agent2" | "agent3" | "agent4" | "agent5") => {
-    const updated = { ...agentToggles, [agentKey]: !agentToggles[agentKey] };
-    setAgentToggles(updated);
-    if (selectedProject?.id) {
-      await updateProjectAgents(selectedProject.id, updated);
-    }
-  };
 
   const handleSaveModalToggles = async (newToggles: { agent1: boolean; agent2: boolean; agent3: boolean; agent4: boolean; agent5: boolean }) => {
     setAgentToggles(newToggles);
@@ -293,11 +230,17 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     if (!selectedProject?.id) return;
-    pollStatus(selectedProject.id);
+    const projectId = selectedProject.id;
+    const initial = setTimeout(() => {
+      void pollStatus(projectId);
+    }, 0);
     const interval = setInterval(() => {
-      pollStatus(selectedProject.id);
+      void pollStatus(projectId);
     }, 4000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
   }, [selectedProject?.id]);
 
   const msgsCount = messages.length;
@@ -342,8 +285,9 @@ export default function WorkspacePage() {
           setMockRunningUrl(null);
         }
       }
-    } catch (e: any) {
-      alert(`Could not start project: ${e.message || e}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      alert(`Could not start project: ${msg}`);
     } finally {
       setIsStartingRun(false);
     }
@@ -358,8 +302,9 @@ export default function WorkspacePage() {
       setRunningPort(null);
       setMockRunningUrl(null);
       setMockRunningPort(null);
-    } catch (e: any) {
-      alert(`Could not stop project: ${e.message || e}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      alert(`Could not stop project: ${msg}`);
     }
   };
 
@@ -447,7 +392,6 @@ export default function WorkspacePage() {
     setNewProjectName(`Project ${projects.length + 1}`);
     setCreateProjectError(null);
     setShowCreateProjectModal(true);
-    setShowProjectMenu(false);
   };
 
   const handleConfirmCreateProject = async (e?: React.FormEvent) => {
@@ -463,9 +407,10 @@ export default function WorkspacePage() {
       setProjects((prev) => [p, ...prev]);
       handleSelectProject(p);
       setShowCreateProjectModal(false);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Create project failed:", err);
-      setCreateProjectError(err?.message || "Could not connect to backend API (port 8081).");
+      const msg = err instanceof Error ? err.message : "Could not connect to backend API (port 8081).";
+      setCreateProjectError(msg);
     } finally {
       setIsCreatingProject(false);
     }
@@ -512,8 +457,9 @@ export default function WorkspacePage() {
           },
         ]);
       }
-    } catch (err: any) {
-      alert("Git push failed: " + (err?.message || err));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Git push failed: " + msg);
     } finally {
       if (isMockTarget) {
         setIsPushingMockGit(false);
@@ -545,15 +491,18 @@ export default function WorkspacePage() {
       activeEventSourceRef.current.close();
       activeEventSourceRef.current = null;
     }
-    setMessages((prev) => (isSubmitting && prev.length > 0 ? prev : []));
-    setArtifacts([]);
-    setCodeDiff("");
-    setGitPushUrl("");
-    setMockGitPushUrl("");
-    setCurrentRunId(null);
-    setActiveApprovalId(null);
-    setIsWorkflowRunning(false);
-    setStreamStatus("ready");
+    queueMicrotask(() => {
+      if (!isMounted) return;
+      setMessages((prev) => (isSubmittingRef.current && prev.length > 0 ? prev : []));
+      setArtifacts([]);
+      setCodeDiff("");
+      setGitPushUrl("");
+      setMockGitPushUrl("");
+      setCurrentRunId(null);
+      setActiveApprovalId(null);
+      setIsWorkflowRunning(false);
+      setStreamStatus("ready");
+    });
 
     fetchProjectArtifacts(selectedProject.id).then((arts) => {
       if (isMounted) setArtifacts(arts);
@@ -587,14 +536,14 @@ export default function WorkspacePage() {
       if (isMounted) {
         if (data && data.messages && data.messages.length > 0) {
           setMessages(data.messages);
-          const pendingApproval = data.messages.find((m: any) => m.isApprovalCard && m.approvalId);
-          if (pendingApproval) {
+          const pendingApproval = data.messages.find((m) => m.isApprovalCard && m.approvalId);
+          if (pendingApproval && pendingApproval.approvalId) {
             setActiveApprovalId(pendingApproval.approvalId);
           } else {
             setActiveApprovalId(null);
           }
         } else {
-          setMessages((prev) => (isSubmitting && prev.length > 0 ? prev : []));
+          setMessages((prev) => (isSubmittingRef.current && prev.length > 0 ? prev : []));
           setActiveApprovalId(null);
         }
         if (data && data.run_id) {
@@ -662,8 +611,8 @@ export default function WorkspacePage() {
               }
               return prev;
             });
-            const pendingApproval = data.messages.find((m: any) => m.isApprovalCard && m.approvalId);
-            if (pendingApproval) {
+            const pendingApproval = data.messages.find((m) => m.isApprovalCard && m.approvalId);
+            if (pendingApproval && pendingApproval.approvalId) {
               setActiveApprovalId(pendingApproval.approvalId);
             }
           } else if (!isSubmitting) {
@@ -746,23 +695,31 @@ export default function WorkspacePage() {
           }
 
         } else if (eventData.event === "stream_end") {
+          const evStatus = String(eventData.status || "").toUpperCase();
+          const isTerminal =
+            eventData.terminal === true ||
+            evStatus === "COMPLETED" ||
+            evStatus === "FAILED" ||
+            evStatus === "CANCELLED" ||
+            evStatus === "AWAITING_APPROVAL" ||
+            evStatus === "RELEASE_BLOCKED";
 
-          setStreamStatus("ready");
-          setIsWorkflowRunning(false);
-          setIsSubmitting(false);
-
-          es.close();
-
-          if (selectedProject?.id) {
-
-            fetchProjectArtifacts(selectedProject.id).then((arts) => setArtifacts(arts));
-
+          if (isTerminal) {
+            setStreamStatus("ready");
+            setIsWorkflowRunning(false);
+            setIsSubmitting(false);
+            es.close();
           }
 
-        } else {
+          if (selectedProject?.id) {
+            fetchProjectArtifacts(selectedProject.id).then((arts) => setArtifacts(arts));
+          }
 
+        } else if (eventData.event === "stream_timeout") {
           setStreamStatus("streaming");
-
+          es.close();
+        } else {
+          setStreamStatus("streaming");
         }
 
       },
@@ -994,151 +951,167 @@ export default function WorkspacePage() {
 
   };
 
-  // Handle Workflow Cancellation (Stop Button)
+  // Handle Workflow Cancellation (Stop Button) — only report cancelled after backend confirmation
   const handleCancelWorkflow = async () => {
-    // 1. Optimistic instant UI reset (0ms delay)
-    setIsSubmitting(false);
-    setIsWorkflowRunning(false);
-    setStreamStatus("ready");
-    if (activeEventSourceRef.current) {
-      activeEventSourceRef.current.close();
-      activeEventSourceRef.current = null;
-    }
-
     const runIdToCancel = currentRunId;
     const projIdToCancel = selectedProject?.id;
+    if (!runIdToCancel && !projIdToCancel) {
+      setIsSubmitting(false);
+      setIsWorkflowRunning(false);
+      setStreamStatus("ready");
+      return;
+    }
 
-    // 2. Dispatch background cancel without blocking UI
     try {
-      if (runIdToCancel) {
-        cancelWorkflow({ runId: runIdToCancel }).catch(() => {});
-      } else if (projIdToCancel) {
-        cancelWorkflow({ projectId: projIdToCancel }).catch(() => {});
+      await (runIdToCancel
+        ? cancelWorkflow({ runId: runIdToCancel })
+        : cancelWorkflow({ projectId: projIdToCancel }));
+
+      setIsSubmitting(false);
+      setIsWorkflowRunning(false);
+      setStreamStatus("ready");
+      if (activeEventSourceRef.current) {
+        activeEventSourceRef.current.close();
+        activeEventSourceRef.current = null;
       }
+
       if (projIdToCancel) {
-        setTimeout(async () => {
-          try {
-            const data = await fetchProjectMessages(projIdToCancel);
-            if (data && data.messages) setMessages(data.messages);
-          } catch {}
-        }, 800);
+        try {
+          const data = await fetchProjectMessages(projIdToCancel);
+          if (data && data.messages) setMessages(data.messages);
+        } catch {}
       }
-    } catch {}
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Failed to cancel workflow.";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `sys-cancel-err-${Date.now()}`,
+          sender: "assistant",
+          senderName: "AAISE Orchestrator",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: `Cancellation failed: ${errMsg}`,
+        },
+      ]);
+    }
   };
 
-  // Handle Human Approval Gate (Approve)
-
+  // Handle Human Approval Gate (Approve) — only mark APPROVED after backend confirmation
   const handleApprove = async (overrideApprovalId?: string) => {
-
-    setSpecApproved(true);
-    setIsSubmitting(true);
-    setIsWorkflowRunning(true);
-    setStreamStatus("running");
-
     const targetApprovalId = overrideApprovalId || activeApprovalId;
+    if (!targetApprovalId) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `sys-approve-err-${Date.now()}`,
+          sender: "assistant",
+          senderName: "AAISE Orchestrator",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: "Cannot approve: no pending approval ID found.",
+        },
+      ]);
+      return;
+    }
 
-    if (targetApprovalId) {
+    setIsSubmitting(true);
+    try {
+      await resolveApproval({
+        approval_id: targetApprovalId,
+        approved: true,
+      });
 
-      try {
-
-        await resolveApproval({
-
-          approval_id: targetApprovalId,
-
-          approved: true,
-
-        });
-
-      } catch (err: any) {
-        console.warn("Approve failed:", err?.message || err);
-      } finally {
-        setIsSubmitting(false);
-      }
-
-    } else {
+      setIsWorkflowRunning(true);
+      setStreamStatus("running");
+      setMessages((prev) => [
+        ...prev.map((msg) =>
+          (msg.approvalRequired || msg.isApprovalCard) && msg.approvalId === targetApprovalId
+            ? { ...msg, status: "APPROVED", isApproved: true }
+            : msg
+        ),
+        {
+          id: `sys-approve-${Date.now()}`,
+          sender: "assistant",
+          senderName: "AAISE Orchestrator",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: "Approval granted. Resuming workflow execution...",
+        },
+      ]);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Approval request failed.";
+      setIsWorkflowRunning(false);
+      setStreamStatus("ready");
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `sys-approve-fail-${Date.now()}`,
+          sender: "assistant",
+          senderName: "AAISE Orchestrator",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: `Approval failed (still PENDING): ${errMsg}`,
+        },
+      ]);
+    } finally {
       setIsSubmitting(false);
     }
-
-
-
-    setMessages((prev) => [
-      ...prev.map((msg) =>
-        (msg.approvalRequired || msg.isApprovalCard) && (!targetApprovalId || msg.approvalId === targetApprovalId)
-          ? { ...msg, status: "APPROVED", isApproved: true }
-          : msg
-      ),
-      {
-        id: `sys-approve-${Date.now()}`,
-        sender: "assistant",
-        senderName: "AAISE Orchestrator",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: "Approval granted. Resuming workflow execution...",
-      },
-    ]);
-
   };
 
-
-
-  // Handle Human Approval Gate (Request Changes)
-
+  // Handle Human Approval Gate (Request Changes) — only mark REJECTED after backend confirmation
   const handleRequestChanges = async (overrideApprovalId?: string, explicitFeedback?: string) => {
-
-    setSpecApproved(false);
-    setIsSubmitting(true);
-    setIsWorkflowRunning(true);
-    setStreamStatus("running");
-
     const feedback = (explicitFeedback || feedbackInput || "").trim() || "Please revise specifications according to requested changes.";
-
     const targetApprovalId = overrideApprovalId || activeApprovalId;
-
-    // Immediately show revision message in chat
-    setMessages((prev) => [
-      ...prev.map((m) => (m.approvalRequired || m.isApprovalCard) && (!targetApprovalId || m.approvalId === targetApprovalId)
-        ? { ...m, status: "REJECTED", isApproved: false }
-        : m
-      ),
-      {
-        id: `user-rev-${Date.now()}`,
-        sender: "user",
-        senderName: "You",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: `Requested Changes to Specifications:\n${feedback}`,
-      },
-      {
-        id: `agent1-rev-${Date.now() + 1}`,
-        sender: "agent1",
-        senderName: "Agent 1: Documentation Reviewer",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: "Analyzing requested changes. Revising Technical Design Document (TDD) and Test Specifications...",
-      },
-    ]);
-
-    setShowFeedbackModal(false);
-
-    setFeedbackInput("");
-
-    if (targetApprovalId) {
-
-      try {
-
-        await resolveApproval({
-
-          approval_id: targetApprovalId,
-
-          approved: false,
-
-          comments: feedback,
-
-        });
-
-      } catch (err: any) {
-        console.warn("Request changes failed:", err?.message || err);
-      }
-
+    if (!targetApprovalId) {
+      return;
     }
 
+    setIsSubmitting(true);
+    try {
+      await resolveApproval({
+        approval_id: targetApprovalId,
+        approved: false,
+        comments: feedback,
+      });
+
+      setIsWorkflowRunning(true);
+      setStreamStatus("running");
+      setFeedbackInput("");
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          (m.approvalRequired || m.isApprovalCard) && m.approvalId === targetApprovalId
+            ? { ...m, status: "REJECTED", isApproved: false }
+            : m
+        ),
+        {
+          id: `user-rev-${Date.now()}`,
+          sender: "user",
+          senderName: "You",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: `Requested Changes to Specifications:\n${feedback}`,
+        },
+        {
+          id: `agent1-rev-${Date.now() + 1}`,
+          sender: "agent1",
+          senderName: "Agent 1: Documentation Reviewer",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: "Analyzing requested changes. Revising Technical Design Document (TDD) and Test Specifications...",
+        },
+      ]);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Revision request failed.";
+      setIsWorkflowRunning(false);
+      setStreamStatus("ready");
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `sys-rev-fail-${Date.now()}`,
+          sender: "assistant",
+          senderName: "AAISE Orchestrator",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          text: `Could not submit requested changes (approval still PENDING): ${errMsg}`,
+        },
+      ]);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
 

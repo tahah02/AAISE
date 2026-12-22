@@ -1,4 +1,5 @@
 import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -81,7 +82,11 @@ def test_get_nonexistent_project_returns_404(in_memory_client):
 def test_delete_project_success_and_cascade(in_memory_client):
     client, proj_id = in_memory_client
 
-    del_resp = client.delete(f"/api/v1/projects/{proj_id}")
+    # Explicit confirmation is unconditionally mandatory
+    unconfirmed = client.delete(f"/api/v1/projects/{proj_id}")
+    assert unconfirmed.status_code == 403
+
+    del_resp = client.delete(f"/api/v1/projects/{proj_id}?confirm=true")
     assert del_resp.status_code == 200
     assert del_resp.json()["status"] == "DELETED"
     assert del_resp.json()["project_id"] == str(proj_id)
@@ -90,7 +95,7 @@ def test_delete_project_success_and_cascade(in_memory_client):
     get_resp = client.get(f"/api/v1/projects/{proj_id}/agents")
     assert get_resp.status_code == 404
 
-    # Deleting again returns 404
-    del_again = client.delete(f"/api/v1/projects/{proj_id}")
+    # Deleting again with confirmation returns 404
+    del_again = client.delete(f"/api/v1/projects/{proj_id}?confirm=true")
     assert del_again.status_code == 404
 

@@ -42,10 +42,15 @@ The Autonomous AI Software Engineer (AAISE) platform is engineered as a **Modula
 |    *Enterprise targets: SQL Server / PostgreSQL                                       |
 |  - LLM Gateway Adapter (LiteLLM, Ollama Docker adapter, Gemini/Groq/OpenRouter)       |
 |  - Git Adapter (Local Git CLI, Git worktrees, dual repository management)             |
-|  - Sandbox Adapter (Docker SDK, container isolation, resource caps)                   |
+|  - Local Execution Runner (Trusted Local Execution: shell=False, timeouts, env scrub) |
 |  - LangGraph Durable Checkpointer (Persistent checkpointer implementation)            |
 +---------------------------------------------------------------------------------------+
 ```
+
+> **As-Built Scope & Deployment Boundaries**:
+> - **Execution Model (Trusted Local Execution)**: Generated code builds, tests, and local runtime processes run on the trusted local workstation via `ProjectProcessManager.run_trusted_command()` (`shell=False`, strict timeouts, scrubbed environment secrets, workspace-root `cwd` confinement, and process-tree cleanup). Docker container sandboxing is **not** active in the current local build.
+> - **Access Scope (Local Single-User Tool)**: AAISE is a trusted, local, single-user development tool (`localhost` / trusted local network). Platform login/RBAC is explicitly out of scope; **do not expose the AAISE platform publicly without adding an authentication layer**. Explicit confirmation is required before project deletion (`?confirm=true`) and external Git push. Generated applications still implement their own authentication when required by user specifications.
+> - **Memory Model (Context & History Persistence)**: AAISE persists conversation history and workflow checkpoints in SQLite (`./data/aaise.db`) and injects bounded prior turns into prompts; it does **not** perform autonomous model fine-tuning or self-learning.
 
 ---
 
@@ -112,8 +117,8 @@ The frontend is constructed with Next.js App Router (React 19, Tailwind CSS, Typ
                      +--------------------------------------+--------------------------------------+
                                                             | (Barrier / Join)
                                                             v
-                                            [Docker Sandbox Provisioning]
-                                     (Starts Mock container ONLY if Agent 2 enabled)
+                                           [Trusted Local Runtime Launch]
+                                    (Starts Mock service ONLY if Agent 2 enabled)
                                                             |
                      +--------------------------------------+--------------------------------------+
                      | (Conditional Edge)                                                          | (Conditional Edge)

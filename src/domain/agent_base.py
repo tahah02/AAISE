@@ -1,6 +1,8 @@
+import inspect
 import logging
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Literal
+
 from sqlalchemy.orm import Session
 
 from src.domain.enums import AgentType
@@ -51,6 +53,7 @@ class BaseAgent(ABC, IAgent):
         max_tokens: int | None = None,
         tools: list[ToolDefinition] | None = None,
         response_schema: dict[str, Any] | None = None,
+        output_type: Literal["chat", "spec", "code", "diagnostic"] | None = None,
     ) -> LLMResponse:
         resolved_config = self.resolver.resolve_agent_config(
             session=self.db,
@@ -58,11 +61,29 @@ class BaseAgent(ABC, IAgent):
             agent=self.agent_type,
         )
         from src.application.guardrails.limits import ExecutionLimitsGuard
+        from src.application.guardrails.output_guardrail import (
+            OutputGuardrailService,
+            OutputSafetyError,
+        )
+        from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
         from src.application.guardrails.tool_gate import ToolGatePolicy
 
         ExecutionLimitsGuard.check_token_budget(self.db, context.project_id)
         allowed_tools = ToolGatePolicy.filter_allowed_tools(self.agent_type, tools or [])
         adapter = resolved_config.adapter
+
+        # Central pre-LLM injection gate across multi-turn & direct agent user messages
+        pre_guard = PreLLMGuardrailService.get_instance()
+        for msg in messages:
+            role = msg.role if isinstance(msg, LLMMessage) else (msg.get("role") if isinstance(msg, dict) else None)
+            content = msg.content if isinstance(msg, LLMMessage) else (msg.get("content") if isinstance(msg, dict) else None)
+            if role == "user" and isinstance(content, str) and content.strip():
+                inj_res = await pre_guard.evaluate_semantic_injection(content)
+                if not inj_res.passed:
+                    raise OutputSafetyError(
+                        inj_res.refusal_message or "Blocked by pre-LLM injection guardrail.",
+                        matched_rule=str(inj_res.audit_metadata.get("rule") or inj_res.rejection_category),
+                    )
 
         effective_messages = list(messages)
         custom_prompt = (resolved_config.custom_system_prompt or "").strip()
@@ -92,29 +113,60 @@ class BaseAgent(ABC, IAgent):
         else:
             effective_max_tokens = max_tokens
 
+        from src.infrastructure.observability import get_workflow_run_id
+
+        raw_run_id = (
+            context.additional_metadata.get("workflow_run_id")
+            if isinstance(context.additional_metadata, dict)
+            else None
+        )
+        effective_run_id = str(raw_run_id) if raw_run_id else get_workflow_run_id()
+
         request = LLMRequest(
             provider=resolved_config.provider,
             model=resolved_config.model,
             fallback_provider=resolved_config.fallback_provider,
             fallback_model=resolved_config.fallback_model,
             agent_key=agent_key,
+            workflow_run_id=effective_run_id,
             messages=effective_messages,
             temperature=temperature,
             max_tokens=effective_max_tokens,
             tools=allowed_tools,
             response_schema=response_schema,
         )
-        response = await adapter.complete(request)
+        if isinstance(self.resolver, LLMProviderResolver) and inspect.iscoroutinefunction(
+            self.resolver.execute_request
+        ):
+            response = await self.resolver.execute_request(resolved_config, request)
+        else:
+            response = await adapter.complete(request)
+
+        # Central output-type-aware leakage/safety validation before returning to agents/DB/SSE
+        if response.content:
+            effective_output_type = output_type
+            if effective_output_type is None:
+                if self.agent_type in (AgentType.MAIN_CODING, AgentType.MOCK_DEVELOPER):
+                    effective_output_type = "code"
+                elif self.agent_type == AgentType.DOC_REVIEWER:
+                    effective_output_type = "spec"
+                else:
+                    effective_output_type = "diagnostic"
+            validated_content = OutputGuardrailService.validate_agent_output(
+                response.content, output_type=effective_output_type
+            )
+            if validated_content != response.content:
+                response = response.model_copy(update={"content": validated_content})
         if self.tracker and context.agent_execution_id:
             try:
                 self.tracker.record_invocation(
                     agent_execution_id=context.agent_execution_id,
-                    provider=resolved_config.provider,
-                    model_name=resolved_config.model,
+                    provider=response.provider,
+                    model_name=response.model,
                     latency_ms=response.latency_ms,
                     success=True,
                     response=response,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - token tracking must not fail agent execution
                 logger.warning(f"Could not track tokens for {self.agent_type}: {e}")
         return response

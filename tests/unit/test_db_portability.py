@@ -1,9 +1,11 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 
-from src.infrastructure.db.models import Base as ModelsBase, LONG_TEXT, UTCDateTime
-from src.infrastructure.db.session import Base as SessionBase, build_engine_kwargs, is_sqlite_url
+from src.infrastructure.db.models import LONG_TEXT, UTCDateTime
+from src.infrastructure.db.models import Base as ModelsBase
+from src.infrastructure.db.session import Base as SessionBase
+from src.infrastructure.db.session import build_engine_kwargs, is_sqlite_url
 
 
 def test_unified_declarative_base():
@@ -21,10 +23,10 @@ def test_utc_datetime_normalizes_naive_and_aware_values():
     col = UTCDateTime()
     naive = datetime(2026, 12, 11, 10, 30, 0)
     bound = col.process_bind_param(naive, dialect=None)
-    assert bound is not None and bound.tzinfo == timezone.utc
+    assert bound is not None and bound.tzinfo == UTC
 
     result = col.process_result_value(naive, dialect=None)
-    assert result is not None and result.tzinfo == timezone.utc
+    assert result is not None and result.tzinfo == UTC
     assert col.process_bind_param(None, dialect=None) is None
     assert col.process_result_value(None, dialect=None) is None
 

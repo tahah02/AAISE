@@ -1,21 +1,21 @@
 import json
 import shutil
 import tempfile
-import uuid
-import pytest
 from pathlib import Path
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.application.agents.doc_reviewer import DocumentationReviewerAgent
 from src.domain.enums import AgentType, LLMProvider
 from src.infrastructure.db.models import (
+    AgentExecutionORM,
+    AgentTaskORM,
     Base,
-    ProjectORM,
     ProjectAgentConfigORM,
     ProjectFileORM,
-    AgentTaskORM,
-    AgentExecutionORM,
+    ProjectORM,
 )
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
@@ -300,7 +300,10 @@ async def test_doc_reviewer_generates_standalone_srs_then_tdd_from_srs(test_setu
 
 
 def test_route_normalizer_and_table_extractor_handle_sample_ids_without_false_mismatch():
-    from src.application.agents.doc_reviewer import _normalize_route_path, _run_deterministic_spec_audit
+    from src.application.agents.doc_reviewer import (
+        _normalize_route_path,
+        _run_deterministic_spec_audit,
+    )
 
     assert _normalize_route_path("/api/v1/accounts/acc-0001-usd") == "/api/v1/accounts/{param}"
     assert _normalize_route_path("/api/v1/accounts/{accountId}") == "/api/v1/accounts/{param}"

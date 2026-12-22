@@ -1,8 +1,8 @@
 import importlib
-from typing import Any
+
+from src.application.prompt_engine import vault
 from src.domain.enums import AgentType
 from src.ports.agent import AgentContext
-from src.application.prompt_engine import vault
 
 
 class PromptEngineWrapper:

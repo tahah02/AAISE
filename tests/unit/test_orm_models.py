@@ -1,24 +1,20 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
+
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.infrastructure.db.models import (
     Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    ProjectFileORM,
     ConversationORM,
     MessageORM,
-    WorkflowRunORM,
-    HumanApprovalORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
     TestCaseORM,
-    TestRunORM,
     TestResultORM,
-    DefectORM,
-    SecurityScanORM,
-    SecurityFindingORM,
+    TestRunORM,
+    WorkflowRunORM,
 )
 
 

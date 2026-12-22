@@ -1,32 +1,24 @@
-from src.application.chat.chat_service import save_chat_message
-
 import logging
 import re
 import uuid
-
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy.orm import Session
 
+from src.application.chat.chat_service import save_chat_message
+
 logger = logging.getLogger(__name__)
-
-from src.application.agents.doc_reviewer import DocumentationReviewerAgent
-
-from src.application.agents.main_coder import MainCodingAgent
-
-from src.application.agents.mock_developer import MockVendorDeveloperAgent
-
-from src.application.agents.qa_engineer import QAEngineerAgent
-
-from src.application.agents.security_reviewer import SecurityReviewerAgent
-from src.application.prompt_engine import prompt_wrapper
-
-from src.domain.enums import AgentType, RepositoryType
-
-from src.domain.workflow_state import WorkflowState
 
 from pathlib import Path
 
+from src.application.agents.doc_reviewer import DocumentationReviewerAgent
+from src.application.agents.main_coder import MainCodingAgent
+from src.application.agents.mock_developer import MockVendorDeveloperAgent
+from src.application.agents.qa_engineer import QAEngineerAgent
+from src.application.agents.security_reviewer import SecurityReviewerAgent
+from src.application.prompt_engine import prompt_wrapper
+from src.domain.enums import AgentType, RepositoryType
+from src.domain.workflow_state import WorkflowState
 from src.infrastructure.db.models import (
     AgentExecutionORM,
     AgentTaskORM,
@@ -36,19 +28,12 @@ from src.infrastructure.db.models import (
     ProjectORM,
     WorkflowRunORM,
 )
-
 from src.infrastructure.git.git_service import GitService
-
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-
 from src.infrastructure.llm.token_tracker import TokenTrackerService
-
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
-
 from src.infrastructure.orchestration.checkpointer import WorkflowCheckpointService
-
 from src.infrastructure.orchestration.graph_builder import WorkflowGraphBuilder
-
 from src.ports.agent import AgentContext
 
 
@@ -194,17 +179,6 @@ class OrchestratorService:
 
         if not project:
             raise ValueError(f"Project {project_id} not found.")
-
-        latest_spec_approval = (
-            self.db.query(HumanApprovalORM)
-            .join(WorkflowRunORM, HumanApprovalORM.workflow_run_id == WorkflowRunORM.id)
-            .filter(
-                WorkflowRunORM.project_id == project_id,
-                HumanApprovalORM.gate_type == "SPECIFICATION",
-            )
-            .order_by(HumanApprovalORM.requested_at.desc())
-            .first()
-        )
 
         user_directive = user_requirement
         if "## Attached Specifications:" in user_directive:
@@ -377,7 +351,7 @@ class OrchestratorService:
             and not is_revision_intent
             and tdd_check.exists()
             and has_existing_channel_code
-            and is_code_fix_intent(requirements)
+            and is_code_fix_intent(user_requirement)
         )
         if is_direct_code_fix:
             is_spec_approved = True
@@ -415,9 +389,7 @@ class OrchestratorService:
                 target_phase = "SECURITY_AUDIT"
             elif is_code_approved:
                 target_phase = "QA_VERIFICATION"
-            elif is_mock_approved:
-                target_phase = "DEVELOPMENT"
-            elif is_spec_approved:
+            elif is_mock_approved or is_spec_approved:
                 target_phase = "DEVELOPMENT"
 
         if not run or run.status in ("COMPLETED", "FAILED"):
@@ -474,8 +446,8 @@ class OrchestratorService:
         if tdd_disk.exists():
             try:
                 tdd_existing_text = tdd_disk.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read existing TDD %s: %s", tdd_disk, exc)
 
         requires_mock = self._inspect_tdd_for_mock_vendor(tdd_existing_text)
         if solo_agent == "agent2":
@@ -531,7 +503,7 @@ class OrchestratorService:
 
         subsystem_framework = None
         if is_incremental:
-            from src.api.routes.workflow import detect_target_framework
+            from src.application.routing.intent_classifier import detect_target_framework
 
             subsystem_framework = detect_target_framework(
                 user_requirement, default="TYPESCRIPT_NEXTJS"
@@ -567,6 +539,39 @@ class OrchestratorService:
             "solo_agent": solo_agent,
         }
 
+        # Restore persisted build/commit/QA/security evidence across human-approval resumes
+        try:
+            import json as _json
+
+            from src.infrastructure.db.models import WorkflowCheckpointORM
+
+            prior_cps = (
+                self.db.query(WorkflowCheckpointORM)
+                .join(WorkflowRunORM, WorkflowCheckpointORM.workflow_run_id == WorkflowRunORM.id)
+                .filter(WorkflowRunORM.project_id == project_id)
+                .order_by(WorkflowCheckpointORM.created_at.desc())
+                .limit(5)
+                .all()
+            )
+            for cp_row in reversed(prior_cps):
+                prior_cp = _json.loads(cp_row.state_data) if cp_row.state_data else {}
+                if isinstance(prior_cp, dict):
+                    for restore_key in (
+                        "build_success",
+                        "build_evidence",
+                        "channel_commit_hash",
+                        "mock_commit_hash",
+                        "qa_status",
+                        "qa_passed_count",
+                        "qa_failed_count",
+                        "security_status",
+                        "security_findings_count",
+                    ):
+                        if restore_key in prior_cp and prior_cp[restore_key] is not None:
+                            initial_state[restore_key] = prior_cp[restore_key]
+        except Exception as cp_err:  # noqa: BLE001 - checkpoint restore is best-effort
+            logger.warning(f"Could not restore prior checkpoint evidence for run {run.id}: {cp_err}")
+
         # Build agents
 
         agent1 = DocumentationReviewerAgent(
@@ -582,7 +587,7 @@ class OrchestratorService:
         )
 
         agent4 = QAEngineerAgent(
-            resolver=self.resolver, git_service=self.git_service, tracker=self.tracker, db=self.db
+            resolver=self.resolver, tracker=self.tracker, db=self.db
         )
 
         agent5 = SecurityReviewerAgent(
@@ -616,6 +621,7 @@ class OrchestratorService:
                 workspace_path=state["workspace_path"],
                 target_framework=state["target_framework"],
                 additional_metadata={
+                    "workflow_run_id": str(run.id),
                     "is_incremental": state.get("is_incremental", False),
                     "target_subsystem": state.get("target_subsystem", "channel-app"),
                     "subsystem_framework": state.get("subsystem_framework"),
@@ -626,7 +632,7 @@ class OrchestratorService:
             try:
                 self.db.refresh(run)
                 return run.status == "CANCELLED"
-            except Exception:
+            except Exception:  # noqa: BLE001 - cancel probe returns False if DB session closed
                 return False
 
         async def doc_node(s: WorkflowState) -> WorkflowState:
@@ -635,8 +641,6 @@ class OrchestratorService:
                 return s
 
             tdd_disk = Path(s["workspace_path"]) / "docs" / "TECHNICAL_DESIGN.md"
-
-            xunit_disk = Path(s["workspace_path"]) / "docs" / "XUNIT_TEST_SPEC.md"
 
             # Fast-path bypass to coding if TDD exists and user approved / continued
             if not solo_agent and tdd_disk.exists() and (s.get("spec_approved") or is_approved_intent):
@@ -671,7 +675,7 @@ class OrchestratorService:
                 if res.metadata.get("target_framework"):
                     s["target_framework"] = res.metadata["target_framework"]
 
-                telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
                 standalone_doc = res.metadata.get("standalone_doc")
                 if standalone_doc:
@@ -801,8 +805,8 @@ class OrchestratorService:
             if tdd_disk.exists():
                 try:
                     fresh_tdd_text = tdd_disk.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read fresh TDD %s: %s", tdd_disk, exc)
             requires_mock = self._inspect_tdd_for_mock_vendor(fresh_tdd_text)
             s["requires_mock_vendor"] = requires_mock
             if requires_mock:
@@ -899,10 +903,10 @@ class OrchestratorService:
             if tdd_path_candidate.exists():
                 try:
                     tdd_content = tdd_path_candidate.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read TDD candidate %s: %s", tdd_path_candidate, exc)
             if not tdd_content:
-                tdd_content = s.get("technical_design", "")
+                tdd_content = str(s.get("technical_design") or "")
 
             # Guard: If TDD indicates Agent 2 is skipped or not required
             if (
@@ -954,8 +958,8 @@ class OrchestratorService:
             if test_spec_candidate.exists():
                 try:
                     test_spec_content = test_spec_candidate.read_text(encoding="utf-8")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read test spec candidate %s: %s", test_spec_candidate, exc)
 
             mock_prompt = prompt_wrapper.build_mock_developer_user_prompt(
                 workspace_tdd=tdd_content,
@@ -988,7 +992,7 @@ class OrchestratorService:
 
             s["current_phase"] = "MOCK_DEVELOPMENT"
 
-            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
             mock_fw_label = res.metadata.get("effective_framework", mock_framework)
             mock_build_ok = res.metadata.get("build_success", True)
             mock_tests_ok = res.metadata.get("tests_passed", True)
@@ -1099,8 +1103,8 @@ class OrchestratorService:
                 from src.infrastructure.execution.process_manager import ProjectProcessManager
 
                 ProjectProcessManager.get_instance().stop_project(project_id)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - pre-build stop is best-effort
+                logger.debug("Pre-build process stop skipped: %s", exc)
 
             app_dir = Path(s["workspace_path"]) / "channel-app"
 
@@ -1165,7 +1169,9 @@ class OrchestratorService:
 
             s["channel_commit_hash"] = res.metadata.get("commit_hash")
 
-            s["build_success"] = res.metadata.get("build_success", True)
+            s["build_success"] = bool(res.metadata.get("build_success", False))
+
+            s["build_evidence"] = (res.metadata.get("build_log") or "").strip()
 
             s["current_phase"] = "DEVELOPMENT"
 
@@ -1233,7 +1239,7 @@ class OrchestratorService:
                     "Build verification: FAILED (compiler errors detected)",
                 ]
 
-            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
             scope_audit = None
             if s["build_success"] and not is_frontend:
@@ -1243,7 +1249,7 @@ class OrchestratorService:
                     scope_audit = audit_code_against_tdd(s["workspace_path"])
                     if scope_audit.get("markdown_summary"):
                         agent3_msg = f"{agent3_msg}\n{scope_audit['markdown_summary']}"
-                except Exception as scope_exc:
+                except Exception as scope_exc:  # noqa: BLE001 - scope audit is advisory
                     logger.warning(f"Scope audit skipped: {scope_exc}")
 
             save_chat_message(
@@ -1316,7 +1322,7 @@ class OrchestratorService:
             remediation_count = s.get("defect_remediation_count", 0)
             attempt_num = remediation_count + 1
 
-            if not s.get("build_success", True):
+            if s.get("build_success") is False:
                 s["qa_status"] = "FAILED (BUILD_FAILED)"
                 s["qa_passed_count"] = 0
                 s["qa_failed_count"] = 1
@@ -1353,9 +1359,62 @@ class OrchestratorService:
                 f"For each test case, verify HTTP method, expected status code, request/response JSON payload schemas, and headers."
             )
 
-            ctx = _make_context(s, "Agent 4: Independent QA Engineer", "QA_VERIFICATION")
-            res = await agent4.execute(ctx, eval_prompt)
-            s["qa_status"] = res.metadata.get("overall_status", "PASSED")
+            ws_root = Path(s["workspace_path"])
+            test_spec_content = ""
+            for spec_rel in ("docs/XUNIT_TEST_SPEC.md", "docs/TEST_SPECIFICATION.md", "docs/TECHNICAL_DESIGN.md"):
+                spec_path = ws_root / spec_rel
+                if spec_path.exists():
+                    try:
+                        test_spec_content = spec_path.read_text(encoding="utf-8")[:35000]
+                        break
+                    except OSError as exc:
+                        logger.debug("Could not read test spec %s: %s", spec_path, exc)
+
+            from src.infrastructure.execution.process_manager import ProjectProcessManager
+
+            pm = ProjectProcessManager(base_workspace_dir=str(self.git_service.base_workspace_dir))
+            started_mock = False
+            started_channel = False
+            channel_base_url = f"http://127.0.0.1:{live_port}"
+            mock_base_url: str | None = None
+            try:
+                if s.get("requires_mock_vendor") and (ws_root / "mock-vendor-api").exists():
+                    try:
+                        mock_res = pm.start_project(project_id, project.target_framework, subsystem="mock-vendor-api")
+                        m_port = mock_res.get("info", {}).get("port")
+                        if m_port:
+                            mock_base_url = f"http://127.0.0.1:{m_port}"
+                            started_mock = mock_res.get("status") == "RUNNING"
+                    except Exception as e:  # noqa: BLE001 - mock startup failure handled by QA runner
+                        logger.warning(f"Orchestrator could not start mock-vendor-api for QA: {e}")
+
+                if (ws_root / "channel-app").exists():
+                    try:
+                        ch_res = pm.start_project(project_id, project.target_framework, subsystem="channel-app")
+                        c_port = ch_res.get("info", {}).get("port")
+                        if c_port:
+                            channel_base_url = f"http://127.0.0.1:{c_port}"
+                            started_channel = ch_res.get("status") == "RUNNING"
+                    except Exception as e:  # noqa: BLE001 - channel startup failure handled by QA runner
+                        logger.warning(f"Orchestrator could not start channel-app for QA: {e}")
+
+                ctx = _make_context(s, "Agent 4: Independent QA Engineer", "QA_VERIFICATION")
+                ctx.additional_metadata.update(
+                    {
+                        "test_spec_content": test_spec_content,
+                        "channel_base_url": channel_base_url,
+                        "mock_base_url": mock_base_url,
+                        "requires_mock_vendor": bool(s.get("requires_mock_vendor")),
+                    }
+                )
+                res = await agent4.execute(ctx, eval_prompt)
+            finally:
+                if started_channel:
+                    pm.stop_project(project_id, subsystem="channel-app")
+                if started_mock:
+                    pm.stop_project(project_id, subsystem="mock-vendor-api")
+
+            s["qa_status"] = res.metadata.get("overall_status", "PASSED" if res.success else "FAILED")
             s["qa_passed_count"] = res.metadata.get("passed_count", 0)
             s["qa_failed_count"] = res.metadata.get("failed_count", 0)
             s["current_phase"] = "QA_VERIFICATION"
@@ -1523,7 +1582,7 @@ class OrchestratorService:
                         f"{table_md}"
                         f"{cli_md}"
                     )
-                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
                 save_chat_message(
                     self.db,
                     project_id,
@@ -1549,7 +1608,7 @@ class OrchestratorService:
                     f"{table_md}"
                     f"{cli_md}"
                 )
-                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+                qa_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
                 save_chat_message(
                     self.db,
                     project_id,
@@ -1638,7 +1697,7 @@ class OrchestratorService:
 
             s["current_phase"] = "SECURITY_AUDIT"
 
-            sec_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id)
+            sec_telemetry = self.tracker.get_execution_telemetry(ctx.agent_execution_id) if self.tracker else None
 
             evaluated_checks = res.metadata.get("evaluated_checks", [])
             scanned_files = res.metadata.get("scanned_files", [])
@@ -1709,7 +1768,7 @@ class OrchestratorService:
                     new_app = self.approval_engine.create_approval_request(
                         workflow_run_id=run.id,
                         gate_type="SECURITY_AUDIT",
-                        prompt_text=f"Agent 5 has completed Security SAST Audit ({s.get('security_status', 'PASSED')}). Shall I proceed to Release Promotion & Manifest generation?",
+                        prompt_text=f"Agent 5 has completed Security SAST Audit ({s.get('security_status', 'NOT_RUN')}). Shall I proceed to Release Promotion & Manifest generation?",
                     )
                     save_chat_message(
                         self.db,
@@ -1738,12 +1797,81 @@ class OrchestratorService:
                 s["is_cancelled"] = True
                 return s
 
-            # Generate GitReleaseManifest
+            # Gather authentic build, QA, security, and human approval evidence strictly for current workflow run
+            from src.infrastructure.db.models import SecurityScanORM, TestRunORM
 
-            manifest = self.git_service.create_release_manifest(
-                project_id=uuid.UUID(s["project_id"]),
-                release_tag=f"v0.1.{s.get('iteration', 0)}",
+            enabled_map = s.get("enabled_agents") or {}
+            qa_enabled = bool(enabled_map.get(AgentType.QA_ENGINEER.name, enabled_map.get("AGENT_4", True)))
+            sec_enabled = bool(enabled_map.get(AgentType.SECURITY_REVIEWER.name, enabled_map.get("AGENT_5", True)))
+
+            latest_test_run = (
+                self.db.query(TestRunORM)
+                .filter_by(project_id=project_id, workflow_run_id=run.id)
+                .order_by(TestRunORM.created_at.desc())
+                .first()
             )
+            latest_sec_scan = (
+                self.db.query(SecurityScanORM)
+                .filter_by(project_id=project_id, workflow_run_id=run.id)
+                .order_by(SecurityScanORM.created_at.desc())
+                .first()
+            )
+            expected_release_gate = (
+                "SECURITY_AUDIT" if sec_enabled else ("QA_VERIFICATION" if qa_enabled else "DEVELOPMENT")
+            )
+            latest_approval = (
+                self.db.query(HumanApprovalORM)
+                .filter_by(workflow_run_id=run.id, gate_type=expected_release_gate, status="APPROVED")
+                .order_by(HumanApprovalORM.resolved_at.desc())
+                .first()
+            )
+            build_status = (
+                "PASSED"
+                if s.get("build_success") is True
+                else ("FAILED" if s.get("build_success") is False else "NOT_RUN")
+            )
+            build_evidence = (s.get("build_evidence") or "").strip() or None
+            qa_status_val = s.get("qa_status") or ("SKIPPED (MANUAL_QA_ELECTED)" if not qa_enabled else "NOT_RUN")
+            sec_status_val = s.get("security_status") or (
+                "SKIPPED (SECURITY_BYPASSED_BY_CONFIG)" if not sec_enabled else "NOT_RUN"
+            )
+            approved_by_val = (
+                f"approval:{latest_approval.id}:{latest_approval.gate_type}" if latest_approval else None
+            )
+
+            # Generate GitReleaseManifest with strict authentic evidence enforcement
+            try:
+                manifest = self.git_service.create_release_manifest(
+                    project_id=uuid.UUID(s["project_id"]),
+                    release_tag=f"v0.1.{s.get('iteration', 0)}",
+                    test_run_id=latest_test_run.id if (qa_enabled and latest_test_run) else None,
+                    security_scan_id=latest_sec_scan.id if (sec_enabled and latest_sec_scan) else None,
+                    workflow_run_id=run.id,
+                    build_status=build_status,
+                    build_evidence=build_evidence,
+                    qa_enabled=qa_enabled,
+                    qa_status=qa_status_val,
+                    qa_bypass_reason="MANUAL_QA_ELECTED" if not qa_enabled else None,
+                    security_enabled=sec_enabled,
+                    security_status=sec_status_val,
+                    security_bypass_reason="SECURITY_BYPASSED_BY_CONFIG" if not sec_enabled else None,
+                    approved_by=approved_by_val,
+                    strict_evidence=True,
+                )
+            except Exception as manifest_err:  # noqa: BLE001 - release gate blocks on any evidence/git failure
+                s["is_completed"] = False
+                s["current_phase"] = "RELEASE_BLOCKED"
+                run.status = "FAILED"
+                run.current_phase = "RELEASE_BLOCKED"
+                save_chat_message(
+                    self.db,
+                    project_id,
+                    "assistant",
+                    f"### Release Promotion Blocked\n\nRelease manifest could not be created because mandatory verification evidence is missing or invalid:\n- `{manifest_err}`",
+                )
+                self.checkpoint_service.save_checkpoint(run.id, "RELEASE_BLOCKED", s)
+                self.db.commit()
+                return s
 
             s["release_tag"] = manifest.release_tag
 
@@ -1762,7 +1890,7 @@ class OrchestratorService:
                 bool(s.get("mock_commit_hash")) or (workspace_dir / "mock-vendor-api").exists()
             )
 
-            if not s.get("build_success", True):
+            if s.get("build_success") is not True:
                 run.status = "FAILED"
                 release_msg = "Project workflow completed with build failures. Review compiler errors and inspect channel-app codebase."
             elif str(s.get("qa_status", "")).startswith("FAILED"):
@@ -1821,8 +1949,8 @@ class OrchestratorService:
                 self.git_service.checkout_branch(project.id, RepositoryType.CHANNEL_APP, "develop")
                 if has_mock:
                     self.git_service.checkout_branch(project.id, RepositoryType.MOCK_VENDOR_API, "develop")
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - post-release branch checkout is best-effort
+                logger.debug("Could not checkout develop branch after release: %s", exc)
 
             readme_lines = [
                 f"# {project.name}",
@@ -1876,7 +2004,7 @@ class OrchestratorService:
             readme_content = "\n".join(readme_lines)
             try:
                 (workspace_dir / "README.md").write_text(readme_content, encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not write root README: {e}")
 
             run_script_lines = [
@@ -1902,7 +2030,7 @@ class OrchestratorService:
             run_script_content = "\n".join(run_script_lines)
             try:
                 (workspace_dir / "run.ps1").write_text(run_script_content, encoding="utf-8")
-            except Exception as e:
+            except OSError as e:
                 logger.warning(f"Could not write run.ps1: {e}")
 
             save_chat_message(
@@ -1934,69 +2062,139 @@ class OrchestratorService:
 
         graph = builder.build_graph()
 
-        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
         import asyncio
+
+        from src.application.guardrails.limits import ExecutionLimitsGuard, TokenBudgetExceededError
+        from src.infrastructure.observability import (
+            metrics_registry,
+            record_workflow_event,
+            workflow_run_context,
+        )
 
         recursion_limit = ExecutionLimitsGuard.get_graph_recursion_limit()
         timeout_sec = ExecutionLimitsGuard.get_workflow_timeout_seconds()
+        terminal_cleanup_statuses = frozenset({"COMPLETED", "FAILED", "CANCELLED", "RELEASE_BLOCKED"})
+        unhandled_failure = False
+        metrics_registry.inc_gauge("aaise_workflows_active", 1.0)
         try:
-            final_state = await asyncio.wait_for(
-                graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
-                timeout=timeout_sec,
-            )
-        except TokenBudgetExceededError as exc:
-            run.status = "FAILED"
-            save_chat_message(
+            record_workflow_event(
                 self.db,
-                project_id,
-                "assistant",
-                f"**Execution Limit Reached (Budget Guard)**: {exc}",
-                metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+                run.id,
+                "WORKFLOW_STARTED",
+                phase=run.current_phase,
+                payload={"solo_agent": solo_agent or "pipeline", "target_framework": project.target_framework},
             )
             self.db.commit()
-            initial_state["is_cancelled"] = True
-            return initial_state
-        except asyncio.TimeoutError:
-            run.status = "FAILED"
-            save_chat_message(
-                self.db,
-                project_id,
-                "assistant",
-                f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
-                metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
-            )
-            self.db.commit()
-            initial_state["is_cancelled"] = True
-            return initial_state
+        except Exception as ev_exc:  # noqa: BLE001 - observability event must not block workflow start
+            logger.warning("Could not persist WORKFLOW_STARTED event: %s", ev_exc)
 
-        if solo_agent and run.status == "RUNNING":
-            run.status = "COMPLETED"
-            final_state["is_completed"] = True
-            suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
-            if suggestions:
-                save_chat_message(
-                    self.db,
-                    project_id,
-                    "assistant",
-                    "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
-                    metadata={"nextAgentSuggestions": suggestions},
+        with workflow_run_context(str(run.id)):
+            try:
+                try:
+                    final_state = await asyncio.wait_for(
+                        graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
+                        timeout=timeout_sec,
+                    )
+                except TokenBudgetExceededError as exc:
+                    run.status = "FAILED"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Execution Limit Reached (Budget Guard)**: {exc}",
+                        metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
+                    )
+                    self.db.commit()
+                    initial_state["is_cancelled"] = True
+                    return initial_state
+                except TimeoutError:
+                    run.status = "FAILED"
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"**Execution Limit Reached (Timeout Guard)**: Workflow exceeded the {int(timeout_sec)}s safety timeout and was halted cleanly.",
+                        metadata={"guardrail_blocked": True, "category": "WORKFLOW_TIMEOUT"},
+                    )
+                    self.db.commit()
+                    initial_state["is_cancelled"] = True
+                    return initial_state
+                except BaseException:
+                    unhandled_failure = True
+                    raise
+
+                if solo_agent and run.status == "RUNNING":
+                    run.status = "COMPLETED"
+                    final_state["is_completed"] = True
+                    suggestions = build_solo_next_agent_suggestions(solo_agent, final_state)
+                    if suggestions:
+                        save_chat_message(
+                            self.db,
+                            project_id,
+                            "assistant",
+                            "**Recommended Next Step (Modular Mode)** — choose an agent below to continue:",
+                            metadata={"nextAgentSuggestions": suggestions},
+                        )
+
+                try:
+                    from src.application.orchestration.handoff_writer import (
+                        write_project_handoff_docs,
+                    )
+
+                    write_project_handoff_docs(
+                        workspace_path=workspace_path,
+                        state=final_state,
+                        project_name=project.name,
+                        step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
+                    )
+                except Exception as handoff_exc:  # noqa: BLE001 - handoff doc write is best-effort
+                    logger.warning(f"Could not write project handoff docs: {handoff_exc}")
+
+                self.db.commit()
+
+                return cast(WorkflowState, final_state)
+            finally:
+                metrics_registry.inc_gauge("aaise_workflows_active", -1.0)
+                if unhandled_failure:
+                    run.status = "FAILED"
+                final_status = (run.status or "").upper()
+                final_phase = (run.current_phase or "").upper()
+                is_terminal = (
+                    final_status != "AWAITING_APPROVAL"
+                    and (
+                        final_status in terminal_cleanup_statuses
+                        or final_phase == "RELEASE_BLOCKED"
+                        or unhandled_failure
+                    )
                 )
+                try:
+                    event_name = (
+                        "WORKFLOW_AWAITING_APPROVAL"
+                        if final_status == "AWAITING_APPROVAL"
+                        else f"WORKFLOW_{final_phase if final_phase == 'RELEASE_BLOCKED' else (final_status or 'FAILED')}"
+                    )
+                    record_workflow_event(
+                        self.db,
+                        run.id,
+                        event_name,
+                        phase=final_phase,
+                        payload={"status": final_status, "unhandled_failure": unhandled_failure},
+                        commit=True,
+                    )
+                except Exception as ev_exc:  # noqa: BLE001 - never mask workflow outcome
+                    logger.warning("Could not persist terminal workflow event: %s", ev_exc)
 
-        try:
-            from src.application.orchestration.handoff_writer import write_project_handoff_docs
+                if is_terminal:
+                    metrics_registry.inc_counter(
+                        "aaise_workflows_total",
+                        labels={"status": "RELEASE_BLOCKED" if final_phase == "RELEASE_BLOCKED" else (final_status or "FAILED")},
+                    )
+                    from src.infrastructure.config import settings as _app_settings
 
-            write_project_handoff_docs(
-                workspace_path=workspace_path,
-                state=final_state,
-                project_name=project.name,
-                step_summary=f"Phase {final_state.get('current_phase', run.current_phase)} ({run.status})",
-            )
-        except Exception as handoff_exc:
-            logger.warning(f"Could not write project handoff docs: {handoff_exc}")
+                    if (_app_settings.AAISE_EXECUTION_MODE or "local").strip().lower() == "docker":
+                        from src.infrastructure.execution.docker_sandbox import DockerSandboxRunner
 
-        self.db.commit()
-
-        return final_state
+                        DockerSandboxRunner().cleanup_workflow_resources(str(run.id))
 
 
 def build_solo_next_agent_suggestions(

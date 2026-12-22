@@ -1,10 +1,10 @@
-from typing import Any
-
 import os
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from typing import Any
+
 
 def _get_git_binary() -> str:
     found = shutil.which("git")
@@ -20,10 +20,13 @@ def _get_git_binary() -> str:
 from sqlalchemy.orm import Session
 
 from src.domain.enums import RepositoryType
-
-from src.infrastructure.db.models import GitRepositoryORM, GitReleaseManifestORM, ProjectORM
-
+from src.infrastructure.db.models import GitReleaseManifestORM, GitRepositoryORM, ProjectORM
 from src.ports.git_service import IGitService
+
+
+class GitOperationError(RuntimeError):
+    """Raised when a local or remote Git operation fails or violates safety invariants."""
+
 
 GITIGNORE_TEMPLATES: dict[str, str] = {
     "python": (
@@ -46,44 +49,52 @@ class GitService(IGitService):
 
         self.base_workspace_dir = Path(base_workspace_dir).resolve()
 
-    def _run_git(self, repo_path: Path, args: list[str]) -> subprocess.CompletedProcess:
+    def _run_git(self, repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        from src.application.guardrails.tool_gate import ToolGatePolicy
 
-        # Enforce local git commands with safe defaults
-
-        cmd = [_get_git_binary()] + args
-
-        env = {
-            **os.environ,
-            "GIT_AUTHOR_NAME": "AAISE Orchestrator",
-            "GIT_AUTHOR_EMAIL": "aaise@local.internal",
-            "GIT_COMMITTER_NAME": "AAISE Orchestrator",
-            "GIT_COMMITTER_EMAIL": "aaise@local.internal",
-        }
-
-        env["GIT_TERMINAL_PROMPT"] = "0"
-
-        res = subprocess.run(
-            cmd,
-            cwd=str(repo_path),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            check=True,
-            timeout=45,
+        cmd = [
+            _get_git_binary(),
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "safe.directory=*",
+            "-c",
+            "core.longpaths=true",
+        ] + args
+        env = ToolGatePolicy.scrub_subprocess_env(
+            os.environ,
+            extra_env={
+                "GIT_AUTHOR_NAME": "AAISE Orchestrator",
+                "GIT_AUTHOR_EMAIL": "aaise@local.internal",
+                "GIT_COMMITTER_NAME": "AAISE Orchestrator",
+                "GIT_COMMITTER_EMAIL": "aaise@local.internal",
+                "GIT_TERMINAL_PROMPT": "0",
+            },
         )
-
-        return res
+        try:
+            return subprocess.run(
+                cmd,
+                cwd=str(repo_path),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                check=True,
+                timeout=45,
+                shell=False,
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or str(exc)).strip()
+            raise GitOperationError(f"git {' '.join(args)} failed (exit {exc.returncode}): {detail}") from exc
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise GitOperationError(f"git {' '.join(args)} failed: {exc}") from exc
 
     def is_git_enabled(self, project_id: uuid.UUID) -> bool:
         if self.db:
-            try:
-                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
-                if proj and getattr(proj, "git_remote_url", None):
-                    return bool(proj.git_remote_url.strip())
-            except Exception:
-                pass
+            proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+            if proj and proj.git_remote_url:
+                return bool(proj.git_remote_url.strip())
         return False
 
     def get_repository_path(
@@ -115,7 +126,6 @@ class GitService(IGitService):
         )
         return str(proj_ws / repo_dir_name)
 
-    init_repository = None  # defined below
 
     def initialize_repository(
         self,
@@ -164,20 +174,22 @@ class GitService(IGitService):
                 encoding="utf-8",
             )
 
-        # Only initialize git if Git is explicitly enabled (remote URL provided) or already initialized
-        if self.is_git_enabled(project_id) or (repo_path / ".git").exists():
-            if not (repo_path / ".git").exists():
-                self._run_git(repo_path, ["init", "-b", "main"])
-                self._run_git(repo_path, ["add", "."])
-                self._run_git(repo_path, ["commit", "-m", "chore: initial repository structure"])
-                self._run_git(repo_path, ["checkout", "-b", "develop"])
-                if self.db:
-                    try:
-                        proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
-                        if proj and getattr(proj, "git_remote_url", None) and proj.git_remote_url.strip():
-                            self._run_git(repo_path, ["remote", "add", "origin", proj.git_remote_url.strip()])
-                    except Exception:
-                        pass
+        # Always initialize local Git repository independent of remote URL configuration
+        if not (repo_path / ".git").exists():
+            self._run_git(repo_path, ["init", "-b", "main"])
+            self._run_git(repo_path, ["add", "."])
+            self._run_git(repo_path, ["commit", "-m", "chore: initial repository structure"])
+            self._run_git(repo_path, ["checkout", "-b", "develop"])
+            if self.db:
+                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+                if proj and proj.git_remote_url and proj.git_remote_url.strip():
+                    from src.application.guardrails.high_risk_guard import HighRiskGuard
+
+                    clean_remote = proj.git_remote_url.strip()
+                    allowed, reason = HighRiskGuard.validate_git_remote_url(clean_remote)
+                    if not allowed:
+                        raise GitOperationError(reason or f"Invalid remote URL: {clean_remote}")
+                    self._run_git(repo_path, ["remote", "add", "origin", clean_remote])
 
         # Persist record in database if not already tracked
 
@@ -211,23 +223,14 @@ class GitService(IGitService):
     ) -> str:
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
-            return branch_name
+            raise GitOperationError(f"Cannot create branch '{branch_name}': '{repo_path}' is not an initialized Git repository.")
 
-        try:
-            status_res = self._run_git(repo_path, ["status", "--porcelain"])
-            if status_res.stdout.strip():
-                self._run_git(repo_path, ["add", "-A"])
-                self._run_git(repo_path, ["commit", "-m", "chore: auto-save before branching"])
-        except Exception:
-            pass
+        status_res = self._run_git(repo_path, ["status", "--porcelain"])
+        if status_res.stdout.strip():
+            self._run_git(repo_path, ["add", "-A"])
+            self._run_git(repo_path, ["commit", "-m", "chore: auto-save before branching"])
 
-        try:
-            self._run_git(repo_path, ["checkout", "-B", branch_name])
-        except Exception:
-            try:
-                self._run_git(repo_path, ["checkout", branch_name])
-            except Exception:
-                pass
+        self._run_git(repo_path, ["checkout", "-B", branch_name])
         return branch_name
 
     def checkout_branch(
@@ -238,23 +241,14 @@ class GitService(IGitService):
     ) -> None:
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
-            return
+            raise GitOperationError(f"Cannot checkout branch '{branch_name}': '{repo_path}' is not an initialized Git repository.")
 
-        try:
-            status_res = self._run_git(repo_path, ["status", "--porcelain"])
-            if status_res.stdout.strip():
-                self._run_git(repo_path, ["add", "-A"])
-                self._run_git(repo_path, ["commit", "-m", "chore: auto-save before checkout"])
-        except Exception:
-            pass
+        status_res = self._run_git(repo_path, ["status", "--porcelain"])
+        if status_res.stdout.strip():
+            self._run_git(repo_path, ["add", "-A"])
+            self._run_git(repo_path, ["commit", "-m", "chore: auto-save before checkout"])
 
-        try:
-            self._run_git(repo_path, ["checkout", branch_name])
-        except Exception:
-            try:
-                self._run_git(repo_path, ["checkout", "-B", branch_name])
-            except Exception:
-                pass
+        self._run_git(repo_path, ["checkout", branch_name])
 
     def merge_branch(
         self,
@@ -265,28 +259,69 @@ class GitService(IGitService):
     ) -> None:
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
-            return
+            raise GitOperationError(f"Cannot merge '{source_branch}' into '{target_branch}': '{repo_path}' is not an initialized Git repository.")
 
-        try:
-            status_res = self._run_git(repo_path, ["status", "--porcelain"])
-            if status_res.stdout.strip():
-                self._run_git(repo_path, ["add", "-A"])
-                self._run_git(repo_path, ["commit", "-m", f"chore: auto-commit before merging {source_branch}"])
-        except Exception:
-            pass
+        status_res = self._run_git(repo_path, ["status", "--porcelain"])
+        if status_res.stdout.strip():
+            self._run_git(repo_path, ["add", "-A"])
+            self._run_git(repo_path, ["commit", "-m", f"chore: auto-commit before merging {source_branch}"])
 
         self.checkout_branch(project_id, repo_type, target_branch)
+        self._run_git(
+            repo_path,
+            ["merge", "--no-ff", "-m", f"chore: merge {source_branch} into {target_branch}", source_branch],
+        )
 
-        try:
-            self._run_git(
-                repo_path,
-                ["merge", "--no-ff", "-m", f"chore: merge {source_branch} into {target_branch}", source_branch],
-            )
-        except Exception:
-            try:
-                self._run_git(repo_path, ["merge", source_branch])
-            except Exception:
-                pass
+    def create_worktree(
+        self,
+        project_id: uuid.UUID,
+        repo_type: RepositoryType | str,
+        branch_name: str,
+        worktree_name: str | None = None,
+    ) -> str:
+        repo_path = Path(self.get_repository_path(project_id, repo_type))
+        if not (repo_path / ".git").exists():
+            raise GitOperationError(f"Cannot create worktree: '{repo_path}' is not an initialized Git repository.")
+        safe_name = (worktree_name or branch_name).replace("/", "_").replace("\\", "_")
+        wt_root = repo_path.parent / ".worktrees"
+        wt_root.mkdir(parents=True, exist_ok=True)
+        wt_path = (wt_root / safe_name).resolve()
+        if wt_path.exists():
+            raise GitOperationError(f"Worktree path already exists: {wt_path}")
+        self._run_git(repo_path, ["worktree", "add", "-b", branch_name, str(wt_path)])
+        return str(wt_path)
+
+    def remove_worktree(
+        self,
+        project_id: uuid.UUID,
+        repo_type: RepositoryType | str,
+        worktree_path: str | Path,
+        force: bool = True,
+    ) -> None:
+        repo_path = Path(self.get_repository_path(project_id, repo_type))
+        if not (repo_path / ".git").exists():
+            raise GitOperationError(f"Cannot remove worktree: '{repo_path}' is not an initialized Git repository.")
+        args = ["worktree", "remove"]
+        if force:
+            args.append("--force")
+        args.append(str(worktree_path))
+        self._run_git(repo_path, args)
+        self._run_git(repo_path, ["worktree", "prune"])
+
+    def list_worktrees(
+        self,
+        project_id: uuid.UUID,
+        repo_type: RepositoryType | str,
+    ) -> list[str]:
+        repo_path = Path(self.get_repository_path(project_id, repo_type))
+        if not (repo_path / ".git").exists():
+            return []
+        res = self._run_git(repo_path, ["worktree", "list", "--porcelain"])
+        paths: list[str] = []
+        for line in res.stdout.splitlines():
+            if line.startswith("worktree "):
+                paths.append(line.split("worktree ", 1)[1].strip())
+        return paths
 
     def commit_changes(
         self,
@@ -294,27 +329,20 @@ class GitService(IGitService):
         repo_type: RepositoryType | str,
         message: str,
     ) -> str:
-
-        # Validate Conventional Commits format
-
         valid_prefixes = ("feat:", "fix:", "chore:", "docs:", "test:", "sec:", "refactor:")
-
         if not any(message.strip().startswith(p) for p in valid_prefixes):
             raise ValueError(
                 f"Commit message must follow Conventional Commits ({', '.join(valid_prefixes)}). Given: {message}"
             )
 
         repo_path = Path(self.get_repository_path(project_id, repo_type))
-
         if not (repo_path / ".git").exists():
-            return "FILE_SAVED"
+            raise GitOperationError(f"Cannot commit changes: '{repo_path}' is not an initialized Git repository.")
 
         self._run_git(repo_path, ["add", "."])
-
-        try:
+        status_res = self._run_git(repo_path, ["status", "--porcelain"])
+        if status_res.stdout.strip():
             self._run_git(repo_path, ["commit", "-m", message])
-        except Exception:
-            pass
 
         return self.get_current_commit_hash(project_id, repo_type)
 
@@ -323,15 +351,11 @@ class GitService(IGitService):
         project_id: uuid.UUID,
         repo_type: RepositoryType | str,
     ) -> str:
-
         repo_path = Path(self.get_repository_path(project_id, repo_type))
-
         if not (repo_path / ".git").exists():
-            return "FILE_SAVED"
-
+            raise GitOperationError(f"Cannot read commit hash: '{repo_path}' is not an initialized Git repository.")
         res = self._run_git(repo_path, ["rev-parse", "HEAD"])
-
-        return res.stdout.strip()
+        return str(res.stdout.strip())
 
     def create_release_manifest(
         self,
@@ -339,18 +363,72 @@ class GitService(IGitService):
         release_tag: str,
         test_run_id: uuid.UUID | None = None,
         security_scan_id: uuid.UUID | None = None,
+        workflow_run_id: uuid.UUID | None = None,
+        build_status: str = "NOT_RUN",
+        build_evidence: str | None = None,
+        qa_status: str = "NOT_RUN",
+        qa_bypass_reason: str | None = None,
+        security_status: str = "NOT_RUN",
+        security_bypass_reason: str | None = None,
+        approved_by: str | None = None,
+        qa_enabled: bool = True,
+        security_enabled: bool = True,
+        strict_evidence: bool = True,
     ) -> GitReleaseManifestORM:
-
-        # channel-app commit hash is mandatory
-
         channel_hash = self.get_current_commit_hash(project_id, RepositoryType.CHANNEL_APP)
+        if len(channel_hash) != 40 or not all(c in "0123456789abcdef" for c in channel_hash.lower()):
+            raise GitOperationError(
+                f"Invalid channel commit hash '{channel_hash}'; a genuine 40-character Git SHA is required."
+            )
 
-        # mock-vendor-api commit hash is optional (depends on whether Agent 2 was enabled)
+        if strict_evidence:
+            from src.infrastructure.db.models import SecurityScanORM, TestRunORM
+
+            if build_status != "PASSED" or not (build_evidence and build_evidence.strip()):
+                raise ValueError("Release manifest requires genuine PASSED build_status and non-empty build_evidence.")
+            if not (approved_by and approved_by.strip()):
+                raise ValueError("Release manifest requires human approver identity (approved_by).")
+            if qa_enabled:
+                if test_run_id is None:
+                    raise ValueError("Release manifest requires test_run_id when QA is enabled.")
+                test_run = self.db.query(TestRunORM).filter_by(id=test_run_id, project_id=project_id).first()
+                if not test_run:
+                    raise ValueError(f"QA test_run_id '{test_run_id}' does not exist for project '{project_id}'.")
+                if workflow_run_id is not None and test_run.workflow_run_id != workflow_run_id:
+                    raise ValueError(
+                        f"QA test_run_id '{test_run_id}' belongs to workflow '{test_run.workflow_run_id}', not current workflow '{workflow_run_id}'."
+                    )
+                if test_run.status != "PASSED" or test_run.failed_count > 0 or test_run.passed_count <= 0:
+                    raise ValueError(
+                        f"QA test run '{test_run_id}' is not PASSED (status={test_run.status}, passed={test_run.passed_count}, failed={test_run.failed_count})."
+                    )
+            else:
+                if not qa_status.upper().startswith("SKIPPED") or not (qa_bypass_reason and qa_bypass_reason.strip()):
+                    raise ValueError("Disabled QA requires qa_status='SKIPPED...' and non-empty qa_bypass_reason.")
+            if security_enabled:
+                if security_scan_id is None:
+                    raise ValueError("Release manifest requires security_scan_id when Security Reviewer is enabled.")
+                sec_scan = self.db.query(SecurityScanORM).filter_by(id=security_scan_id, project_id=project_id).first()
+                if not sec_scan:
+                    raise ValueError(f"Security scan '{security_scan_id}' does not exist for project '{project_id}'.")
+                if workflow_run_id is not None and sec_scan.workflow_run_id != workflow_run_id:
+                    raise ValueError(
+                        f"Security scan '{security_scan_id}' belongs to workflow '{sec_scan.workflow_run_id}', not current workflow '{workflow_run_id}'."
+                    )
+                if sec_scan.status != "PASSED":
+                    raise ValueError(
+                        f"Security scan '{security_scan_id}' is not PASSED (status={sec_scan.status})."
+                    )
+            else:
+                if not security_status.upper().startswith("SKIPPED") or not (
+                    security_bypass_reason and security_bypass_reason.strip()
+                ):
+                    raise ValueError(
+                        "Disabled Security requires security_status='SKIPPED...' and non-empty security_bypass_reason."
+                    )
 
         mock_hash = None
-
         mock_path = Path(self.get_repository_path(project_id, RepositoryType.MOCK_VENDOR_API))
-
         if (mock_path / ".git").exists():
             mock_hash = self.get_current_commit_hash(project_id, RepositoryType.MOCK_VENDOR_API)
 
@@ -361,12 +439,17 @@ class GitService(IGitService):
             mock_commit_hash=mock_hash,
             test_run_id=test_run_id,
             security_scan_id=security_scan_id,
+            build_status=build_status,
+            build_evidence=build_evidence,
+            qa_status=qa_status,
+            qa_bypass_reason=qa_bypass_reason,
+            security_status=security_status,
+            security_bypass_reason=security_bypass_reason,
+            approved_by=approved_by,
         )
 
         self.db.add(manifest)
-
         self.db.flush()
-
         return manifest
 
     def set_remote(
@@ -376,12 +459,18 @@ class GitService(IGitService):
         remote_url: str,
         remote_name: str = "origin",
     ) -> str:
+        from src.application.guardrails.high_risk_guard import HighRiskGuard
+
+        clean_url = remote_url.strip()
+        allowed, reason = HighRiskGuard.validate_git_remote_url(clean_url)
+        if not allowed:
+            raise GitOperationError(reason or f"Invalid remote URL: {clean_url}")
+
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
             self._run_git(repo_path, ["init"])
         remotes_res = self._run_git(repo_path, ["remote"])
         existing_remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
-        clean_url = remote_url.strip()
         if remote_name in existing_remotes:
             self._run_git(repo_path, ["remote", "set-url", remote_name, clean_url])
         else:
@@ -401,7 +490,7 @@ class GitService(IGitService):
             return True, res.stdout
         except subprocess.CalledProcessError as e:
             return False, e.stderr or e.stdout or str(e)
-        except Exception as e:
+        except (OSError, GitOperationError) as e:
             return False, str(e)
 
     def push_to_remote(
@@ -429,7 +518,7 @@ class GitService(IGitService):
                 self._run_git(repo_path, ["add", "-A"])
                 self._run_git(repo_path, ["commit", "-m", "feat: initial release implementation"])
                 self._run_git(repo_path, ["checkout", "-b", "develop"])
-            except Exception as e:
+            except (OSError, GitOperationError, subprocess.SubprocessError) as e:
                 return {
                     "success": False,
                     "remote_url": remote_url,
@@ -438,16 +527,23 @@ class GitService(IGitService):
                 }
         else:
             # Commit any uncommitted changes before pushing
-            try:
-                status_res = self._run_git(repo_path, ["status", "--porcelain"])
-                if status_res.stdout.strip():
-                    self._run_git(repo_path, ["add", "-A"])
-                    self._run_git(repo_path, ["commit", "-m", "feat: update release artifacts"])
-            except Exception:
-                pass
+            status_res = self._run_git(repo_path, ["status", "--porcelain"])
+            if status_res.stdout.strip():
+                self._run_git(repo_path, ["add", "-A"])
+                self._run_git(repo_path, ["commit", "-m", "feat: update release artifacts"])
 
-        # Ensure clean remote URL format
+        # Ensure clean remote URL format and enforce SSRF/scheme validation
+        from src.application.guardrails.high_risk_guard import HighRiskGuard
+
         remote_url = remote_url.strip()
+        allowed, reason = HighRiskGuard.validate_git_remote_url(remote_url)
+        if not allowed:
+            return {
+                "success": False,
+                "remote_url": remote_url,
+                "branch": branch_name or "develop",
+                "error": reason or f"Invalid remote URL: {remote_url}",
+            }
 
         # Check existing remotes
         remotes_res = self._run_git(repo_path, ["remote"])
@@ -459,13 +555,10 @@ class GitService(IGitService):
             self._run_git(repo_path, ["remote", "add", "origin", remote_url])
 
         if self.db:
-            try:
-                proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
-                if proj and getattr(proj, "git_remote_url", None) != remote_url:
-                    proj.git_remote_url = remote_url
-                    self.db.commit()
-            except Exception:
-                pass
+            proj = self.db.query(ProjectORM).filter_by(id=project_id).first()
+            if proj and getattr(proj, "git_remote_url", None) != remote_url:
+                proj.git_remote_url = remote_url
+                self.db.commit()
 
         # Get current branch if not specified
         if not branch_name:
@@ -483,8 +576,8 @@ class GitService(IGitService):
                 "output": output.strip(),
             }
 
-        except subprocess.CalledProcessError as e:
-            err_msg = e.stderr or e.stdout or str(e)
+        except (GitOperationError, subprocess.CalledProcessError) as e:
+            err_msg = getattr(e, "stderr", None) or getattr(e, "stdout", None) or str(e)
 
             return {
                 "success": False,
@@ -511,32 +604,35 @@ class GitService(IGitService):
             ":(exclude)__pycache__",
         ]
 
+        # Check if HEAD~1 exists before diffing against it
+        has_parent = True
         try:
-            res = self._run_git(repo_path, ["diff", "HEAD~1", "HEAD", "--", ".", *exclude_args])
-            if not res.stdout.strip():
-                res = self._run_git(repo_path, ["diff", "--", ".", *exclude_args])
+            self._run_git(repo_path, ["rev-parse", "--verify", "HEAD~1"])
+        except GitOperationError:
+            has_parent = False
 
-            clean_lines = [
-                line for line in res.stdout.splitlines()
-                if not line.startswith("Binary files ")
-            ]
-            return "\n".join(clean_lines).strip()
-        except Exception:
-            return ""
+        if has_parent:
+            res = self._run_git(repo_path, ["diff", "HEAD~1", "HEAD", "--", ".", *exclude_args])
+        else:
+            res = self._run_git(repo_path, ["diff", "--", ".", *exclude_args])
+        if not res.stdout.strip():
+            res = self._run_git(repo_path, ["diff", "--", ".", *exclude_args])
+
+        clean_lines = [
+            line for line in res.stdout.splitlines()
+            if not line.startswith("Binary files ")
+        ]
+        return "\n".join(clean_lines).strip()
 
     def get_all_branches(self, project_id: uuid.UUID, repo_type: RepositoryType | str) -> list[str]:
         repo_path = Path(self.get_repository_path(project_id, repo_type))
         if not (repo_path / ".git").exists():
             return []
 
-        try:
-            res = self._run_git(repo_path, ["branch", "--list"])
-            branches = [
-                b.strip().lstrip("* ").strip() for b in res.stdout.splitlines() if b.strip()
-            ]
-            return branches
-        except Exception:
-            return []
+        res = self._run_git(repo_path, ["branch", "--list"])
+        return [
+            b.strip().lstrip("* ").strip() for b in res.stdout.splitlines() if b.strip()
+        ]
 
     def get_current_branch(
         self, project_id: uuid.UUID, repo_type: RepositoryType | str
@@ -545,9 +641,6 @@ class GitService(IGitService):
         if not (repo_path / ".git").exists():
             return None
 
-        try:
-            res = self._run_git(repo_path, ["branch", "--show-current"])
-            cur = res.stdout.strip()
-            return cur if cur else None
-        except Exception:
-            return None
+        res = self._run_git(repo_path, ["branch", "--show-current"])
+        cur = res.stdout.strip()
+        return cur if cur else None

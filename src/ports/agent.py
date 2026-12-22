@@ -1,5 +1,6 @@
 import uuid
 from typing import Any, Protocol, runtime_checkable
+
 from pydantic import BaseModel, Field
 
 from src.domain.enums import AgentType

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
@@ -184,14 +183,14 @@ def load_workspace_context(
         if srs_path.exists():
             try:
                 srs_text = srs_path.read_text(encoding="utf-8")[:28000]
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read SRS file %s: %s", srs_path, exc)
 
         if tdd_path.exists():
             try:
                 tdd_text = tdd_path.read_text(encoding="utf-8")[:12000]
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read TDD file %s: %s", tdd_path, exc)
 
         if proj_ws.exists():
             for p in sorted(proj_ws.rglob("*")):
@@ -309,7 +308,7 @@ class ConversationalBrain:
 
             try:
                 history = fetch_conversation_history(db, project.id, max_turns=16, max_content_chars=2500)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - history fetch is best-effort
                 logger.warning(f"Failed to fetch conversation history for ConversationalBrain: {exc}")
 
         messages: list[LLMMessage] = [LLMMessage(role="system", content=system_prompt)]

@@ -7,7 +7,7 @@
 | **Phase 0** | Governance, Docs & Skills Setup | `AGENTS.md`, `.agents/rules/` (5 rules), `.agents/skills/` (8 skills), `docs/` (11 specs) | 100% documentation coverage, approval protocol defined |
 | **Phase 1** | Foundation & Database Engine | FastAPI app, SQL Server connection, SQLAlchemy 2.x models, Alembic migrations | `alembic upgrade head` passes on local SQL Server, CRUD tests pass |
 | **Phase 2** | LLM Gateway & Provider Adapters | `ILLMGateway`, Ollama adapter (`dobai-ollama:11434`), LiteLLM adapters, token tracker | Live ping to local Ollama (`qwen2.5:3b`) & cloud models; token audit |
-| **Phase 3** | Git & Docker Sandbox Infrastructure | `IGitManager` (dual-repo, worktrees), `ISandboxRunner` (Docker containers, isolation) | Clean git branch/worktree creation; Docker container build/run tests |
+| **Phase 3** | Git & Trusted Local Execution Infrastructure | `IGitService` (dual-repo, real `git worktree` lifecycle), `ProjectProcessManager` (Trusted Local Execution) | Clean git branch/worktree creation; hardened local runner tests (`shell=False`, env scrub, timeout) |
 | **Phase 4** | Five Specialized AI Agents | Agent 1 (Doc/Defect), Agent 2 (Mock Dev), Agent 3 (Coding), Agent 4 (QA), Agent 5 (Sec) | Unit tests verifying agent prompts, tools, constraints, and isolation |
 | **Phase 5** | LangGraph Orchestration & Workflows | State graph, checkpointing to SQL Server, approval gates, defect remediation loop | End-to-end simulated workflow execution with pause/resume |
 | **Phase 6** | Next.js Chat & Monitoring Frontend | Next.js App Router, chat UI, file tree, log viewer, approval modals, metrics | Complete interactive UI connecting via SSE to FastAPI backend |
@@ -33,10 +33,10 @@
 - Agent 3 (Channel Dev) must be isolated from the `mock-vendor-api` repository.
 - Agent 5 (Security) must operate in strictly read-only mode with zero file-write permissions.
 
-### Gate 4: Sandboxed Code Execution
-- All generated code compilation and test execution must occur inside Docker containers.
-- Resource limits (memory max 2048MB, CPU max 2 cores) enforced on sandboxes.
-- Zero untrusted code execution directly on the host operating system.
+### Gate 4: Trusted Local Execution & Local Safety Controls (As-Built)
+- Generated code builds, tests, and local runtime processes run via `ProjectProcessManager.run_trusted_command()` with `shell=False`, strict timeouts, scrubbed environment secrets, workspace-root `cwd` confinement, and process-tree cleanup.
+- Docker container sandboxing and platform-level authentication/RBAC are explicitly out of scope for the current local single-user POC build. **Do not expose the platform publicly without adding an authentication layer.**
+- Explicit confirmation is enforced for project deletion (`?confirm=true`) and external Git push, and release manifests require current-run QA/Security/build/approval evidence.
 
 ### Gate 5: Step-by-Step Approval Protocol
 - Every development step undertaken by Antigravity must receive explicit human approval.

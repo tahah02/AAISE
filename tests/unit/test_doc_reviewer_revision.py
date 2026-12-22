@@ -1,8 +1,8 @@
 import shutil
 import tempfile
-import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -11,18 +11,18 @@ from src.application.agents.doc_reviewer import DocumentationReviewerAgent
 from src.application.orchestration.history_helper import fetch_conversation_history
 from src.domain.enums import AgentType, LLMProvider
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
+    AgentTaskORM,
+    Base,
     ConversationORM,
     MessageORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
 )
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext
-from src.ports.llm_gateway import ILLMGateway, LLMRequest, LLMResponse, TokenUsage, LLMMessage
+from src.ports.llm_gateway import LLMMessage, LLMResponse, TokenUsage
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ def revision_setup():
     session.add(conv)
     session.flush()
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     m1 = MessageORM(
         conversation_id=conv.id,
         sender_type="user",
@@ -104,7 +104,7 @@ def revision_setup():
 
 
 def test_history_extraction_for_agent1_context(revision_setup):
-    agent, context, session, _ = revision_setup
+    _agent, context, session, _ = revision_setup
 
     # 1. Verify history extraction for the active project
     history = fetch_conversation_history(session, context.project_id, max_turns=6)
@@ -116,7 +116,7 @@ def test_history_extraction_for_agent1_context(revision_setup):
 
 
 def test_base_requirements_retrieval_and_preservation(revision_setup):
-    agent, context, session, _ = revision_setup
+    _agent, context, session, _ = revision_setup
 
     # 2. Verify base requirements are resolved from project description or earliest message
     proj = session.query(ProjectORM).filter_by(id=context.project_id).first()

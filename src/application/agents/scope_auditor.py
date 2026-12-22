@@ -183,10 +183,12 @@ def audit_code_against_tdd(workspace_path: str | Path) -> dict[str, Any]:
 
     coverage_ratio = len(matched) / len(expected_routes) if expected_routes else 1.0
     penalty = min(25, len(extra) * 5)
-    score = max(0, min(100, int(round(coverage_ratio * 100)) - penalty))
+    score = max(0, min(100, round(coverage_ratio * 100) - penalty))
     status = "PASSED" if (not missing and not extra) else "DRIFT_DETECTED"
 
-    fmt = lambda items: [f"{m} {p}" for m, p in items]
+    def _fmt(items: list[tuple[str, str]]) -> list[str]:
+        return [f"{m} {p}" for m, p in items]
+
     md_lines = [
         "",
         "#### Red Team 3: Business Logic & Scope Diff Audit",
@@ -194,17 +196,17 @@ def audit_code_against_tdd(workspace_path: str | Path) -> dict[str, Any]:
         f"- **TDD Route Coverage**: `{len(matched)}/{len(expected_routes)}` matched",
     ]
     if missing:
-        md_lines.append(f"- **Missing TDD Routes**: {', '.join(f'`{x}`' for x in fmt(missing)[:8])}")
+        md_lines.append(f"- **Missing TDD Routes**: {', '.join(f'`{x}`' for x in _fmt(missing)[:8])}")
     if extra:
-        md_lines.append(f"- **Out-of-Scope Extra Routes**: {', '.join(f'`{x}`' for x in fmt(extra)[:8])}")
+        md_lines.append(f"- **Out-of-Scope Extra Routes**: {', '.join(f'`{x}`' for x in _fmt(extra)[:8])}")
 
     return {
         "status": status,
         "score": score,
         "repos_audited": repos_audited,
         "expected_count": len(expected_routes),
-        "matched_routes": fmt(matched),
-        "missing_routes": fmt(missing),
-        "extra_routes": fmt(extra),
+        "matched_routes": _fmt(matched),
+        "missing_routes": _fmt(missing),
+        "extra_routes": _fmt(extra),
         "markdown_summary": "\n".join(md_lines),
     }

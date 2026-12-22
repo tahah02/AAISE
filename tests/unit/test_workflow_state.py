@@ -1,10 +1,11 @@
 import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.workflow_state import WorkflowState
-from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM, WorkflowCheckpointORM
+from src.infrastructure.db.models import Base, ProjectORM, WorkflowRunORM
 from src.infrastructure.orchestration.checkpointer import WorkflowCheckpointService
 
 

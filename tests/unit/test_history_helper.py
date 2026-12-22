@@ -1,12 +1,12 @@
 import json
-import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.infrastructure.db.models import Base, ProjectORM, ConversationORM, MessageORM
 from src.application.orchestration.history_helper import fetch_conversation_history
+from src.infrastructure.db.models import Base, ConversationORM, MessageORM, ProjectORM
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def test_empty_conversation_history(db_session):
 
 def test_fetch_conversation_history_chronological_and_roles(db_session):
     session, project, conv = db_session
-    base_time = datetime.now(timezone.utc)
+    base_time = datetime.now(UTC)
 
     m1 = MessageORM(
         conversation_id=conv.id,
@@ -72,7 +72,7 @@ def test_fetch_conversation_history_chronological_and_roles(db_session):
 
 def test_fetch_conversation_history_filters_approval_cards_and_transient(db_session):
     session, project, conv = db_session
-    base_time = datetime.now(timezone.utc)
+    base_time = datetime.now(UTC)
 
     m1 = MessageORM(
         conversation_id=conv.id,
@@ -111,7 +111,7 @@ def test_fetch_conversation_history_filters_approval_cards_and_transient(db_sess
 
 def test_fetch_conversation_history_truncates_long_assistant_content(db_session):
     session, project, conv = db_session
-    base_time = datetime.now(timezone.utc)
+    base_time = datetime.now(UTC)
 
     long_text = "A" * 2000
     m1 = MessageORM(

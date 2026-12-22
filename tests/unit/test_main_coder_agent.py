@@ -1,19 +1,20 @@
 import json
 import shutil
 import tempfile
-import pytest
 from pathlib import Path
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.application.agents.main_coder import MainCodingAgent, get_coder_prompt_for_framework
 from src.domain.enums import AgentType, LLMProvider, RepositoryType
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
+    AgentTaskORM,
+    Base,
+    ProjectAgentConfigORM,
+    ProjectORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -324,8 +325,10 @@ async def test_main_coder_multi_stage_self_healing_resolves_app_then_test_projec
         if build_step == 2:
             return (
                 False,
-                "channel-app.Tests/UnitTests.cs(43,17): error CS0117: 'AddBeneficiaryRequest' does not contain a definition for 'Email'\n"
-                "channel-app.Tests/UnitTests.cs(77,13): error CS1061: 'bool' does not contain a definition for 'GetAwaiter'",
+                (
+                    "channel-app.Tests/UnitTests.cs(43,17): error CS0117: 'AddBeneficiaryRequest' does not contain a definition for 'Email'\n"
+                    "channel-app.Tests/UnitTests.cs(77,13): error CS1061: 'bool' does not contain a definition for 'GetAwaiter'"
+                ),
             )
         if build_step == 3:
             return False, "channel-app.Tests/UnitTests.cs(77,13): error CS1061: 'bool' does not contain a definition for 'GetAwaiter'"
@@ -426,6 +429,7 @@ async def test_main_coder_surgical_incremental_patch_preserves_untouched_files_a
 
 def test_main_coder_does_not_hardcode_delete_jobs_domain_files():
     import inspect
+
     from src.application.agents.main_coder import MainCodingAgent
 
     src = inspect.getsource(MainCodingAgent)

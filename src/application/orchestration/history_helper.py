@@ -1,6 +1,9 @@
 import json
 import uuid
+from typing import Literal
+
 from sqlalchemy.orm import Session
+
 from src.infrastructure.db.models import ConversationORM, MessageORM
 from src.ports.llm_gateway import LLMMessage
 
@@ -35,16 +38,15 @@ def fetch_conversation_history(
                 meta = json.loads(msg.metadata_json)
                 if meta.get("isApprovalCard") or meta.get("approvalRequired"):
                     continue
-            except Exception:
-                pass
+            except (json.JSONDecodeError, TypeError, ValueError):
+                meta = {}
 
         if (
-            content.startswith("Analyzing requested changes for")
-            or content.startswith("Workflow Execution Error:")
+            content.startswith(("Analyzing requested changes for", "Workflow Execution Error:"))
         ):
             continue
 
-        role = "user" if msg.sender_type.lower() == "user" else "assistant"
+        role: Literal["user", "assistant"] = "user" if msg.sender_type.lower() == "user" else "assistant"
 
         if len(content) > max_content_chars and role == "assistant":
             content = content[:max_content_chars].rstrip() + "\n...[truncated for brevity]..."

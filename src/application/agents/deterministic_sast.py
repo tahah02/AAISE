@@ -1,7 +1,6 @@
 import re
 from typing import Any
 
-
 _SAFE_SECRET_VALUES = {
     "", "none", "null", "changeme", "change_me", "your_secret_here",
     "your_api_key", "replace_me", "placeholder", "dummy", "example",
@@ -141,7 +140,7 @@ def _is_test_file(file_path: str) -> bool:
 
 def _detect_repo_label(file_path: str) -> str:
     norm = file_path.lower().replace("\\", "/")
-    if norm.startswith("mock-vendor-api/") or norm.startswith("mock_vendor_api/"):
+    if norm.startswith(("mock-vendor-api/", "mock_vendor_api/")):
         return "MOCK_VENDOR_API"
     return "CHANNEL_APP"
 

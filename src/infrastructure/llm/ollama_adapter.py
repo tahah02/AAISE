@@ -1,7 +1,6 @@
 import asyncio
-import json
 import time
-from typing import Any
+from typing import Any, Literal, cast
 
 import httpx
 
@@ -19,7 +18,6 @@ from src.ports.llm_gateway import (
     LLMRequest,
     LLMResponse,
     TokenUsage,
-    ToolCall,
 )
 
 
@@ -125,7 +123,10 @@ class OllamaAdapter(ILLMGateway):
                                 estimated_cost_usd=0.0,
                             ),
                             latency_ms=latency_ms,
-                            finish_reason=finish_reason,
+                            finish_reason=cast(
+                                Literal["stop", "tool_calls", "length", "error"],
+                                finish_reason if finish_reason in ("stop", "tool_calls", "length", "error") else "stop",
+                            ),
                         )
 
                     if resp.status_code == 404:

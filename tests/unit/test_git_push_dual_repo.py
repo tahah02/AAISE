@@ -1,12 +1,13 @@
 import uuid
 from unittest.mock import MagicMock, patch
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.infrastructure.db.models import Base, ProjectORM
-from src.domain.enums import RepositoryType
 from src.api.routes.workflow import handle_git_push_intent
+from src.domain.enums import RepositoryType
+from src.infrastructure.db.models import Base, ProjectORM
 
 
 @pytest.fixture

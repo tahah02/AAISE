@@ -59,7 +59,7 @@ async def run_chaos_probes(
                     else f"Server crashed or accepted malformed JSON (HTTP {resp.status_code}, expected 4xx)."
                 ),
             })
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError) as exc:
             results.append({
                 "test_key": "CHAOS-01",
                 "test_name": "Chaos: Malformed JSON Resilience",
@@ -104,7 +104,7 @@ async def run_chaos_probes(
                     else f"Unhandled 5xx crash on invalid resource ID (HTTP {resp.status_code})."
                 ),
             })
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError) as exc:
             results.append({
                 "test_key": "CHAOS-02",
                 "test_name": "Chaos: Invalid Resource ID Boundary",

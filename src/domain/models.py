@@ -1,25 +1,25 @@
-from datetime import datetime, timezone
-from typing import Any
 import uuid
+from datetime import UTC, datetime
+from typing import Any
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.enums import (
-    ProjectStatus,
-    TargetLanguage,
     AgentType,
-    TaskStatus,
     ApprovalGateType,
     ApprovalStatus,
     MessageSenderType,
-    Severity,
-    TestCaseCategory,
+    ProjectStatus,
     RepositoryType,
+    Severity,
+    TargetLanguage,
+    TaskStatus,
+    TestCaseCategory,
 )
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class DomainEntity(BaseModel):

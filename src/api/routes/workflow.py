@@ -1,19 +1,11 @@
-from src.application.chat.chat_service import save_chat_message
-
-import re
-import logging
-
 import asyncio
-
-import io
-
 import json
-
+import logging
+import re
 import uuid
-
+from collections.abc import AsyncGenerator
 from pathlib import Path
-
-from typing import Any, AsyncGenerator
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -23,72 +15,58 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     status,
 )
-
 from fastapi.responses import StreamingResponse
-
 from pydantic import BaseModel, Field
-
 from sqlalchemy.orm import Session
 
-import pdfplumber
-
+from src.application.chat.chat_service import save_chat_message
 from src.application.orchestration.orchestrator_service import OrchestratorService
-
 from src.domain.enums import AgentType, ProjectStatus, RepositoryType
-
-from src.ports.llm_gateway import LLMRequest, LLMMessage
+from src.ports.llm_gateway import LLMMessage, LLMRequest
 
 logger = logging.getLogger(__name__)
 
+from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
+from src.domain.workspace_utils import ensure_project_workspace, resolve_project_workspace
 from src.infrastructure.db.models import (
     HumanApprovalORM,
     ProjectFileORM,
     ProjectORM,
     WorkflowRunORM,
 )
-
 from src.infrastructure.db.session import SessionLocal, get_db
-
-from src.infrastructure.git.git_service import GitService
 from src.infrastructure.execution.process_manager import ProjectProcessManager
-
+from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-
 from src.infrastructure.llm.token_tracker import TokenTrackerService
-
 from src.infrastructure.orchestration.approval_engine import ApprovalEngine
-from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
-from src.domain.workspace_utils import ensure_project_workspace, resolve_project_workspace
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
-from src.application.routing.supervisor import is_explicit_gate_button
 from src.application.routing.intent_classifier import (
-    GREETING_WORDS,
-    TECHNICAL_KEYWORDS,
-    CONTINUATION_WORDS,
+    FRAMEWORK_CLARIFICATION_PROMPT,  # noqa: F401
     GIT_URL_REGEX,
     RUN_PROJECT_PATTERNS,
     STOP_PROJECT_PATTERNS,
-    FRAMEWORK_CLARIFICATION_PROMPT,
+    analyze_requirement_gaps_for_discovery_llm,
     build_clarification_prompt,
+    check_is_answering_clarification,
+    check_is_answering_discovery,
     classify_user_intent_semantic,
     clean_git_url,
-    is_conversational_or_greeting,
-    extract_text_from_file,
     detect_target_framework,
-    is_client_extension_intent,
-    is_qa_explanation_query,
-    is_explicit_build_command,
+    extract_text_from_file,
     is_clarification_required,
-    check_is_answering_clarification,
-    analyze_requirement_gaps_for_discovery,
-    analyze_requirement_gaps_for_discovery_llm,
-    check_is_answering_discovery,
+    is_client_extension_intent,  # noqa: F401
+    is_conversational_or_greeting,
+    is_explicit_build_command,  # noqa: F401
+    is_qa_explanation_query,
 )
+from src.application.routing.supervisor import is_explicit_gate_button
 
 _clean_git_url = clean_git_url
 
@@ -145,7 +123,7 @@ def get_orchestrator(db: Session = Depends(get_db)) -> OrchestratorService:
     return OrchestratorService(db=db, resolver=resolver, git_service=git_service, tracker=tracker)
 
 
-ACTIVE_WORKFLOW_TASKS: dict[uuid.UUID, asyncio.Task] = {}
+ACTIVE_WORKFLOW_TASKS: dict[uuid.UUID, asyncio.Task[Any]] = {}
 
 
 async def _run_orchestrator_job(
@@ -153,7 +131,7 @@ async def _run_orchestrator_job(
     requirement: str,
     run_id: uuid.UUID | None = None,
     target_agent: str | None = None,
-):
+) -> None:
     current_t = asyncio.current_task()
     if run_id and current_t:
         ACTIVE_WORKFLOW_TASKS[run_id] = current_t
@@ -188,10 +166,10 @@ async def _run_orchestrator_job(
                 if r:
                     r.status = "CANCELLED"
                     db.commit()
-        except Exception:
-            pass
-    except Exception as e:
-        print(f"Background orchestrator failed: {e}")
+        except Exception as cancel_exc:  # noqa: BLE001 - cancel DB persistence best-effort
+            logger.warning("Could not persist CANCELLED status: %s", cancel_exc)
+    except Exception as e:  # noqa: BLE001 - top-level background task error boundary
+        logger.error("Background orchestrator failed: %s", e)
 
         try:
             if run_id:
@@ -199,14 +177,14 @@ async def _run_orchestrator_job(
                 if r and r.status == "RUNNING":
                     r.status = "FAILED"
                     db.commit()
-        except Exception:
-            pass
+        except Exception as db_exc:  # noqa: BLE001 - error status persistence best-effort
+            logger.warning("Could not persist FAILED status: %s", db_exc)
 
         try:
             save_chat_message(db, project_id, "assistant", f"Workflow Execution Error: {e}")
 
-        except Exception:
-            pass
+        except Exception as chat_exc:  # noqa: BLE001 - error chat persistence best-effort
+            logger.warning("Could not persist workflow error chat message: %s", chat_exc)
 
     finally:
         if run_id and run_id in ACTIVE_WORKFLOW_TASKS:
@@ -258,7 +236,7 @@ def handle_git_push_intent(
             return True
         try:
             return any(f for f in p.iterdir() if f.name not in (".git", ".gitignore", "README.md"))
-        except Exception:
+        except OSError:
             return False
 
     has_channel = _repo_has_content(channel_repo_path)
@@ -597,7 +575,7 @@ def handle_project_execution_intent(
             is_greeting=True,
             assistant_reply=reply,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - chat launch command reports any launch failure cleanly
         reply = f"### Error Launching Project\n\nFailed to start `{subsystem}`: {e}"
         save_chat_message(db, project.id, "user", user_requirement)
         save_chat_message(db, project.id, "assistant", reply)
@@ -658,7 +636,7 @@ def _build_live_qa_context_sections(
             ]
             if defect_lines:
                 sections.append("### Latest Open QA Defects:\n" + "\n".join(defect_lines))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - defect context for Q&A is best-effort
         logger.warning(f"Failed to load open defects for Q&A context: {exc}")
 
     return sections
@@ -703,8 +681,8 @@ async def handle_qa_explanation_intent(
                 try:
                     srs_text = sp.read_text(encoding="utf-8")[:150000]
                     break
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read SRS file %s: %s", sp, exc)
 
         possible_tdd_paths = [
             proj_ws / "docs" / "TECHNICAL_DESIGN.md",
@@ -719,8 +697,8 @@ async def handle_qa_explanation_intent(
                 try:
                     context_text = p.read_text(encoding="utf-8")[:40000]
                     break
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read TDD file %s: %s", p, exc)
 
         if not context_text:
             for spec_p in [
@@ -731,8 +709,8 @@ async def handle_qa_explanation_intent(
                     try:
                         context_text = spec_p.read_text(encoding="utf-8")[:25000]
                         break
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Could not read test spec %s: %s", spec_p, exc)
 
     proj_name = project.name if project else "General Software Project"
     target_fw = project.target_framework if project else "FastAPI / Clean Architecture"
@@ -760,7 +738,7 @@ async def handle_qa_explanation_intent(
     if project:
         try:
             conv_history = fetch_conversation_history(db, project.id, max_turns=10, max_content_chars=2000)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - history lookup is best-effort
             logger.warning(f"Failed to fetch conversation history for Q&A: {e}")
 
     persona_map = {
@@ -812,8 +790,7 @@ async def handle_qa_explanation_intent(
         LLMMessage(role="system", content=system_instructions),
     ]
 
-    for h_msg in conv_history:
-        llm_messages.append(h_msg)
+    llm_messages.extend(conv_history)
 
     llm_messages.append(LLMMessage(role="user", content=user_text))
 
@@ -864,7 +841,7 @@ async def handle_qa_explanation_intent(
             assistant_reply=reply,
         )
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - Q&A fallback reply on LLM/provider error
         logger.error(f"Error handling Q&A query: {e}")
         doc_note = (
             "I reviewed your attached specifications document. Please let me know if you would like me to clarify specific sections, or type `build` to begin implementation."
@@ -932,8 +909,10 @@ def _check_solo_prerequisites(
     if solo_agent == "agent2" and not tdd_exists and not has_attached_docs:
         return (
             False,
-            "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) was found for this project yet.\n\n"
-            "Run **Agent 1 (Doc Reviewer)** first to generate the TDD and vendor API contracts, or attach an SRS document.",
+            (
+                "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) was found for this project yet.\n\n"
+                "Run **Agent 1 (Doc Reviewer)** first to generate the TDD and vendor API contracts, or attach an SRS document."
+            ),
             [
                 {
                     "agentId": "agent1",
@@ -946,8 +925,10 @@ def _check_solo_prerequisites(
     if solo_agent == "agent3" and not tdd_exists and not has_code and not has_attached_docs:
         return (
             False,
-            "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) or existing codebase was found in `channel-app`.\n\n"
-            "Run **Agent 1 (Doc Reviewer)** first to generate specifications, or upload an existing project ZIP.",
+            (
+                "No Technical Design Document (`docs/TECHNICAL_DESIGN.md`) or existing codebase was found in `channel-app`.\n\n"
+                "Run **Agent 1 (Doc Reviewer)** first to generate specifications, or upload an existing project ZIP."
+            ),
             [
                 {
                     "agentId": "agent1",
@@ -960,8 +941,10 @@ def _check_solo_prerequisites(
     if solo_agent == "agent4" and not has_code:
         return (
             False,
-            "No runnable application code was found in `channel-app` to execute black-box QA tests.\n\n"
-            "Run **Agent 3 (Main Coder)** first to synthesize and build the application.",
+            (
+                "No runnable application code was found in `channel-app` to execute black-box QA tests.\n\n"
+                "Run **Agent 3 (Main Coder)** first to synthesize and build the application."
+            ),
             [
                 {
                     "agentId": "agent3",
@@ -979,7 +962,7 @@ async def start_workflow_endpoint(
     req: StartWorkflowRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-):
+) -> Any:
     cleaned = req.user_requirement.strip().lower().rstrip("!.,?")
 
     # 1. Resolve Project
@@ -1027,11 +1010,7 @@ async def start_workflow_endpoint(
     if project:
         from src.infrastructure.db.models import ConversationORM, MessageORM
         conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
-        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
-            has_active_context = True
-        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists():
-            has_active_context = True
-        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "TECHNICAL_DESIGN.md").exists():
+        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0 or (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists() or (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "TECHNICAL_DESIGN.md").exists():
             has_active_context = True
 
     guardrail = PreLLMGuardrailService.get_instance()
@@ -1040,7 +1019,11 @@ async def start_workflow_endpoint(
         project_name=active_project_name,
         has_active_context=has_active_context,
     )
-    if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+    if guardrail_result.passed:
+        sem_inj = await guardrail.evaluate_semantic_injection(guardrail_result.sanitized_text)
+        if not sem_inj.passed:
+            guardrail_result = sem_inj
+    elif guardrail_result.rejection_category == "OUT_OF_SCOPE":
         guardrail_result = await guardrail.evaluate_semantic_scope(
             guardrail_result, db=db, project_id=project.id if project else None
         )
@@ -1393,8 +1376,8 @@ async def start_workflow_endpoint(
             if srs_file.exists():
                 try:
                     srs_on_disk = srs_file.read_text(encoding="utf-8")[:150000]
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Could not read SRS on disk %s: %s", srs_file, exc)
             discovery_msg = await analyze_requirement_gaps_for_discovery_llm(
                 req.user_requirement,
                 srs_text=srs_on_disk,
@@ -1558,15 +1541,39 @@ async def start_workflow_multipart_endpoint(
     target_agent: str | None = Form(None),
     files: list[UploadFile] = File(None),
     db: Session = Depends(get_db),
-):
+) -> Any:
 
     extracted_docs: list[str] = []
     uploaded_zips: list[tuple[str, bytes]] = []
 
+    MAX_SINGLE_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
+    MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024   # 25 MB per request
+    UPLOAD_CHUNK_BYTES = 64 * 1024
+    total_upload_bytes = 0
+
     if files:
         for f in files:
-            content = await f.read()
             fname = f.filename or "document"
+            chunks: list[bytes] = []
+            file_size = 0
+            while True:
+                chunk = await f.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                file_size += len(chunk)
+                total_upload_bytes += len(chunk)
+                if file_size > MAX_SINGLE_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file '{fname}' exceeds the maximum allowed size of 10 MB.",
+                    )
+                if total_upload_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Total uploaded payload exceeds the maximum allowed size of 25 MB.",
+                    )
+                chunks.append(chunk)
+            content = b"".join(chunks)
             if fname.lower().endswith(".zip"):
                 uploaded_zips.append((fname, content))
             else:
@@ -1629,7 +1636,7 @@ async def start_workflow_multipart_endpoint(
                 total_extracted.extend(ext_paths)
                 if fw and not zip_fw:
                     zip_fw = fw
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - zip extraction error logged and skipped
                 logger.warning(f"Failed to extract uploaded zip {zname}: {exc}")
         if zip_fw:
             detected_framework = zip_fw
@@ -1648,6 +1655,10 @@ async def start_workflow_multipart_endpoint(
     guardrail = PreLLMGuardrailService.get_instance()
     if docs_block:
         doc_guard = guardrail.evaluate_document(docs_block)
+        if doc_guard.passed:
+            sem_doc = await guardrail.evaluate_semantic_injection(doc_guard.sanitized_text)
+            if not sem_doc.passed:
+                doc_guard = sem_doc
         if not doc_guard.passed:
             save_chat_message(db, project.id, "user", user_prompt or "Uploaded specification document")
             save_chat_message(
@@ -1673,7 +1684,7 @@ async def start_workflow_multipart_endpoint(
             srs_dir.mkdir(parents=True, exist_ok=True)
             srs_path = srs_dir / "SRS.md"
             srs_path.write_text(docs_block, encoding="utf-8")
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Failed to persist SRS document to disk: {e}")
 
     # Check if user is replying to a framework clarification question
@@ -1687,9 +1698,7 @@ async def start_workflow_multipart_endpoint(
     if project:
         from src.infrastructure.db.models import ConversationORM, MessageORM
         conv = db.query(ConversationORM).filter_by(project_id=project.id).first()
-        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0:
-            has_active_context = True
-        elif (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists():
+        if conv and db.query(MessageORM).filter_by(conversation_id=conv.id).count() > 0 or (resolve_project_workspace(project.id, project_name=project.name, db=db) / "docs" / "SRS.md").exists():
             has_active_context = True
 
     if user_prompt:
@@ -1700,7 +1709,11 @@ async def start_workflow_multipart_endpoint(
             has_active_context=has_active_context,
             redact_pii=True,
         )
-        if not guardrail_result.passed and guardrail_result.rejection_category == "OUT_OF_SCOPE":
+        if guardrail_result.passed:
+            sem_user = await guardrail.evaluate_semantic_injection(guardrail_result.sanitized_text)
+            if not sem_user.passed:
+                guardrail_result = sem_user
+        elif guardrail_result.rejection_category == "OUT_OF_SCOPE":
             guardrail_result = await guardrail.evaluate_semantic_scope(
                 guardrail_result, db=db, project_id=project.id
             )
@@ -1785,9 +1798,12 @@ async def start_workflow_multipart_endpoint(
                 assistant_reply=boundary_res.refusal_message,
             )
 
-    if not is_answering:
+    if (
+        not is_answering
+        and not uploaded_zips
+        and not is_explicit_gate_button(user_prompt or full_requirement)
+    ):
         # Pure LLM Conversational Supervisor for Unified & Modular SRS/BRD uploads
-        if not uploaded_zips and not is_explicit_gate_button(user_prompt or full_requirement):
             from src.application.routing.supervisor import evaluate_with_supervisor
 
             sup_mp = await evaluate_with_supervisor(
@@ -2138,7 +2154,7 @@ async def start_workflow_multipart_endpoint(
 
 
 @router.get("/{project_id}/artifacts")
-def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
 
     files = db.query(ProjectFileORM).filter_by(project_id=project_id).all()
 
@@ -2242,7 +2258,7 @@ def resolve_approval_endpoint(
     req: ResolveApprovalRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-):
+) -> Any:
 
     engine = ApprovalEngine(db=db)
 
@@ -2354,34 +2370,79 @@ def resolve_approval_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+TERMINAL_WORKFLOW_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "RELEASE_BLOCKED"})
+
+
 @router.get("/{run_id}/stream")
 async def stream_workflow_events(
     run_id: uuid.UUID,
+    request: Request,
+    poll_interval: float = 0.5,
+    max_seconds: float = 1200.0,
     db: Session = Depends(get_db),
-):
-
+) -> StreamingResponse:
     run = db.query(WorkflowRunORM).filter_by(id=run_id).first()
-
     if not run:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found.")
 
+    clamped_poll = max(0.05, min(float(poll_interval), 5.0))
+    clamped_max = max(0.2, min(float(max_seconds), 1800.0))
+
     async def event_generator() -> AsyncGenerator[str, None]:
+        started_at = asyncio.get_running_loop().time()
+        last_state: tuple[str, str] | None = None
+        emitted_approvals: set[str] = set()
+        heartbeat_counter = 0
 
-        yield f"data: {json.dumps({'event': 'phase_started', 'phase': run.current_phase, 'status': run.status})}\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
 
-        approval = (
-            db.query(HumanApprovalORM)
-            .filter_by(workflow_run_id=run.id, status="PENDING")
-            .order_by(HumanApprovalORM.requested_at.desc())
-            .first()
-        )
+            db.expire_all()
+            current_run = db.query(WorkflowRunORM).filter_by(id=run_id).first()
+            if not current_run:
+                yield f"data: {json.dumps({'event': 'stream_end', 'status': 'FAILED', 'phase': 'UNKNOWN', 'terminal': True, 'error': 'Workflow run no longer exists.'})}\n\n"
+                break
 
-        if approval:
-            yield f"data: {json.dumps({'event': 'approval_requested', 'approval_id': str(approval.id), 'gate_type': approval.gate_type})}\n\n"
+            cur_phase = str(current_run.current_phase or "INITIALIZING")
+            cur_status = str(current_run.status or "RUNNING").upper()
+            state_pair = (cur_phase, cur_status)
 
-        await asyncio.sleep(0.5)
+            if last_state is None:
+                yield f"data: {json.dumps({'event': 'phase_started', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status})}\n\n"
+                last_state = state_pair
+            elif state_pair != last_state:
+                yield f"data: {json.dumps({'event': 'phase_changed', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status})}\n\n"
+                last_state = state_pair
 
-        yield f"data: {json.dumps({'event': 'stream_end', 'status': 'connected'})}\n\n"
+            approval = (
+                db.query(HumanApprovalORM)
+                .filter_by(workflow_run_id=current_run.id, status="PENDING")
+                .order_by(HumanApprovalORM.requested_at.desc())
+                .first()
+            )
+            if approval and str(approval.id) not in emitted_approvals:
+                emitted_approvals.add(str(approval.id))
+                yield f"data: {json.dumps({'event': 'approval_requested', 'run_id': str(run_id), 'approval_id': str(approval.id), 'gate_type': approval.gate_type})}\n\n"
+
+            if cur_status in TERMINAL_WORKFLOW_STATUSES:
+                yield f"data: {json.dumps({'event': 'stream_end', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status, 'terminal': True})}\n\n"
+                break
+
+            if cur_status == "AWAITING_APPROVAL" or (approval is not None and cur_status != "RUNNING"):
+                yield f"data: {json.dumps({'event': 'stream_end', 'run_id': str(run_id), 'phase': cur_phase, 'status': 'AWAITING_APPROVAL', 'terminal': True})}\n\n"
+                break
+
+            elapsed = asyncio.get_running_loop().time() - started_at
+            if elapsed >= clamped_max:
+                yield f"data: {json.dumps({'event': 'stream_timeout', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status, 'terminal': False})}\n\n"
+                break
+
+            heartbeat_counter += 1
+            if heartbeat_counter % 10 == 0:
+                yield f"data: {json.dumps({'event': 'heartbeat', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status})}\n\n"
+
+            await asyncio.sleep(clamped_poll)
 
     return StreamingResponse(
         event_generator(),
@@ -2398,7 +2459,7 @@ async def stream_workflow_events(
 async def cancel_workflow_run(
     run_id: uuid.UUID,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     print("[DEBUG CANCEL] 1. Enter cancel_workflow_run", flush=True)
     run = db.query(WorkflowRunORM).filter_by(id=run_id).first()
     print("[DEBUG CANCEL] 2. Queried run:", run, flush=True)
@@ -2424,7 +2485,7 @@ async def cancel_workflow_run(
         pm.stop_project(run.project_id, "channel-app")
         print("[DEBUG CANCEL] 6. Stopping project mock-vendor-api", flush=True)
         pm.stop_project(run.project_id, "mock-vendor-api")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - process cleanup during cancel is best-effort
         logger.warning(f"Error terminating project processes during cancel: {e}")
     print("[DEBUG CANCEL] 7. Project processes stopped", flush=True)
 
@@ -2450,7 +2511,7 @@ async def cancel_workflow_run(
 async def cancel_workflow_for_project(
     project_id: uuid.UUID = Query(...),
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     run = (
         db.query(WorkflowRunORM)
         .filter_by(project_id=project_id)
@@ -2475,7 +2536,7 @@ async def cancel_workflow_for_project(
         pm = ProjectProcessManager.get_instance()
         pm.stop_project(project_id, "channel-app")
         pm.stop_project(project_id, "mock-vendor-api")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - process cleanup during cancel is best-effort
         logger.warning(f"Error terminating project processes during cancel: {e}")
 
     # 3. Guard against duplicate stopped messages

@@ -99,3 +99,15 @@ class TestStatus(str, Enum):
 class RepositoryType(str, Enum):
     MOCK_VENDOR_API = "MOCK_VENDOR_API"
     CHANNEL_APP = "CHANNEL_APP"
+
+
+class SandboxRuntime(str, Enum):
+    DOTNET = "dotnet"
+    PYTHON = "python"
+    NODE = "node"
+
+
+class SandboxPhase(str, Enum):
+    BUILD_TEST = "build_test"
+    DEPENDENCY_RESTORE = "dependency_restore"
+    QA_SERVICE = "qa_service"

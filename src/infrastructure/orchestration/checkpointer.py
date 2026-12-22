@@ -1,5 +1,7 @@
 import json
 import uuid
+from typing import cast
+
 from sqlalchemy.orm import Session
 
 from src.domain.workflow_state import WorkflowState
@@ -53,4 +55,4 @@ class WorkflowCheckpointService:
         )
         if not record:
             return None
-        return json.loads(record.state_data)
+        return cast(WorkflowState, json.loads(record.state_data))

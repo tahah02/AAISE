@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
-from typing import Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +45,7 @@ class LLMRequest(BaseModel):
     fallback_model: str | None = None
     fallback_provider: LLMProvider | None = None
     agent_key: str | None = None
+    workflow_run_id: str | None = None
 
 
 class TokenUsage(BaseModel):

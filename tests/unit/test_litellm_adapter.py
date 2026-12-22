@@ -1,13 +1,13 @@
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
-import pytest
+
 import litellm
+import pytest
 
 from src.domain.enums import LLMProvider
 from src.domain.exceptions import (
     LLMAuthError,
-    LLMError,
     LLMModelNotFoundError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -18,7 +18,6 @@ from src.ports.llm_gateway import (
     ILLMGateway,
     LLMMessage,
     LLMRequest,
-    ToolCall,
     ToolDefinition,
     ToolParameterSchema,
 )
@@ -67,14 +66,17 @@ def test_litellm_adapter_resolves_json_defaults():
     groq_def = adapter.get_default_model(LLMProvider.GROQ)
     openrouter_def = adapter.get_default_model(LLMProvider.OPENROUTER)
 
-    assert gemini_def in ("gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
-    assert groq_def == "openai/gpt-oss-120b"
-    assert openrouter_def == "openai/gpt-oss-120b"
+    assert gemini_def == settings.llm_config.providers[LLMProvider.GEMINI].default_model
+    assert groq_def == settings.llm_config.providers[LLMProvider.GROQ].default_model
+    assert openrouter_def == settings.llm_config.providers[LLMProvider.OPENROUTER].default_model
+    assert all(isinstance(m, str) and len(m) > 0 for m in (gemini_def, groq_def, openrouter_def))
 
 
 @pytest.mark.asyncio
 async def test_litellm_missing_api_key_raises_auth_error(monkeypatch):
     monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     adapter = LiteLLMAdapter()
     req = LLMRequest(
         provider=LLMProvider.GEMINI,
@@ -326,9 +328,10 @@ async def test_litellm_list_models_returns_configured_candidates():
     groq_models = await adapter.list_models(LLMProvider.GROQ)
     or_models = await adapter.list_models(LLMProvider.OPENROUTER)
 
-    assert "gemini-3.8-flash" in gemini_models
-    assert "openai/gpt-oss-120b" in groq_models
-    assert "openai/gpt-oss-120b" in or_models
+    assert gemini_models == settings.llm_config.providers[LLMProvider.GEMINI].available_models
+    assert groq_models == settings.llm_config.providers[LLMProvider.GROQ].available_models
+    assert or_models == settings.llm_config.providers[LLMProvider.OPENROUTER].available_models
+    assert len(gemini_models) > 0 and len(groq_models) > 0 and len(or_models) > 0
 
 
 @pytest.mark.asyncio

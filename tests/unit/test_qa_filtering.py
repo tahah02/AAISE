@@ -1,8 +1,6 @@
-import pytest
-from src.application.agents.qa_engineer import QAEngineerAgent
-from src.infrastructure.llm.provider_resolver import LLMProviderResolver
-from src.ports.llm_gateway import ILLMGateway, LLMRequest, LLMResponse, TokenUsage
 from src.domain.enums import LLMProvider
+from src.ports.llm_gateway import ILLMGateway, LLMRequest, LLMResponse, TokenUsage
+
 
 class DummyLLM(ILLMGateway):
     async def complete(self, request: LLMRequest) -> LLMResponse:

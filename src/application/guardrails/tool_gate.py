@@ -1,6 +1,7 @@
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
+from typing import Any
 
 from src.domain.enums import AgentType
 from src.ports.llm_gateway import ToolDefinition
@@ -99,6 +100,15 @@ class ToolGatePolicy:
         return target
 
     @staticmethod
+    def _is_sensitive_env_key(key: str) -> bool:
+        upper = key.upper()
+        return (
+            upper in SENSITIVE_ENV_EXACT
+            or upper.endswith(SENSITIVE_ENV_SUFFIXES)
+            or any(tok in upper for tok in ("_API_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "BEDROCK"))
+        )
+
+    @staticmethod
     def scrub_subprocess_env(
         base_env: Mapping[str, str] | None = None,
         extra_env: Mapping[str, str] | None = None,
@@ -106,20 +116,22 @@ class ToolGatePolicy:
         source = base_env if base_env is not None else os.environ
         scrubbed: dict[str, str] = {}
         for key, val in source.items():
-            upper = key.upper()
-            if upper in SENSITIVE_ENV_EXACT or upper.endswith(SENSITIVE_ENV_SUFFIXES):
+            if ToolGatePolicy._is_sensitive_env_key(key):
                 continue
             scrubbed[key] = val
         if extra_env:
-            scrubbed.update(extra_env)
+            for key, val in extra_env.items():
+                if ToolGatePolicy._is_sensitive_env_key(key):
+                    continue
+                scrubbed[key] = val
         return scrubbed
 
     @staticmethod
     def record_tool_execution(
-        db: object | None,
+        db: Any,
         agent_execution_id: object | None,
         tool_name: str,
-        arguments: str | dict,
+        arguments: str | dict[str, Any],
         output_result: str,
         exit_code: int = 0,
     ) -> object | None:
@@ -127,6 +139,7 @@ class ToolGatePolicy:
             return None
         import json
         import uuid
+
         from src.infrastructure.db.models import ToolExecutionORM
 
         exec_uuid = (

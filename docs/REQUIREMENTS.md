@@ -22,18 +22,18 @@
 ### FR-03: Mock Vendor API Development (Agent 2 - Configurable)
 - **FR-03.1**: When enabled, the system shall initialize and manage an isolated Git repository named `mock-vendor-api` for external integrations.
 - **FR-03.2**: Agent 2 shall implement deterministic mock REST endpoints simulating vendor behaviors (success, validation error, service unavailable, rate limits).
-- **FR-03.3**: Agent 2 shall execute developer tests inside Docker containers and commit verified changes with conventional commit messages.
-- **FR-03.4**: When disabled, no mock repository or mock Docker container shall be provisioned, and Agent 3 shall be configured without external mock dependencies.
+- **FR-03.3**: Agent 2 shall execute developer builds/tests via the hardened Trusted Local Execution runner (`shell=False`, strict timeout, scrubbed env, workspace-only `cwd`) and commit verified changes with conventional commit messages.
+- **FR-03.4**: When disabled, no mock repository or mock local runtime service shall be provisioned, and Agent 3 shall be configured without external mock dependencies.
 
 ### FR-04: Main Channel Application Development (Agent 3)
 - **FR-04.1**: The system shall initialize and manage a dedicated Git repository named `channel-app`.
 - **FR-04.2**: Agent 3 shall implement application source code matching the approved Technical Design Document.
 - **FR-04.3**: Agent 3 shall support multiple target languages (initially Python/FastAPI, C#/.NET Core, TypeScript/Node.js) via toolchain templates.
 - **FR-04.4**: Agent 3 shall integrate outbound calls with Agent 2's mock endpoints if Agent 2 is enabled.
-- **FR-04.5**: Agent 3 shall run developer builds and unit tests in Docker sandboxes and commit verified code to `feature/*` branches.
+- **FR-04.5**: Agent 3 shall run developer builds and unit tests via the hardened Trusted Local Execution runner and commit verified code to `feature/*` branches.
 
 ### FR-05: Independent Black-Box QA (Agent 4 - Configurable)
-- **FR-05.1**: When enabled, Agent 4 shall execute automated HTTP test suites strictly against running Docker containers.
+- **FR-05.1**: When enabled, Agent 4 shall execute automated black-box HTTP test suites strictly against orchestrator-provided service URLs (with zero filesystem, Git, or subprocess tools).
 - **FR-05.2**: The system shall enforce zero access to application source code for Agent 4 at the tool and workspace level.
 - **FR-05.3**: When disabled for rapid developer iteration, test run records must be explicitly marked as `SKIPPED (MANUAL_QA_ELECTED)`. The system shall **never** record disabled QA as `PASSED`.
 - **FR-05.4**: Test results and structured defect logs shall be submitted to Agent 1 for defect remediation dispatch.
@@ -58,9 +58,11 @@
 
 ## 2. Non-Functional Requirements (NFR)
 
-### NFR-01: Security & Sandboxing
-- All user-generated code builds, test executions, and mock services must run inside sandboxed Docker containers.
-- No plain-text API secrets, passwords, or credentials stored in SQL Server tables or Git commits.
+### NFR-01: Security, Trusted Local Execution & Scope Boundaries
+- **Trusted Local Execution (As-Built)**: Generated code builds, unit tests, and local runtime processes run on the trusted local workstation via `ProjectProcessManager.run_trusted_command()` with `shell=False`, strict timeouts, environment secret scrubbing, workspace-root `cwd` confinement, and process-tree cleanup. Docker container sandboxing is not active in the current local build.
+- **Local Single-User Scope**: The AAISE platform itself is a trusted, local, single-user development tool (`localhost` / trusted local network) with no built-in platform login/RBAC. **Do not expose AAISE publicly without a future authentication layer.** Explicit confirmation is enforced for project deletion (`?confirm=true`) and external Git push. Generated applications still implement their own auth whenever specified in the user's requirements.
+- **Zero Secrets**: No plain-text API keys, `.env` secret values, or credentials may be sent to cloud LLMs by Agent 5, persisted in database tables, or leaked in logs/exceptions.
+- **Context Persistence (Not Autonomous Learning)**: Multi-turn continuity is provided via persisted conversation history and checkpoints in SQLite (`./data/aaise.db`), not model weight updates or autonomous learning.
 
 ### NFR-02: Performance & Scalability
 - The chat interface must stream agent reasoning and output in real time using Server-Sent Events (SSE).

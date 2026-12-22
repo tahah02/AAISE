@@ -1,16 +1,15 @@
-import sys
 import tempfile
 import uuid
 from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-
 from sqlalchemy.pool import StaticPool
+
 from src.api.main import create_app
-from src.domain.enums import RepositoryType
-from src.infrastructure.db.models import Base, ProjectORM, GitRepositoryORM
+from src.infrastructure.db.models import Base, ProjectORM
 from src.infrastructure.db.session import get_db
 from src.infrastructure.execution.process_manager import ProjectProcessManager
 
@@ -170,35 +169,48 @@ def test_chat_command_run_and_stop_intent(runner_test_client, tmp_path):
     assert "Project Execution Stopped" in chat_stop_data["assistant_reply"]
 
 
-def test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files(runner_test_client, tmp_path):
+def test_artifacts_endpoint_lists_both_mock_vendor_and_channel_files(runner_test_client):
+    import shutil
+
     client, SessionLocal = runner_test_client
-    project_id = uuid.uuid4()
-    db = SessionLocal()
-    db.add(ProjectORM(id=project_id, name="Dual Repo Artifacts", target_framework="DOTNET_CSHARP", status="ACTIVE"))
-    db.commit()
-    db.close()
+    short_root = Path(tempfile.mkdtemp(prefix="aaise_art_"))
+    try:
+        project_id = uuid.uuid4()
+        ws = short_root / "p"
+        db = SessionLocal()
+        db.add(
+            ProjectORM(
+                id=project_id,
+                name="Dual Repo Artifacts",
+                target_framework="DOTNET_CSHARP",
+                status="ACTIVE",
+                custom_workspace_path=str(ws),
+            )
+        )
+        db.commit()
+        db.close()
 
-    mgr = ProjectProcessManager.get_instance(base_workspace_dir=str(tmp_path))
-    mgr.base_workspace_dir = tmp_path
+        mgr = ProjectProcessManager.get_instance(base_workspace_dir=str(short_root))
+        mgr.base_workspace_dir = short_root
+        (ws / "docs").mkdir(parents=True)
+        (ws / "docs" / "TECHNICAL_DESIGN.md").write_text("# TDD", encoding="utf-8")
+        (ws / "mock-vendor-api" / "Controllers").mkdir(parents=True)
+        (ws / "mock-vendor-api" / "Controllers" / "MockVendorController.cs").write_text("// mock", encoding="utf-8")
+        (ws / "mock-vendor-api" / "obj").mkdir(parents=True)
+        (ws / "mock-vendor-api" / "obj" / "ignored.cs").write_text("// ignored", encoding="utf-8")
+        (ws / "channel-app").mkdir(parents=True)
+        (ws / "channel-app" / "Program.cs").write_text("// channel", encoding="utf-8")
 
-    ws = tmp_path / str(project_id)
-    (ws / "docs").mkdir(parents=True)
-    (ws / "docs" / "TECHNICAL_DESIGN.md").write_text("# TDD", encoding="utf-8")
-    (ws / "mock-vendor-api" / "Controllers").mkdir(parents=True)
-    (ws / "mock-vendor-api" / "Controllers" / "MockVendorController.cs").write_text("// mock", encoding="utf-8")
-    (ws / "mock-vendor-api" / "obj").mkdir(parents=True)
-    (ws / "mock-vendor-api" / "obj" / "ignored.cs").write_text("// ignored", encoding="utf-8")
-    (ws / "channel-app").mkdir(parents=True)
-    (ws / "channel-app" / "Program.cs").write_text("// channel", encoding="utf-8")
-
-    resp = client.get(f"/api/v1/workflow/{project_id}/artifacts")
-    assert resp.status_code == 200
-    items = resp.json()
-    paths = [i["file_path"] for i in items]
-    assert "docs/TECHNICAL_DESIGN.md" in paths
-    assert "mock-vendor-api/Controllers/MockVendorController.cs" in paths
-    assert "channel-app/Program.cs" in paths
-    assert not any("obj/" in p for p in paths)
+        resp = client.get(f"/api/v1/workflow/{project_id}/artifacts")
+        assert resp.status_code == 200
+        items = resp.json()
+        paths = [i["file_path"] for i in items]
+        assert "docs/TECHNICAL_DESIGN.md" in paths
+        assert "mock-vendor-api/Controllers/MockVendorController.cs" in paths
+        assert "channel-app/Program.cs" in paths
+        assert not any("obj/" in p for p in paths)
+    finally:
+        shutil.rmtree(short_root, ignore_errors=True)
 
 
 def test_run_project_starts_both_mock_and_channel_on_distinct_ports(runner_test_client, tmp_path):

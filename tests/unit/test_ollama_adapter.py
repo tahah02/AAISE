@@ -1,13 +1,12 @@
 import json
-import pytest
+
 import httpx
+import pytest
 
 from src.domain.enums import LLMProvider
 from src.domain.exceptions import (
-    LLMError,
     LLMModelNotFoundError,
     LLMRateLimitError,
-    LLMTimeoutError,
 )
 from src.infrastructure.config import settings
 from src.infrastructure.llm.ollama_adapter import OllamaAdapter
@@ -32,7 +31,7 @@ def test_ollama_adapter_uses_json_config_default_model():
     adapter = OllamaAdapter()
     expected_default = settings.llm_config.providers[LLMProvider.OLLAMA].default_model
     assert adapter.get_default_model() == expected_default
-    assert expected_default == "qwen2.5-coder:7b"
+    assert isinstance(expected_default, str) and len(expected_default) > 0
 
 
 def test_llm_config_validation_error_on_missing_file(monkeypatch, tmp_path):

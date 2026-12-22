@@ -1,22 +1,21 @@
-import uuid
-import tempfile
 import shutil
+import tempfile
 from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.domain.enums import ApprovalGateType, ApprovalStatus
+from src.application.orchestration.orchestrator_service import OrchestratorService
 from src.infrastructure.db.models import (
     Base,
+    HumanApprovalORM,
     ProjectORM,
     WorkflowRunORM,
-    HumanApprovalORM,
 )
-from src.application.orchestration.orchestrator_service import OrchestratorService
+from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
-from src.infrastructure.git.git_service import GitService
 
 
 @pytest.fixture
@@ -62,7 +61,7 @@ def routing_setup():
 
 
 def test_qa_rejection_routes_to_qa_and_preserves_spec_and_code(routing_setup):
-    orchestrator, project, session, _ = routing_setup
+    _orchestrator, project, session, _ = routing_setup
 
     run = WorkflowRunORM(
         project_id=project.id,
@@ -110,7 +109,7 @@ def test_qa_rejection_routes_to_qa_and_preserves_spec_and_code(routing_setup):
 
 
 def test_dev_rejection_routes_to_development_and_preserves_spec(routing_setup):
-    orchestrator, project, session, _ = routing_setup
+    _orchestrator, project, session, _ = routing_setup
 
     run = WorkflowRunORM(
         project_id=project.id,
@@ -145,7 +144,7 @@ def test_dev_rejection_routes_to_development_and_preserves_spec(routing_setup):
 
 
 def test_spec_rejection_routes_to_specification_for_agent1(routing_setup):
-    orchestrator, project, session, _ = routing_setup
+    _orchestrator, project, session, _ = routing_setup
 
     run = WorkflowRunORM(
         project_id=project.id,
@@ -161,8 +160,7 @@ def test_spec_rejection_routes_to_specification_for_agent1(routing_setup):
     is_spec_revision = "specification" in cleaned_req
     assert is_spec_revision is True
 
-    existing_approvals = session.query(HumanApprovalORM).filter_by(workflow_run_id=run.id).all()
-    is_spec_approved = False if is_spec_revision else True
+    is_spec_approved = not is_spec_revision
     assert is_spec_approved is False
 
 
@@ -197,6 +195,7 @@ def test_explicit_spec_revision_header_overrides_body_keywords():
 
 def test_tdd_file_existence_alone_does_not_auto_approve_spec():
     import inspect
+
     from src.application.orchestration.orchestrator_service import OrchestratorService
 
     src = inspect.getsource(OrchestratorService)

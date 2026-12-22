@@ -2,10 +2,12 @@ import io
 import re
 import uuid
 from pathlib import Path
-from sqlalchemy.orm import Session
-import pdfplumber
+from typing import Any
 
-from src.infrastructure.db.models import ProjectORM, ConversationORM, MessageORM
+import pdfplumber
+from sqlalchemy.orm import Session
+
+from src.infrastructure.db.models import ConversationORM, MessageORM, ProjectORM
 
 GREETING_WORDS = {
     "hi",
@@ -138,11 +140,7 @@ def is_conversational_or_greeting(text: str) -> bool:
         return True
 
     words = re.findall(r"[a-zA-Z0-9_#+]+", cleaned)
-    if len(words) <= 3:
-        if not any(w in TECHNICAL_KEYWORDS for w in words):
-            return True
-
-    return False
+    return bool(len(words) <= 3 and not any(w in TECHNICAL_KEYWORDS for w in words))
 
 
 def extract_text_from_file(filename: str, content: bytes) -> str:
@@ -174,7 +172,7 @@ def extract_text_from_file(filename: str, content: bytes) -> str:
                         extracted.append(f"--- Page {idx} ---\n{txt}")
 
                 return "\n\n".join(extracted)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - PDF parser may raise varied backend errors
             return f"[Error parsing PDF {filename}: {e}]"
     else:
         try:
@@ -274,7 +272,7 @@ def detect_target_framework(text: str, default: str | None = None) -> str | None
         "ANGULAR": angular_score,
         "SVELTE": svelte_score,
     }
-    best = max(scores, key=scores.get)
+    best = max(scores, key=lambda k: scores[k])
     if scores[best] > 0:
         return best
     return default
@@ -424,10 +422,7 @@ def is_qa_explanation_query(user_text: str) -> bool:
     if "srs" in t and ("explain" in t or "tell" in t or "what" in t or "about" in t or "review" in t or "?" in t):
         return True
 
-    if t.endswith("?"):
-        return True
-
-    return False
+    return bool(t.endswith("?"))
 
 
 def is_explicit_build_command(user_text: str) -> bool:
@@ -570,8 +565,8 @@ def check_is_answering_clarification(
             srs_text = srs_path.read_text(encoding="utf-8").strip()
             if srs_text and srs_text[:120] not in base_prompt:
                 base_prompt = f"{base_prompt}\n\n## Attached Specifications:\n\n{srs_text}"
-        except Exception:
-            pass
+        except OSError:
+            srs_text = ""
 
     tags = [f"[Target Framework: {ans_framework}]"]
     if ans_frontend:
@@ -676,7 +671,7 @@ async def analyze_requirement_gaps_for_discovery_llm(
         from src.infrastructure.llm.provider_resolver import LLMProviderResolver
         from src.ports.llm_gateway import LLMMessage, LLMRequest
 
-        active_resolver = resolver or LLMProviderResolver()
+        active_resolver: Any = resolver or LLMProviderResolver()
         resolved = active_resolver.resolve_agent_config(
             session=db,
             project_id=project_id,
@@ -732,7 +727,7 @@ async def analyze_requirement_gaps_for_discovery_llm(
                 lines.append("")
             lines.append("> Reply with your preferences below, or click **Skip & Use Smart Defaults** to proceed immediately.")
             return "\n".join(lines)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - LLM discovery falls back to deterministic check
         import logging
         logging.getLogger(__name__).warning(f"LLM pre-TDD discovery skipped, falling back to deterministic check: {exc}")
 
@@ -853,7 +848,7 @@ async def classify_user_intent_semantic(
         from src.infrastructure.llm.provider_resolver import LLMProviderResolver
         from src.ports.llm_gateway import LLMMessage, LLMRequest
 
-        active_resolver = resolver or LLMProviderResolver()
+        active_resolver: Any = resolver or LLMProviderResolver()
         resolved = active_resolver.resolve_agent_config(
             session=db,
             project_id=project_id,
@@ -898,7 +893,7 @@ async def classify_user_intent_semantic(
             return "QA_REVIEW"
         if "BUILD_WORKFLOW" in verdict:
             return "BUILD_WORKFLOW"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - semantic router falls back to heuristics
         import logging
         logging.getLogger(__name__).warning(
             f"Semantic intent router failed, falling back to heuristics: {exc}"

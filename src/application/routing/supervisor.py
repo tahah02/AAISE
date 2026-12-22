@@ -1,7 +1,7 @@
 import logging
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -100,7 +100,7 @@ def record_conversational_invocation(
     cost_lbl = "$0.00 (Local)" if is_local else ("$0.00 (Free Tier)" if is_free else f"${cost_val:.4f}")
 
     try:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         task_orm = AgentTaskORM(
             project_id=project_id,
             agent_name=agent_name,
@@ -126,7 +126,7 @@ def record_conversational_invocation(
             response=resp,
         )
         db.commit()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - telemetry persistence must not abort supervisor
         logger.warning(f"Could not persist conversational telemetry to DB: {exc}")
 
     return {
@@ -174,15 +174,15 @@ async def evaluate_with_supervisor(
     if not srs_excerpt and srs_path.exists():
         try:
             srs_excerpt = srs_path.read_text(encoding="utf-8").strip()
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Could not read SRS excerpt %s: %s", srs_path, exc)
 
     tdd_excerpt = ""
     if has_tdd:
         try:
             tdd_excerpt = tdd_path.read_text(encoding="utf-8")[:40000]
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Could not read TDD excerpt %s: %s", tdd_path, exc)
 
     # Enforce strict black-box isolation: Agent 4 NEVER receives source code access
     code_excerpt = ""
@@ -201,8 +201,8 @@ async def evaluate_with_supervisor(
             .all()
         )
         open_defects = [f"- [{r.severity}] {r.description}" for r in rows if getattr(r, "description", None)]
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - defect context lookup is best-effort
+        logger.debug("Could not load open defects for supervisor context: %s", exc)
 
     conv_history = fetch_conversation_history(db, project.id, max_turns=10, max_content_chars=2000)
 
@@ -297,13 +297,27 @@ async def evaluate_with_supervisor(
         telemetry = record_conversational_invocation(db, project.id, telemetry_agent_label, resp)
 
         return SupervisorDecision(
-            action=raw_action,
+            action=cast(
+                Literal[
+                    "CHAT",
+                    "START_PIPELINE",
+                    "FIX_CODE",
+                    "RUN_QA",
+                    "RUN_SECURITY",
+                    "EXECUTE_AGENT",
+                    "SWITCH_AGENT",
+                ],
+                raw_action,
+            ),
             reply=reply_clean,
             detected_framework=fw_clean,
-            recommended_agent=rec_clean,
+            recommended_agent=cast(
+                Literal["agent1", "agent2", "agent3", "agent4", "agent5"] | None,
+                rec_clean,
+            ),
             handoff_brief=handoff_clean,
             telemetry=telemetry,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - supervisor falls back to standard router on failure
         logger.warning(f"Conversational supervisor failed, falling back to standard router: {exc}")
         return None

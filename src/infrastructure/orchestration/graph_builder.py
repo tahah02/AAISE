@@ -1,5 +1,6 @@
-import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
+
 from langgraph.graph import END, StateGraph
 
 from src.domain.enums import AgentType
@@ -195,10 +196,9 @@ def audit_qa_skip_node(state: WorkflowState) -> dict[str, Any]:
         updates["qa_status"] = "SKIPPED"
         updates["qa_passed_count"] = 0
         updates["qa_failed_count"] = 0
-    if not state.get("security_status"):
-        if not _is_agent_enabled(state, 5):
-            updates["security_status"] = "NOT_SCANNED"
-            updates["security_findings_count"] = 0
+    if not state.get("security_status") and not _is_agent_enabled(state, 5):
+        updates["security_status"] = "NOT_SCANNED"
+        updates["security_findings_count"] = 0
     return updates
 
 
@@ -214,22 +214,22 @@ def remediate_defect_node(state: WorkflowState) -> dict[str, Any]:
 class WorkflowGraphBuilder:
     def __init__(
         self,
-        doc_reviewer_fn: Callable[[WorkflowState], WorkflowState] | None = None,
-        mock_developer_fn: Callable[[WorkflowState], WorkflowState] | None = None,
-        main_coder_fn: Callable[[WorkflowState], WorkflowState] | None = None,
-        qa_engineer_fn: Callable[[WorkflowState], WorkflowState] | None = None,
-        security_reviewer_fn: Callable[[WorkflowState], WorkflowState] | None = None,
-        release_gate_fn: Callable[[WorkflowState], WorkflowState] | None = None,
+        doc_reviewer_fn: Callable[[WorkflowState], Any] | None = None,
+        mock_developer_fn: Callable[[WorkflowState], Any] | None = None,
+        main_coder_fn: Callable[[WorkflowState], Any] | None = None,
+        qa_engineer_fn: Callable[[WorkflowState], Any] | None = None,
+        security_reviewer_fn: Callable[[WorkflowState], Any] | None = None,
+        release_gate_fn: Callable[[WorkflowState], Any] | None = None,
     ) -> None:
-        self.doc_reviewer_fn = doc_reviewer_fn or (lambda s: {**s, "current_phase": "SPECIFICATION"})
-        self.mock_developer_fn = mock_developer_fn or (lambda s: {**s, "current_phase": "MOCK_DEVELOPMENT"})
-        self.main_coder_fn = main_coder_fn or (lambda s: {**s, "current_phase": "DEVELOPMENT"})
-        self.qa_engineer_fn = qa_engineer_fn or (lambda s: {**s, "current_phase": "QA_VERIFICATION"})
-        self.security_reviewer_fn = security_reviewer_fn or (lambda s: {**s, "current_phase": "SECURITY_AUDIT"})
-        self.release_gate_fn = release_gate_fn or (lambda s: {**s, "current_phase": "RELEASE", "is_completed": True})
+        self.doc_reviewer_fn: Any = doc_reviewer_fn or (lambda s: {**s, "current_phase": "SPECIFICATION"})
+        self.mock_developer_fn: Any = mock_developer_fn or (lambda s: {**s, "current_phase": "MOCK_DEVELOPMENT"})
+        self.main_coder_fn: Any = main_coder_fn or (lambda s: {**s, "current_phase": "DEVELOPMENT"})
+        self.qa_engineer_fn: Any = qa_engineer_fn or (lambda s: {**s, "current_phase": "QA_VERIFICATION"})
+        self.security_reviewer_fn: Any = security_reviewer_fn or (lambda s: {**s, "current_phase": "SECURITY_AUDIT"})
+        self.release_gate_fn: Any = release_gate_fn or (lambda s: {**s, "current_phase": "RELEASE", "is_completed": True})
 
     def build_graph(self) -> Any:
-        workflow = StateGraph(WorkflowState)
+        workflow: Any = StateGraph(WorkflowState)
 
         # 1. Add Nodes
         workflow.add_node("doc_reviewer", self.doc_reviewer_fn)

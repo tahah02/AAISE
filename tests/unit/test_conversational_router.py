@@ -4,7 +4,6 @@ from src.application.guardrails.output_guardrail import OutputGuardrailService
 from src.application.routing.intent_classifier import (
     analyze_requirement_gaps_for_discovery,
     analyze_requirement_gaps_for_discovery_llm,
-    check_is_answering_discovery,
     classify_conversational_intent,
     is_code_fix_intent,
 )
@@ -85,6 +84,7 @@ def test_pre_tdd_discovery_flags_loopholes_and_merges_answers():
 def test_live_qa_context_includes_code_for_coder_and_enforces_blackbox_for_agent4(tmp_path, monkeypatch):
     import uuid
     from unittest.mock import MagicMock
+
     from src.api.routes import workflow as wf_mod
 
     proj = MagicMock()
@@ -116,6 +116,7 @@ def test_live_qa_context_includes_code_for_coder_and_enforces_blackbox_for_agent
 async def test_llm_pre_tdd_discovery_reads_uploaded_srs_and_returns_domain_questions():
     import json
     from unittest.mock import AsyncMock, MagicMock
+
     from src.domain.enums import LLMProvider
     from src.ports.llm_gateway import LLMResponse, TokenUsage
 
@@ -173,6 +174,7 @@ async def test_pure_llm_supervisor_chats_redacts_pci_and_hands_off_on_go_ahead(t
     import json
     import uuid
     from unittest.mock import AsyncMock, MagicMock
+
     from src.application.routing import supervisor as sup_mod
     from src.domain.enums import LLMProvider
     from src.ports.llm_gateway import LLMResponse, TokenUsage
@@ -293,6 +295,7 @@ async def test_pure_llm_modular_supervisor_enforces_agent4_blackbox_and_switch_a
     import json
     import uuid
     from unittest.mock import AsyncMock, MagicMock
+
     from src.application.routing import supervisor as sup_mod
     from src.domain.enums import LLMProvider
     from src.ports.llm_gateway import LLMResponse, TokenUsage
@@ -406,6 +409,7 @@ def test_unified_sdlc_formatter_strips_dashes_emojis_and_project_default_is_unsp
 
 def test_dotnet8_detection_and_clarification_respects_confirmed_project_framework():
     from unittest.mock import MagicMock
+
     from src.application.routing.intent_classifier import (
         detect_target_framework,
         is_clarification_required,

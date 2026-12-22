@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
 import uuid
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -14,33 +15,40 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects import mysql
-from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship, synonym
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    declared_attr,
+    mapped_column,
+    relationship,
+    synonym,
+)
 
 
-class UTCDateTime(TypeDecorator):
+class UTCDateTime(TypeDecorator[datetime]):
     impl = DateTime(timezone=True)
     cache_ok = True
 
-    def process_bind_param(self, value: datetime | None, dialect):
+    def process_bind_param(self, value: datetime | None, dialect: Any) -> datetime | None:
         if value is None:
             return None
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
-    def process_result_value(self, value: datetime | None, dialect):
+    def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
         if value is None:
             return None
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 LONG_TEXT = Text().with_variant(mysql.LONGTEXT(), "mysql")
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
@@ -54,11 +62,11 @@ class AuditModelMixin:
     updated_by: Mapped[str] = mapped_column(String(100), default="system", nullable=False)
 
     @declared_attr
-    def created_at(cls):
+    def created_at(cls) -> Mapped[datetime]:
         return synonym("created_date")
 
     @declared_attr
-    def updated_at(cls):
+    def updated_at(cls) -> Mapped[datetime]:
         return synonym("updated_date")
 
 
@@ -71,6 +79,7 @@ class ProjectORM(AuditModelMixin, Base):
     target_framework: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="ACTIVE")
     git_remote_url: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    custom_workspace_path: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
 
     agent_configs: Mapped[list["ProjectAgentConfigORM"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
@@ -323,6 +332,13 @@ class GitReleaseManifestORM(AuditModelMixin, Base):
     mock_commit_hash: Mapped[str | None] = mapped_column(String(40), nullable=True)
     test_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("test_runs.id", ondelete="SET NULL"), nullable=True)
     security_scan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("security_scans.id", ondelete="SET NULL"), nullable=True)
+    build_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    build_evidence: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True, default=None)
+    qa_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    qa_bypass_reason: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    security_status: Mapped[str] = mapped_column(String(50), nullable=False, default="NOT_RUN")
+    security_bypass_reason: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    approved_by: Mapped[str | None] = mapped_column(String(200), nullable=True, default=None)
 
     project: Mapped["ProjectORM"] = relationship(back_populates="release_manifests")
 
@@ -349,6 +365,7 @@ class TestRunORM(AuditModelMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True, nullable=True)
     execution_type: Mapped[str] = mapped_column(String(50), nullable=False)
     passed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -393,6 +410,7 @@ class SecurityScanORM(AuditModelMixin, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True, nullable=True)
     scanner_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PASSED")
     scanned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)

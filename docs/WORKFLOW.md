@@ -39,9 +39,9 @@ The AAISE workflow is orchestrated via **LangGraph**, providing a dynamic state 
                      +-------------------+-------------------+
                                          | (Join / Barrier)
                                          v
-                     [Node 5: Docker Sandbox Provisioning]
-                      - Launch Mock container (ONLY if Agent 2 ran)
-                      - Launch Channel container (aaise_app_<id>)
+                     [Node 5: Trusted Local Runtime Launch]
+                      - Launch Mock service locally (ONLY if Agent 2 ran)
+                      - Launch Channel app locally (hardened subprocess runner)
                                          |
                      +-------------------+-------------------+
                      | (Dynamic Conditional Verification)    |
@@ -99,13 +99,13 @@ class AAISEWorkflowState(TypedDict):
     test_specification_id: str | None
     spec_approval_status: Literal["PENDING", "APPROVED", "REJECTED"]
     
-    # Git & Sandboxes
+    # Git & Local Build Evidence
     mock_repo_path: str | None
     channel_repo_path: str
     mock_commit_hash: str | None
     channel_commit_hash: str | None
-    mock_container_id: str | None
-    channel_container_id: str | None
+    build_success: bool
+    build_evidence: str | None
     
     # Verification Results (Honest Reporting)
     qa_status: Literal["PASSED", "FAILED", "SKIPPED_BY_CONFIG"]

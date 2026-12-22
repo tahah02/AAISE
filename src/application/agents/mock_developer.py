@@ -6,18 +6,20 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
 import httpx
 from sqlalchemy.orm import Session
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType
+from src.domain.enums import AgentType, RepositoryType, SandboxPhase, SandboxRuntime
 from src.domain.text_utils import (
     build_surgical_patch_section,
     extract_json_object,
     load_existing_codebase_context,
 )
 from src.domain.tools import execute_file_write, get_file_write_tool
+from src.infrastructure.execution.process_manager import ProjectProcessManager
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
@@ -54,8 +56,8 @@ class MockVendorDeveloperAgent(BaseAgent):
         if tdd_path.exists():
             try:
                 return tdd_path.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read TDD file %s: %s", tdd_path, exc)
         return ""
 
     def _read_test_spec(self, workspace_path: str) -> str:
@@ -63,8 +65,8 @@ class MockVendorDeveloperAgent(BaseAgent):
         if spec_path.exists():
             try:
                 return spec_path.read_text(encoding="utf-8")
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug("Could not read test spec %s: %s", spec_path, exc)
         return ""
 
     _MOCK_REQUIRED_EXPLICIT_YES = re.compile(
@@ -144,7 +146,7 @@ class MockVendorDeveloperAgent(BaseAgent):
         changed = False
         for csproj in root.glob("*.csproj"):
             name_lower = csproj.name.lower()
-            if name_lower.endswith("tests.csproj") or name_lower.endswith("test.csproj"):
+            if name_lower.endswith(("tests.csproj", "test.csproj")):
                 continue
             tests_dirs = [d.name for d in root.iterdir() if d.is_dir() and "tests" in d.name.lower()]
             if not tests_dirs:
@@ -160,6 +162,26 @@ class MockVendorDeveloperAgent(BaseAgent):
                 changed = True
         return changed
 
+    @staticmethod
+    def _run_trusted(
+        repo_path: str,
+        cmd: list[str],
+        timeout_seconds: int = 90,
+        *,
+        runtime: SandboxRuntime | None = None,
+        phase: SandboxPhase = SandboxPhase.BUILD_TEST,
+    ) -> subprocess.CompletedProcess[str]:
+        repo_p = Path(repo_path).resolve()
+        pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
+        return pm.run_trusted_command(
+            cmd=cmd,
+            cwd=repo_p,
+            timeout_seconds=timeout_seconds,
+            runtime=runtime,
+            phase=phase,
+            subsystem="mock",
+        )
+
     def _verify_mock_build_and_tests(
         self, repo_path: str, effective_framework: str
     ) -> tuple[bool, bool, str]:
@@ -174,12 +196,12 @@ class MockVendorDeveloperAgent(BaseAgent):
                 return False, False, "No .csproj found in mock-vendor-api repository."
 
             main_csproj = csproj_files[0]
-            build_proc = subprocess.run(
+            build_proc = self._run_trusted(
+                repo_path,
                 ["dotnet", "build", str(main_csproj)],
-                cwd=repo_path,
-                capture_output=True,
-                text=True,
-                timeout=120,
+                timeout_seconds=120,
+                runtime=SandboxRuntime.DOTNET,
+                phase=SandboxPhase.BUILD_TEST,
             )
             build_out = (build_proc.stdout or "") + "\n" + (build_proc.stderr or "")
             logs.append(build_out.strip())
@@ -188,12 +210,12 @@ class MockVendorDeveloperAgent(BaseAgent):
 
             test_csprojs = list(root.rglob("*Tests*.csproj"))
             if test_csprojs:
-                test_proc = subprocess.run(
+                test_proc = self._run_trusted(
+                    repo_path,
                     ["dotnet", "test", str(test_csprojs[0])],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
+                    timeout_seconds=120,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 test_out = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")
                 logs.append(test_out.strip())
@@ -207,12 +229,12 @@ class MockVendorDeveloperAgent(BaseAgent):
                 js_files = list(root.glob("*.js"))
                 server_js = js_files[0] if js_files else server_js
             if server_js.exists():
-                chk = subprocess.run(
+                chk = self._run_trusted(
+                    repo_path,
                     ["node", "--check", str(server_js)],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
+                    timeout_seconds=30,
+                    runtime=SandboxRuntime.NODE,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 out = (chk.stdout or "") + "\n" + (chk.stderr or "")
                 logs.append(out.strip())
@@ -220,12 +242,12 @@ class MockVendorDeveloperAgent(BaseAgent):
                     return False, False, "\n".join(logs)
             test_js = root / "server.test.js"
             if test_js.exists():
-                tproc = subprocess.run(
+                tproc = self._run_trusted(
+                    repo_path,
                     ["node", "--test", str(test_js)],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
+                    timeout_seconds=60,
+                    runtime=SandboxRuntime.NODE,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
                 logs.append(tout.strip())
@@ -243,12 +265,12 @@ class MockVendorDeveloperAgent(BaseAgent):
 
         test_py_files = list(root.glob("test_*.py"))
         if test_py_files:
-            tproc = subprocess.run(
+            tproc = self._run_trusted(
+                repo_path,
                 [sys.executable, "-m", "pytest", "-q", "-p", "no:langsmith"],
-                cwd=repo_path,
-                capture_output=True,
-                text=True,
-                timeout=60,
+                timeout_seconds=60,
+                runtime=SandboxRuntime.PYTHON,
+                phase=SandboxPhase.BUILD_TEST,
             )
             tout = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
             logs.append(tout.strip())
@@ -291,21 +313,21 @@ class MockVendorDeveloperAgent(BaseAgent):
                     try:
                         h = await client.get(f"{base_url}/health")
                         health_ok = h.status_code == 200
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        health_ok = False
                     for sp in spec_paths:
                         try:
                             r = await client.get(f"{base_url}{sp}")
                             if r.status_code == 200:
                                 spec_ok = True
                                 break
-                        except Exception:
-                            pass
+                        except (httpx.HTTPError, OSError):
+                            spec_ok = False
                     if health_ok and spec_ok:
                         return True, swagger_url
                     await asyncio.sleep(0.5)
             return False, swagger_url
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - smoke check returns False on any failure
             logger.warning(f"Live Swagger smoke check for mock-vendor-api failed: {exc}")
             return False, None
 
@@ -387,7 +409,7 @@ class MockVendorDeveloperAgent(BaseAgent):
                 response_schema={"type": "object"},
             )
 
-            content_data = extract_json_object(response.content) or {}
+            content_data = extract_json_object(response.content or "") or {}
             files_dict = content_data.get("files", {})
             if not files_dict:
                 logger.warning(f"Agent 2 attempt {attempt}: no files parsed from LLM response.")
@@ -429,32 +451,34 @@ class MockVendorDeveloperAgent(BaseAgent):
             if effective_framework == "DOTNET_CSHARP":
                 try:
                     self.ensure_csharp_test_exclusion(mock_repo_path)
-                except Exception as exc:
+                except OSError as exc:
                     logger.warning(f"Could not enforce test exclusion in mock csproj: {exc}")
                 sln_path = Path(mock_repo_path) / "mock-vendor-api.sln"
                 if not sln_path.exists():
                     try:
-                        subprocess.run(
+                        self._run_trusted(
+                            mock_repo_path,
                             ["dotnet", "new", "sln", "-n", "mock-vendor-api"],
-                            cwd=mock_repo_path,
-                            capture_output=True,
-                            timeout=30,
+                            timeout_seconds=30,
+                            runtime=SandboxRuntime.DOTNET,
+                            phase=SandboxPhase.BUILD_TEST,
                         )
                         for csproj in Path(mock_repo_path).rglob("*.csproj"):
-                            subprocess.run(
+                            self._run_trusted(
+                                mock_repo_path,
                                 ["dotnet", "sln", "mock-vendor-api.sln", "add", str(csproj)],
-                                cwd=mock_repo_path,
-                                capture_output=True,
-                                timeout=30,
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
                             )
-                    except Exception as exc:
+                    except (OSError, subprocess.SubprocessError, ValueError) as exc:
                         logger.warning(f"Could not create mock-vendor-api.sln: {exc}")
 
             try:
                 build_success, tests_passed, build_log = self._verify_mock_build_and_tests(
                     mock_repo_path, effective_framework
                 )
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 build_success, tests_passed, build_log = False, False, str(exc)
 
             if build_success and tests_passed:
@@ -478,8 +502,8 @@ class MockVendorDeveloperAgent(BaseAgent):
                                     )
                                 )
                                 failing_snips.append(f"### Current `{art_norm}`:\n```\n{numbered}\n```")
-                            except Exception:
-                                pass
+                            except OSError as exc:
+                                logger.debug("Could not read failing snippet %s: %s", art_norm, exc)
                 file_context = "\n\n".join(failing_snips[:3])
                 if effective_framework == "DOTNET_CSHARP" and any(
                     c.name.lower().endswith(".csproj") and c.name.lower() in build_log.lower()
@@ -489,9 +513,9 @@ class MockVendorDeveloperAgent(BaseAgent):
                         if c.name.lower() in build_log.lower() and not c.name.lower().endswith("tests.csproj"):
                             try:
                                 file_context += f"\n\n### Current `{c.name}`:\n```\n{c.read_text(encoding='utf-8')}\n```"
-                            except Exception:
-                                pass
-                messages.append(LLMMessage(role="assistant", content=response.content))
+                            except OSError as exc:
+                                logger.debug("Could not read csproj %s: %s", c.name, exc)
+                messages.append(LLMMessage(role="assistant", content=response.content or ""))
                 messages.append(
                     LLMMessage(
                         role="user",
@@ -520,8 +544,8 @@ class MockVendorDeveloperAgent(BaseAgent):
                 source_branch=branch_name,
                 target_branch="develop",
             )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - merge into develop is best-effort
+            logger.warning("Could not merge mock branch into develop: %s", exc)
 
         swagger_verified = False
         swagger_url = None

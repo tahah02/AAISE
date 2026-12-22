@@ -1,14 +1,15 @@
-import logging
 import asyncio
 import json
-import time
-from typing import Any
-
+import logging
 import os
+import time
+from typing import Any, Literal, cast
+
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_MODE"] = "DEV"
 os.environ["LITELLM_TELEMETRY"] = "False"
 import litellm
+
 litellm.telemetry = False
 litellm.suppress_debug_info = True
 litellm.drop_params = True
@@ -30,12 +31,11 @@ from src.ports.llm_gateway import (
     ToolCall,
 )
 
-
 logger = logging.getLogger(__name__)
 
 
 class LiteLLMAdapter(ILLMGateway):
-    SUPPORTED_PROVIDERS = {
+    SUPPORTED_PROVIDERS: frozenset[LLMProvider] = frozenset({
         LLMProvider.GEMINI,
         LLMProvider.GROQ,
         LLMProvider.OPENROUTER,
@@ -44,17 +44,18 @@ class LiteLLMAdapter(ILLMGateway):
         LLMProvider.OPENAI,
         LLMProvider.DEEPSEEK,
         LLMProvider.CUSTOM,
-    }
+    })
 
     def _get_api_key(self, provider: LLMProvider, agent_key: str | None = None) -> str | None:
         key_var = f"{provider.value.upper()}_API_KEY"
         scoped_var = f"{agent_key.strip().upper()}_{key_var}" if agent_key else None
         file_vals: dict[str, str | None] = {}
-        try:
-            from dotenv import dotenv_values
-            file_vals = dotenv_values(".env")
-        except Exception:
-            pass
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from dotenv import dotenv_values
+                file_vals = dotenv_values(".env")
+            except (ImportError, OSError):
+                file_vals = {}
         if scoped_var:
             scoped_val = file_vals.get(scoped_var) or os.environ.get(scoped_var)
             if scoped_val:
@@ -64,12 +65,12 @@ class LiteLLMAdapter(ILLMGateway):
                 val = file_vals.get(k) or os.environ.get(k)
                 if val:
                     return val
-            return settings.AWS_BEARER_TOKEN_BEDROCK
+            return settings.get_secret("AWS_BEARER_TOKEN_BEDROCK")
         if file_vals.get(key_var):
             return file_vals[key_var]
         if provider == LLMProvider.CUSTOM:
-            return settings.CUSTOM_LLM_API_KEY or "dummy-key"
-        return os.environ.get(key_var) or getattr(settings, key_var, None)
+            return settings.get_secret("CUSTOM_LLM_API_KEY") or "dummy-key"
+        return settings.get_secret(key_var) or os.environ.get(key_var)
 
     def get_default_model(self, provider: LLMProvider) -> str:
         provider_cfg = settings.llm_config.providers.get(provider)
@@ -89,24 +90,9 @@ class LiteLLMAdapter(ILLMGateway):
         return f"{prefix}{clean_model}"
 
     def _redact_secrets(self, text: str) -> str:
-        redacted = text
-        secret_vals = [
-            settings.GEMINI_API_KEY,
-            settings.GROQ_API_KEY,
-            settings.OPENROUTER_API_KEY,
-            settings.ANTHROPIC_API_KEY,
-            settings.AWS_BEARER_TOKEN_BEDROCK,
-            settings.OPENAI_API_KEY,
-            settings.DEEPSEEK_API_KEY,
-            settings.CUSTOM_LLM_API_KEY,
-        ]
-        for env_k, env_v in os.environ.items():
-            if (env_k.upper().endswith("_API_KEY") or "BEARER_TOKEN" in env_k.upper()) and env_v:
-                secret_vals.append(env_v)
-        for key in secret_vals:
-            if key and len(key) > 4:
-                redacted = redacted.replace(key, "[REDACTED]")
-        return redacted
+        from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+        return redact_sensitive_text(text)
 
     async def list_models(self, provider: LLMProvider) -> list[str]:
         if provider not in self.SUPPORTED_PROVIDERS:
@@ -168,8 +154,8 @@ class LiteLLMAdapter(ILLMGateway):
             try:
                 from dotenv import dotenv_values
                 region = dotenv_values(".env").get("AWS_REGION_NAME") or region
-            except Exception:
-                pass
+            except (ImportError, OSError):
+                region = region or "us-east-1"
             kwargs["aws_region_name"] = region
         else:
             kwargs["api_key"] = api_key
@@ -232,7 +218,7 @@ class LiteLLMAdapter(ILLMGateway):
                         fn_args_raw = getattr(fn, "arguments", "{}") if fn else "{}"
                         try:
                             fn_args = json.loads(fn_args_raw) if isinstance(fn_args_raw, str) else dict(fn_args_raw)
-                        except Exception:
+                        except (json.JSONDecodeError, TypeError, ValueError):
                             fn_args = {"raw": fn_args_raw}
                         parsed_tool_calls.append(ToolCall(id=call_id, name=fn_name, arguments=fn_args))
 
@@ -264,10 +250,13 @@ class LiteLLMAdapter(ILLMGateway):
                         estimated_cost_usd=0.0,
                     ),
                     latency_ms=latency_ms,
-                    finish_reason=finish_reason,
+                    finish_reason=cast(
+                        Literal["stop", "tool_calls", "length", "error"],
+                        finish_reason if finish_reason in ("stop", "tool_calls", "length", "error") else "stop",
+                    ),
                 )
 
-            except litellm.AuthenticationError as exc:
+            except litellm.AuthenticationError as exc:  # type: ignore[attr-defined]
                 clean_msg = self._redact_secrets(str(exc))
                 raise LLMAuthError(
                     provider=request.provider.value,
@@ -275,7 +264,7 @@ class LiteLLMAdapter(ILLMGateway):
                     message=f"Authentication failed: {clean_msg}",
                 ) from exc
 
-            except litellm.NotFoundError as exc:
+            except litellm.NotFoundError as exc:  # type: ignore[attr-defined]
                 clean_msg = self._redact_secrets(str(exc))
                 last_exception = LLMModelNotFoundError(
                     provider=request.provider.value,
@@ -284,7 +273,7 @@ class LiteLLMAdapter(ILLMGateway):
                 )
                 break
 
-            except litellm.RateLimitError as exc:
+            except litellm.RateLimitError as exc:  # type: ignore[attr-defined]
                 clean_msg = self._redact_secrets(str(exc))
                 last_exception = LLMRateLimitError(
                     provider=request.provider.value,
@@ -299,7 +288,7 @@ class LiteLLMAdapter(ILLMGateway):
                     continue
                 break
 
-            except litellm.Timeout as exc:
+            except litellm.Timeout as exc:  # type: ignore[attr-defined]
                 clean_msg = self._redact_secrets(str(exc))
                 timeout_attempts = min(max_attempts, 2)
                 last_exception = LLMTimeoutError(
@@ -312,7 +301,7 @@ class LiteLLMAdapter(ILLMGateway):
                     continue
                 break
 
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - wrap all LiteLLM/provider transport failures
                 clean_msg = self._redact_secrets(str(exc))
                 last_exception = LLMError(
                     provider=request.provider.value,
@@ -354,7 +343,7 @@ class LiteLLMAdapter(ILLMGateway):
             if fb_provider_raw is not None and not isinstance(fb_provider_raw, LLMProvider):
                 try:
                     fb_provider = LLMProvider(str(fb_provider_raw).lower())
-                except Exception:
+                except ValueError:
                     fb_provider = request.provider
             else:
                 fb_provider = fb_provider_raw or request.provider
@@ -363,6 +352,7 @@ class LiteLLMAdapter(ILLMGateway):
                 fallback_req = LLMRequest(
                     provider=fb_provider,
                     model=fb_model,
+                    agent_key=request.agent_key,
                     messages=request.messages,
                     tools=request.tools,
                     response_schema=request.response_schema,

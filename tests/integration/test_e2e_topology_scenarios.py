@@ -1,7 +1,7 @@
 import json
 import shutil
 import tempfile
-import uuid
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,7 +14,6 @@ from src.infrastructure.db.models import (
     HumanApprovalORM,
     ProjectAgentConfigORM,
     ProjectORM,
-    WorkflowRunORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
@@ -29,21 +28,33 @@ class FakeTopologyLLMAdapter(ILLMGateway):
         # Agent 1 Doc Reviewer response
         if "Agent 1" in prompt_content:
             data = {
-                "technical_design": "# Technical Design Document\n\n## Endpoints\n- POST /api/v1/auth/login",
-                "test_spec": "# XUnit Test Specifications\n\n- TC01: Login returns 200",
+                "technical_design": "# Technical Design Document (Python FastAPI)\n\n## Endpoints\n- POST /api/v1/auth/login\n\n## Dependencies\n- Mock Vendor API for upstream payment verification",
+                "test_spec": "# API Contract Test Specifications\n\n- TC01: Login returns 200",
             }
         # Agent 2 Mock Dev response
         elif "Agent 2" in prompt_content:
             data = {
                 "files": {
-                    "main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                    "main.py": (
+                        "from fastapi import FastAPI\n"
+                        "app = FastAPI()\n"
+                        "@app.get('/health')\n"
+                        "def health(): return {'status': 'ok'}\n"
+                    ),
                 }
             }
         # Agent 3 Coder response
         elif "Agent 3" in prompt_content:
             data = {
                 "files": {
-                    "src/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                    "src/main.py": (
+                        "from fastapi import FastAPI\n"
+                        "app = FastAPI()\n"
+                        "@app.get('/health')\n"
+                        "def health(): return {'status': 'ok'}\n"
+                        "@app.post('/api/v1/auth/login')\n"
+                        "def login(): return {'token': 'ok'}\n"
+                    ),
                     "requirements.txt": "fastapi\n",
                 }
             }
@@ -110,7 +121,7 @@ def topology_env():
 @pytest.mark.asyncio
 async def test_scenario_a_full_5_agent_enterprise_topology(topology_env):
     """Scenario A: All 5 agents enabled."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Full 5-Agent Banking System", target_framework="fastapi")
     session.add(project)
@@ -141,16 +152,23 @@ async def test_scenario_a_full_5_agent_enterprise_topology(topology_env):
     )
     assert spec_state["spec_approved"] is False
 
-    # Human approves specification
-    approval = session.query(HumanApprovalORM).filter_by(gate_type="SPECIFICATION", status="PENDING").first()
-    assert approval is not None
-    service.approval_engine.resolve_approval(approval.id, approved=True)
-
-    # Step 2: Resume with approval -> runs Agent 2, Agent 3, Agent 4, Agent 5
-    result_state = await service.start_workflow(
-        project_id=project.id,
-        user_requirement="Specifications approved. Proceed with full application implementation.",
-    )
+    # Approve all pending human gates sequentially through to release
+    result_state = spec_state
+    for _ in range(8):
+        if result_state.get("is_completed"):
+            break
+        pending = (
+            session.query(HumanApprovalORM)
+            .filter_by(status="PENDING")
+            .order_by(HumanApprovalORM.requested_at.desc())
+            .first()
+        )
+        if pending:
+            service.approval_engine.resolve_approval(pending.id, approved=True)
+        result_state = await service.start_workflow(
+            project_id=project.id,
+            user_requirement="approved",
+        )
 
     assert result_state["is_completed"] is True
     assert result_state["current_phase"] == "COMPLETED"
@@ -169,7 +187,7 @@ async def test_scenario_a_full_5_agent_enterprise_topology(topology_env):
 @pytest.mark.asyncio
 async def test_scenario_b_standalone_microservice_agent2_disabled(topology_env):
     """Scenario B: Standalone microservice with Agent 2 (Mock Vendor) disabled."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Standalone Microservice", target_framework="fastapi")
     session.add(project)
@@ -202,16 +220,23 @@ async def test_scenario_b_standalone_microservice_agent2_disabled(topology_env):
     )
     assert spec_state["spec_approved"] is False
 
-    # Human approves specification
-    approval = session.query(HumanApprovalORM).filter_by(gate_type="SPECIFICATION", status="PENDING").first()
-    assert approval is not None
-    service.approval_engine.resolve_approval(approval.id, approved=True)
-
-    # Step 2: Resume with approval -> runs Agent 3, Agent 4, Agent 5 (Agent 2 skipped)
-    result_state = await service.start_workflow(
-        project_id=project.id,
-        user_requirement="Specifications approved. Proceed with full application implementation.",
-    )
+    # Approve all pending human gates sequentially through to release (Agent 2 skipped)
+    result_state = spec_state
+    for _ in range(8):
+        if result_state.get("is_completed"):
+            break
+        pending = (
+            session.query(HumanApprovalORM)
+            .filter_by(status="PENDING")
+            .order_by(HumanApprovalORM.requested_at.desc())
+            .first()
+        )
+        if pending:
+            service.approval_engine.resolve_approval(pending.id, approved=True)
+        result_state = await service.start_workflow(
+            project_id=project.id,
+            user_requirement="approved",
+        )
 
     assert result_state["is_completed"] is True
     assert result_state["current_phase"] == "COMPLETED"
@@ -225,7 +250,7 @@ async def test_scenario_b_standalone_microservice_agent2_disabled(topology_env):
 @pytest.mark.asyncio
 async def test_scenario_c_rapid_prototype_agent4_disabled_honest_reporting(topology_env):
     """Scenario C: Rapid prototype flow with Agent 4 (QA) disabled. Honest reporting: SKIPPED."""
-    session, git_service, resolver, tracker, tmp = topology_env
+    session, git_service, resolver, tracker, _tmp = topology_env
 
     project = ProjectORM(name="Rapid Prototype System", target_framework="fastapi")
     session.add(project)
@@ -258,16 +283,23 @@ async def test_scenario_c_rapid_prototype_agent4_disabled_honest_reporting(topol
     )
     assert spec_state["spec_approved"] is False
 
-    # Human approves specification
-    approval = session.query(HumanApprovalORM).filter_by(gate_type="SPECIFICATION", status="PENDING").first()
-    assert approval is not None
-    service.approval_engine.resolve_approval(approval.id, approved=True)
-
-    # Step 2: Resume with approval -> runs Agent 3, Agent 5 (Agent 2 and Agent 4 skipped)
-    result_state = await service.start_workflow(
-        project_id=project.id,
-        user_requirement="Specifications approved. Proceed with full application implementation.",
-    )
+    # Approve all pending human gates sequentially through to release (Agent 2 & Agent 4 skipped)
+    result_state = spec_state
+    for _ in range(8):
+        if result_state.get("is_completed"):
+            break
+        pending = (
+            session.query(HumanApprovalORM)
+            .filter_by(status="PENDING")
+            .order_by(HumanApprovalORM.requested_at.desc())
+            .first()
+        )
+        if pending:
+            service.approval_engine.resolve_approval(pending.id, approved=True)
+        result_state = await service.start_workflow(
+            project_id=project.id,
+            user_requirement="approved",
+        )
 
     assert result_state["is_completed"] is True
     assert result_state["current_phase"] == "COMPLETED"

@@ -58,3 +58,11 @@ class LLMModelNotFoundError(LLMError):
 class ConfigurationError(AAISEException):
     pass
 
+
+class SandboxUnavailableError(AAISEException):
+    pass
+
+
+class SandboxPolicyError(AAISEException):
+    pass
+

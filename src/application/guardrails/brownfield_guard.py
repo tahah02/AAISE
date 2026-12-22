@@ -39,13 +39,13 @@ def _parse_requirements_packages(content: str) -> set[str]:
 def _parse_package_json_deps(content: str) -> set[str]:
     try:
         data = json.loads(content or "{}")
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return set()
     deps: set[str] = set()
     for section in ("dependencies", "devDependencies"):
         sec = data.get(section)
         if isinstance(sec, dict):
-            deps.update(str(k).strip().lower() for k in sec.keys())
+            deps.update(str(k).strip().lower() for k in sec)
     return deps
 
 
@@ -183,7 +183,7 @@ class BrownfieldGuard:
         ratio_cap = max_patch_ratio if max_patch_ratio is not None else BrownfieldGuard.get_max_patch_ratio()
         if not explicit_rewrite and len(existing_norm) >= 4 and 0.0 < ratio_cap < 1.0:
             touched_existing = [
-                _norm(p) for p in proposed_files.keys() if _norm(p).lower() in existing_norm
+                _norm(p) for p in proposed_files if _norm(p).lower() in existing_norm
             ]
             ratio = len(touched_existing) / len(existing_norm)
             if ratio > ratio_cap:

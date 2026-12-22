@@ -1,7 +1,6 @@
 import json
 import tempfile
-import uuid
-from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -10,14 +9,14 @@ from src.application.agents.qa_engineer import QAEngineerAgent
 from src.domain.enums import AgentType, LLMProvider
 from src.domain.tools import execute_file_write
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
-    TestRunORM,
-    TestResultORM,
+    AgentTaskORM,
+    Base,
     DefectORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
+    TestResultORM,
+    TestRunORM,
 )
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
@@ -30,55 +29,27 @@ class MockQAGateway(ILLMGateway):
         self.fail_contract = fail_contract
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
-        if self.fail_contract:
-            results = [
-                {
-                    "test_key": "UT-01",
-                    "category": "UNIT",
-                    "endpoint": "/api/calculations",
-                    "http_method": "POST",
-                    "expected_status": 201,
-                    "actual_status": 500,
-                    "status": "FAILED",
-                    "severity": "HIGH",
-                    "details": "Contract schema mismatch: response missing calculation_id",
-                },
-                {
-                    "test_key": "UT-02",
-                    "category": "UNIT",
-                    "endpoint": "/api/calculations/1",
-                    "http_method": "GET",
-                    "expected_status": 200,
-                    "actual_status": 200,
-                    "status": "PASSED",
-                    "details": "Summation result matches contract",
-                },
-            ]
-            summary = "1 contract test failed."
-        else:
-            results = [
-                {
-                    "test_key": "UT-01",
-                    "category": "UNIT",
-                    "endpoint": "/api/calculations",
-                    "http_method": "POST",
-                    "expected_status": 201,
-                    "actual_status": 201,
-                    "status": "PASSED",
-                    "details": "Calculation record created successfully",
-                },
-                {
-                    "test_key": "UT-02",
-                    "category": "UNIT",
-                    "endpoint": "/api/calculations/1",
-                    "http_method": "GET",
-                    "expected_status": 200,
-                    "actual_status": 200,
-                    "status": "PASSED",
-                    "details": "Summation result matches contract: 1 + 1 + 1 = 3",
-                },
-            ]
-            summary = "All contract tests passed."
+        plan = [
+            {
+                "test_key": "IT-01",
+                "test_name": "Create calculation",
+                "category": "CONTRACT",
+                "endpoint": "/api/calculations",
+                "http_method": "POST",
+                "payload": {"a": 1, "b": 2},
+                "expected_status": 201,
+            },
+            {
+                "test_key": "IT-02",
+                "test_name": "Get calculation",
+                "category": "CONTRACT",
+                "endpoint": "/api/calculations/1",
+                "http_method": "GET",
+                "expected_status": 200,
+            },
+        ]
+        summary = "Planned calculation contract tests."
+        results = plan
 
         payload = {
             "test_results": results,
@@ -154,20 +125,48 @@ def qa_flow_env():
 
 @pytest.mark.asyncio
 async def test_qa_flow_evaluates_contracts_and_persists_results(qa_flow_env):
+    from unittest.mock import MagicMock, patch
+
     db, proj, task, execution, workspace = qa_flow_env
 
     resolver = LLMProviderResolver(litellm_adapter=MockQAGateway(fail_contract=False))
     tracker = TokenTrackerService(db=db)
     agent = QAEngineerAgent(resolver=resolver, tracker=tracker, db=db)
 
+    class _PassClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            r = MagicMock(status_code=200, text='{"status":"ok"}')
+            r.json.return_value = {"status": "ok"}
+            return r
+
+        async def request(self, method, url, **kwargs):
+            code = 201 if method == "POST" else 200
+            r = MagicMock(status_code=code, text='{"id":"1","sum":3}')
+            r.json.return_value = {"id": "1", "sum": 3}
+            return r
+
     ctx = AgentContext(
         project_id=proj.id,
         task_id=task.id,
         agent_execution_id=execution.id,
         workspace_path=workspace,
+        additional_metadata={
+            "test_spec_content": "## IT-01 — Create Calculation\n## IT-02 — Get Calculation",
+            "channel_base_url": "http://127.0.0.1:8910",
+        },
     )
 
-    result = await agent.execute(ctx, "Evaluate Calculation API endpoints.")
+    with patch("src.application.agents.qa_engineer.httpx.AsyncClient", _PassClient):
+        result = await agent.execute(ctx, "Evaluate Calculation API endpoints.")
 
     # 1. Verify agent result metadata
     assert result.success is True
@@ -190,20 +189,48 @@ async def test_qa_flow_evaluates_contracts_and_persists_results(qa_flow_env):
 
 @pytest.mark.asyncio
 async def test_qa_flow_defect_detection_and_remediation_trigger(qa_flow_env):
+    from unittest.mock import MagicMock, patch
+
     db, proj, task, execution, workspace = qa_flow_env
 
     resolver = LLMProviderResolver(litellm_adapter=MockQAGateway(fail_contract=True))
     tracker = TokenTrackerService(db=db)
     agent = QAEngineerAgent(resolver=resolver, tracker=tracker, db=db)
 
+    class _FailPostClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            r = MagicMock(status_code=200, text='{"status":"ok"}')
+            r.json.return_value = {"status": "ok"}
+            return r
+
+        async def request(self, method, url, **kwargs):
+            code = 422 if method == "POST" else 200
+            r = MagicMock(status_code=code, text='{"error":"missing calculation_id"}')
+            r.json.return_value = {"error": "missing calculation_id"}
+            return r
+
     ctx = AgentContext(
         project_id=proj.id,
         task_id=task.id,
         agent_execution_id=execution.id,
         workspace_path=workspace,
+        additional_metadata={
+            "test_spec_content": "## IT-01 — Create Calculation\n## IT-02 — Get Calculation",
+            "channel_base_url": "http://127.0.0.1:8911",
+        },
     )
 
-    result = await agent.execute(ctx, "Evaluate Calculation API endpoints.")
+    with patch("src.application.agents.qa_engineer.httpx.AsyncClient", _FailPostClient):
+        result = await agent.execute(ctx, "Evaluate Calculation API endpoints.")
 
     # 1. Verify failed result
     assert result.success is False
@@ -217,5 +244,5 @@ async def test_qa_flow_defect_detection_and_remediation_trigger(qa_flow_env):
     assert defect is not None
     assert defect.severity == "HIGH"
     assert defect.assigned_agent == AgentType.MAIN_CODING.value
-    assert "UT-01" in defect.description
+    assert "IT-01" in defect.description
     assert "calculation_id" in defect.description

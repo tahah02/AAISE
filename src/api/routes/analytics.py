@@ -1,30 +1,31 @@
 import json
 import uuid
 from typing import Any
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
 
-from src.infrastructure.db.session import get_db
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from src.application.guardrails.limits import ExecutionLimitsGuard
 from src.infrastructure.db.models import (
-    utc_now,
-    ProjectORM,
-    WorkflowRunORM,
-    TokenUsageORM,
-    ToolExecutionORM,
-    LLMInvocationORM,
     AgentExecutionORM,
     AgentTaskORM,
+    ConversationORM,
     HumanApprovalORM,
-    TestRunORM,
+    LLMInvocationORM,
+    MessageORM,
+    ProjectORM,
+    SecurityFindingORM,
+    SecurityScanORM,
     TestCaseORM,
     TestResultORM,
-    SecurityScanORM,
-    SecurityFindingORM,
-    ConversationORM,
-    MessageORM,
+    TestRunORM,
+    TokenUsageORM,
+    ToolExecutionORM,
+    WorkflowRunORM,
+    utc_now,
 )
-from src.application.guardrails.limits import ExecutionLimitsGuard
+from src.infrastructure.db.session import get_db
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -175,7 +176,7 @@ def get_analytics_overview(
         meta = {}
         try:
             meta = json.loads(msg_row.metadata_json or "{}")
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             meta = {}
         category = str(meta.get("category") or "POLICY_VIOLATION").upper()
         category_counts[category] = category_counts.get(category, 0) + 1
@@ -351,7 +352,7 @@ def get_analytics_tokens(
     if project_id:
         q = q.filter(ProjectORM.id == project_id)
 
-    q = q.order_by(desc(LLMInvocationORM.invoked_at))
+    q = q.order_by(LLMInvocationORM.invoked_at.desc())
     rows = q.limit(limit).all()
 
     # Aggregations
@@ -503,7 +504,7 @@ def get_analytics_qa_reports(
     if project_id:
         q = q.filter(TestRunORM.project_id == project_id)
 
-    runs = q.order_by(desc(TestRunORM.executed_at)).limit(limit).all()
+    runs = q.order_by(TestRunORM.executed_at.desc()).limit(limit).all()
 
     run_list = []
     for run, proj_name in runs:
@@ -557,7 +558,7 @@ def get_analytics_security(
     if project_id:
         q = q.filter(SecurityScanORM.project_id == project_id)
 
-    scans = q.order_by(desc(SecurityScanORM.scanned_at)).limit(limit).all()
+    scans = q.order_by(SecurityScanORM.scanned_at.desc()).limit(limit).all()
 
     scan_list = []
     for scan, proj_name in scans:
@@ -615,7 +616,7 @@ def get_analytics_approvals(
     if project_id:
         q = q.filter(WorkflowRunORM.project_id == project_id)
 
-    apps = q.order_by(desc(HumanApprovalORM.requested_at)).limit(limit).all()
+    apps = q.order_by(HumanApprovalORM.requested_at.desc()).limit(limit).all()
 
     approval_list = []
     for app, proj_id, proj_name in apps:

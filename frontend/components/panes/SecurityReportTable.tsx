@@ -1,8 +1,9 @@
 import React from "react";
 import { ShieldCheck } from "lucide-react";
+import type { ChatMessage } from "@/components/chat/types";
 
 interface SecurityReportTableProps {
-  messages: Array<{ sender: string; text?: string; [key: string]: any }>;
+  messages: ChatMessage[];
 }
 
 export const SecurityReportTable: React.FC<SecurityReportTableProps> = ({
@@ -28,20 +29,43 @@ export const SecurityReportTable: React.FC<SecurityReportTableProps> = ({
 
   const latestSec = secMsgs[secMsgs.length - 1];
   const secText = latestSec.text || "";
+  const secUpper = secText.toUpperCase();
+  const isSecRunning =
+    secUpper.includes("RUNNING") ||
+    secUpper.includes("IN PROGRESS") ||
+    secUpper.includes("SCANNING") ||
+    secUpper.includes("AUDITING");
+  const isSecSkipped = secUpper.includes("SKIPPED") || secText.includes("Not Scanned");
   const hasVulns =
-    secText.includes("CRITICAL") || secText.includes("HIGH") || secText.includes("VULNERABILITY");
-  const isSecSkipped = secText.includes("SKIPPED") || secText.includes("Not Scanned");
+    secUpper.includes("FAILED") ||
+    secUpper.includes("CRITICAL") ||
+    secUpper.includes("HIGH") ||
+    secUpper.includes("VULNERABILITY") ||
+    secUpper.includes("VULNERABILITIES DETECTED");
+  const isExplicitlyClean =
+    !isSecRunning &&
+    !isSecSkipped &&
+    !hasVulns &&
+    (secUpper.includes("PASSED") || secUpper.includes("VERIFIED CLEAN") || secUpper.includes("0 VULNERABILIT") || secUpper.includes("0 FINDINGS"));
 
-  const secBadgeClass = isSecSkipped
+  const secBadgeClass = isSecRunning
+    ? "text-amber-300 bg-amber-500/10 border-amber-500/25"
+    : isSecSkipped
     ? "text-zinc-400 bg-white/[0.04] border-white/[0.08]"
     : hasVulns
     ? "text-rose-400 bg-rose-500/10 border-rose-500/25"
-    : "text-emerald-400 bg-emerald-500/10 border-emerald-500/25";
-  const secBadgeText = isSecSkipped
+    : isExplicitlyClean
+    ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/25"
+    : "text-zinc-400 bg-white/[0.04] border-white/[0.08]";
+  const secBadgeText = isSecRunning
+    ? "RUNNING"
+    : isSecSkipped
     ? "SKIPPED"
     : hasVulns
     ? "VULNERABILITIES DETECTED"
-    : "VERIFIED CLEAN";
+    : isExplicitlyClean
+    ? "VERIFIED CLEAN"
+    : "PENDING";
 
   const secLines = secText.split("\n");
   const secEvidenceRows = secLines

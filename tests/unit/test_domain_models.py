@@ -1,24 +1,25 @@
 import uuid
+
 import pytest
 from pydantic import ValidationError
 
 from src.domain.enums import (
-    ProjectStatus,
-    TargetLanguage,
     ApprovalGateType,
     ApprovalStatus,
+    ProjectStatus,
     RepositoryType,
     Severity,
+    TargetLanguage,
     TestCaseCategory,
 )
+from src.domain.exceptions import ApprovalPendingError, EntityNotFoundError
 from src.domain.models import (
-    Project,
     GitReleaseManifest,
-    TestCase,
-    SecurityFinding,
     HumanApproval,
+    Project,
+    SecurityFinding,
+    TestCase,
 )
-from src.domain.exceptions import EntityNotFoundError, ApprovalPendingError
 
 
 def test_project_instantiation_valid():

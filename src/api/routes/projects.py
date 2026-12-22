@@ -1,38 +1,37 @@
-from src.infrastructure.orchestration.approval_engine import ApprovalEngine
-
-from pathlib import Path
-
 import io
 import logging
 import os
 import shutil
-import zipfile
 import uuid
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from src.infrastructure.orchestration.approval_engine import ApprovalEngine
 
 logger = logging.getLogger(__name__)
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, status
-
 from fastapi.responses import StreamingResponse
-
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
+
 from src.domain.enums import RepositoryType
-from src.infrastructure.db.models import (
-    ProjectAgentConfigORM,
-    ProjectFileORM,
-    ProjectORM,
-    WorkflowRunORM,
-    WorkflowCheckpointORM,
-    HumanApprovalORM,
-    ConversationORM,
-    MessageORM,
-)
-import json
 from src.infrastructure.config import settings
+from src.infrastructure.db.models import (
+    ConversationORM,
+    HumanApprovalORM,
+    MessageORM,
+    ProjectAgentConfigORM,
+    ProjectORM,
+    WorkflowCheckpointORM,
+    WorkflowRunORM,
+)
 from src.infrastructure.db.session import get_db
-from src.infrastructure.git.git_service import GitService
 from src.infrastructure.execution.process_manager import ProjectProcessManager
+from src.infrastructure.git.git_service import GitService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -74,7 +73,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
         (
             "AGENT_1",
             "Agent 1: Documentation Reviewer",
-            False,
+            True,
             True,
             "bedrock",
             "global.anthropic.claude-sonnet-4-6",
@@ -87,7 +86,7 @@ def get_default_agent_specs() -> list[dict[str, object]]:
             "bedrock",
             "global.anthropic.claude-sonnet-4-6",
         ),
-        ("AGENT_3", "Agent 3: Main Coding Agent", False, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
+        ("AGENT_3", "Agent 3: Main Coding Agent", True, True, "bedrock", "global.anthropic.claude-sonnet-4-6"),
         (
             "AGENT_4",
             "Agent 4: Independent QA Engineer",
@@ -123,7 +122,7 @@ def ensure_project_agent_configs(
     specs = get_default_agent_specs()
 
     for spec in specs:
-        key = spec["agent_type"]
+        key = str(spec["agent_type"])
         orm = existing_by_type.get(key)
         if not orm:
             for ex_key, ex_orm in existing_by_type.items():
@@ -161,6 +160,11 @@ def ensure_project_agent_configs(
                     is_enabled = agent_toggles.get(
                         "agent5", agent_toggles.get("agent5_enabled", spec["default_enabled"])
                     )
+            if spec["is_mandatory"] and not is_enabled:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} is mandatory and cannot be disabled.",
+                )
 
             orm = ProjectAgentConfigORM(
                 project_id=project_id,
@@ -182,7 +186,7 @@ def ensure_project_agent_configs(
 
 
 @router.get("", response_model=list[ProjectItem])
-def list_projects(db: Session = Depends(get_db)):
+def list_projects(db: Session = Depends(get_db)) -> list[ProjectItem]:
     projects = db.query(ProjectORM).order_by(ProjectORM.created_at.desc()).all()
     git_service = GitService(db=db)
     return [
@@ -200,22 +204,47 @@ def list_projects(db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=ProjectItem, status_code=status.HTTP_201_CREATED)
-def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
+def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)) -> ProjectItem:
+    if req.git_remote_url and req.git_remote_url.strip():
+        from src.application.guardrails.high_risk_guard import HighRiskGuard
+
+        allowed, reason = HighRiskGuard.validate_git_remote_url(req.git_remote_url.strip())
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason or "Invalid git_remote_url")
+
+    validated_custom_ws: str | None = None
+    if req.custom_workspace_path and req.custom_workspace_path.strip():
+        raw_ws = req.custom_workspace_path.strip()
+        if ".." in Path(raw_ws).parts:
+            raise HTTPException(status_code=400, detail="custom_workspace_path cannot contain parent traversal ('..').")
+        workspace_root = Path(os.getenv("AAISE_WORKSPACE_ROOT", "./workspace")).resolve()
+        candidate_ws = Path(raw_ws)
+        resolved_ws = (workspace_root / candidate_ws).resolve() if not candidate_ws.is_absolute() else candidate_ws.resolve()
+        if resolved_ws == workspace_root or not resolved_ws.is_relative_to(workspace_root):
+            raise HTTPException(
+                status_code=400,
+                detail=f"custom_workspace_path must reside inside the configured workspace root '{workspace_root}'.",
+            )
+        validated_custom_ws = str(resolved_ws)
+
+    if req.agent_toggles:
+        for mand_key, aliases in (("AGENT_1", ("agent1", "agent1_enabled")), ("AGENT_3", ("agent3", "agent3_enabled"))):
+            for alias in aliases:
+                if alias in req.agent_toggles and req.agent_toggles[alias] is False:
+                    raise HTTPException(status_code=400, detail=f"{mand_key} is mandatory and cannot be disabled.")
 
     project = ProjectORM(
         name=req.name,
         description=req.description,
         target_framework=req.target_framework,
         status="ACTIVE",
-        git_remote_url=req.git_remote_url,
+        git_remote_url=req.git_remote_url.strip() if req.git_remote_url and req.git_remote_url.strip() else None,
+        custom_workspace_path=validated_custom_ws,
     )
 
     db.add(project)
 
     db.flush()
-
-    if req.custom_workspace_path:
-        project.custom_workspace_path = req.custom_workspace_path
 
     db.commit()
 
@@ -243,9 +272,8 @@ def delete_project(
     project_id: uuid.UUID,
     confirm: bool = False,
     db: Session = Depends(get_db),
-):
-    strict_delete = os.getenv("AAISE_STRICT_DELETE_APPROVAL", "false").strip().lower() == "true"
-    if strict_delete and not confirm:
+) -> dict[str, Any]:
+    if not confirm:
         raise HTTPException(
             status_code=403,
             detail="Explicit human confirmation required for irreversible project deletion (pass ?confirm=true).",
@@ -256,12 +284,27 @@ def delete_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     try:
+        from src.domain.workspace_utils import MARKER_FILENAME
+
         git_service = GitService(db=db)
-        repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP))
+        base_ws_root = git_service.base_workspace_dir.resolve()
+        repo_dir = Path(git_service.get_repository_path(project.id, RepositoryType.CHANNEL_APP)).resolve()
         ws_dir = repo_dir.parent if repo_dir.name in ("channel-app", "mock-vendor-api") else repo_dir
-        if ws_dir.exists() and ws_dir.is_dir():
+        marker_file = ws_dir / MARKER_FILENAME
+        is_owned_by_project = (
+            marker_file.exists()
+            and marker_file.read_text(encoding="utf-8").strip() == str(project.id)
+        )
+        is_uuid_subdir = ws_dir.name == str(project.id)
+        if (
+            ws_dir.exists()
+            and ws_dir.is_dir()
+            and ws_dir != base_ws_root
+            and ws_dir.is_relative_to(base_ws_root)
+            and (is_owned_by_project or is_uuid_subdir)
+        ):
             shutil.rmtree(ws_dir, ignore_errors=True)
-    except Exception as e:
+    except OSError as e:
         logger.warning(f"Could not delete workspace directory for project {project_id}: {e}")
 
     db.delete(project)
@@ -271,7 +314,7 @@ def delete_project(
 
 
 @router.get("/{project_id}/branches")
-def get_project_branches(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_project_branches(project_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -298,8 +341,8 @@ def get_project_branches(project_id: uuid.UUID, db: Session = Depends(get_db)):
         try:
             git_service.checkout_branch(project.id, RepositoryType.CHANNEL_APP, "develop")
             current_branch = "develop"
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - fallback branch display if checkout unavailable
+            logger.debug("Could not auto-checkout develop branch for %s: %s", project.id, exc)
     elif current_branch and current_branch not in clean_branches:
         current_branch = clean_branches[0] if clean_branches else None
 
@@ -311,7 +354,7 @@ def get_project_branches(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/{project_id}/diff")
-def get_project_diff(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_project_diff(project_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -333,7 +376,7 @@ def get_project_diff(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/{project_id}/download")
-def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_db)) -> StreamingResponse:
 
     project = db.query(ProjectORM).filter_by(id=project_id).first()
 
@@ -387,7 +430,7 @@ def download_project_codebase(project_id: uuid.UUID, db: Session = Depends(get_d
 
 
 @router.get("/{project_id}/file")
-def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Depends(get_db)):
+def get_project_file_content(project_id: uuid.UUID, path: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     from src.application.guardrails.high_risk_guard import HighRiskGuard
     from src.domain.workspace_utils import resolve_project_workspace
 
@@ -447,7 +490,7 @@ def _format_agents_response(
 
     agents_list = []
     for spec in get_default_agent_specs():
-        key = spec["agent_type"]
+        key = str(spec["agent_type"])
         cfg = by_type.get(key)
         is_en = cfg.is_enabled if cfg else spec["default_enabled"]
         prov = cfg.provider if cfg else spec["default_provider"]
@@ -468,18 +511,18 @@ def _format_agents_response(
         "project_id": str(project_id),
         "agents": agents_list,
         "toggles": {
-            "agent1": by_type.get("AGENT_1").is_enabled if by_type.get("AGENT_1") else True,
-            "agent2": by_type.get("AGENT_2").is_enabled if by_type.get("AGENT_2") else True,
-            "agent3": by_type.get("AGENT_3").is_enabled if by_type.get("AGENT_3") else True,
-            "agent4": by_type.get("AGENT_4").is_enabled if by_type.get("AGENT_4") else True,
-            "agent5": by_type.get("AGENT_5").is_enabled if by_type.get("AGENT_5") else True,
+            "agent1": by_type["AGENT_1"].is_enabled if "AGENT_1" in by_type else True,
+            "agent2": by_type["AGENT_2"].is_enabled if "AGENT_2" in by_type else True,
+            "agent3": by_type["AGENT_3"].is_enabled if "AGENT_3" in by_type else True,
+            "agent4": by_type["AGENT_4"].is_enabled if "AGENT_4" in by_type else True,
+            "agent5": by_type["AGENT_5"].is_enabled if "AGENT_5" in by_type else True,
         },
     }
 
 
 @router.get("/{project_id}/agents")
 @router.get("/{project_id}/agent-configs")
-def get_project_agents(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_project_agents(project_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -493,7 +536,7 @@ def update_project_agents(
     project_id: uuid.UUID,
     req: UpdateAgentsRequest,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -521,6 +564,13 @@ def update_project_agents(
             toggles_to_apply["AGENT_4"] = req.toggles["agent4"]
         if "agent5" in req.toggles:
             toggles_to_apply["AGENT_5"] = req.toggles["agent5"]
+
+    for mand_key in ("AGENT_1", "AGENT_3"):
+        if toggles_to_apply.get(mand_key) is False:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{mand_key} is mandatory and cannot be disabled.",
+            )
 
     for c in configs:
         atype = str(c.agent_type).upper()
@@ -554,7 +604,7 @@ def update_project_agent_config(
     agent_id: str,
     req: UpdateAgentConfigRequest,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -563,24 +613,20 @@ def update_project_agent_config(
     norm_id = agent_id.upper()
     for c in configs:
         atype = str(c.agent_type).upper()
-        if norm_id in atype or (norm_id in ("AGENT2", "AGENT_2", "MOCK") and "MOCK" in atype):
-            target = c
-            break
-        elif norm_id in ("AGENT4", "AGENT_4", "QA") and "QA" in atype:
-            target = c
-            break
-        elif norm_id in ("AGENT5", "AGENT_5", "SEC") and "SEC" in atype:
-            target = c
-            break
-        elif norm_id in ("AGENT1", "AGENT_1", "DOC") and "DOC" in atype:
-            target = c
-            break
-        elif norm_id in ("AGENT3", "AGENT_3", "MAIN") and "MAIN" in atype:
+        if norm_id in atype or (norm_id in ("AGENT2", "AGENT_2", "MOCK") and "MOCK" in atype) or norm_id in ("AGENT4", "AGENT_4", "QA") and "QA" in atype or norm_id in ("AGENT5", "AGENT_5", "SEC") and "SEC" in atype or norm_id in ("AGENT1", "AGENT_1", "DOC") and "DOC" in atype or norm_id in ("AGENT3", "AGENT_3", "MAIN") and "MAIN" in atype:
             target = c
             break
 
     if target:
         if req.is_enabled is not None:
+            atype_upper = str(target.agent_type).upper()
+            if req.is_enabled is False and (
+                "AGENT_1" in atype_upper or "DOC" in atype_upper or "AGENT_3" in atype_upper or "MAIN" in atype_upper
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{target.agent_type} is mandatory and cannot be disabled.",
+                )
             target.is_enabled = req.is_enabled
         if req.provider is not None:
             target.provider = req.provider
@@ -600,22 +646,38 @@ def update_project_agent_config(
 
 
 @router.get("/{project_id}/approvals/pending")
-def get_pending_approvals(project_id: uuid.UUID, db: Session = Depends(get_db)):
-
-    engine = ApprovalEngine(db=db)
-
-    return engine.get_pending_approvals_for_project(project_id=project_id, db=db)
+def get_pending_approvals(project_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    pending = (
+        db.query(HumanApprovalORM)
+        .join(WorkflowRunORM, HumanApprovalORM.workflow_run_id == WorkflowRunORM.id)
+        .filter(
+            WorkflowRunORM.project_id == project_id,
+            HumanApprovalORM.status == "PENDING",
+        )
+        .order_by(HumanApprovalORM.requested_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": str(a.id),
+            "workflow_run_id": str(a.workflow_run_id),
+            "gate_type": a.gate_type,
+            "status": a.status,
+            "requested_at": a.requested_at.isoformat() if a.requested_at else None,
+        }
+        for a in pending
+    ]
 
 
 @router.get("/{project_id}/messages")
-def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
 
     project = db.query(ProjectORM).filter_by(id=project_id).first()
 
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    messages = []
+    messages: list[dict[str, Any]] = []
 
     runs = (
         db.query(WorkflowRunORM)
@@ -680,8 +742,8 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
                 if m.metadata_json:
                     try:
                         meta = json.loads(m.metadata_json)
-                    except Exception:
-                        pass
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        meta = {}
                 formatted.append(
                     {
                         "id": str(m.id),
@@ -729,8 +791,8 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
                 break
 
-        except Exception:
-            pass
+        except (json.JSONDecodeError, TypeError, ValueError):
+            user_req = user_req or ""
 
     if not user_req:
         for cp in all_checkpoints:
@@ -742,8 +804,8 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
                     break
 
-            except Exception:
-                pass
+            except (json.JSONDecodeError, TypeError, ValueError):
+                user_req = user_req or ""
 
     init_time_str = first_run.created_at.strftime("%H:%M") if first_run.created_at else "12:00"
     time_str = latest_run.created_at.strftime("%H:%M") if latest_run.created_at else "12:00"
@@ -786,8 +848,8 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
             if m.metadata_json:
                 try:
                     meta = json.loads(m.metadata_json)
-                except Exception:
-                    pass
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    meta = {}
 
             app_id = meta.get("approvalId")
             if app_id:
@@ -838,7 +900,7 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
                     f"Build and implement {project.name} ({project.target_framework}) according to the attached specification document.\n\n"
                     f"## Attached Requirements & Architectural Specification:\n\n{tdd_content}"
                 )
-            except Exception:
+            except OSError:
                 user_req = f"Software requirements and architectural design for {project.name} ({project.target_framework})."
 
         if user_req:
@@ -898,23 +960,31 @@ def get_project_messages(project_id: uuid.UUID, db: Session = Depends(get_db)):
                 }
             )
 
-    has_dev = any(cp.checkpoint_key == "DEVELOPMENT" for cp in checkpoints) or has_code_on_disk
-
-    if has_dev and not any(m.get("sender") == "agent3" and "checklist" in m for m in messages):
-        messages.append(
-            {
-                "id": f"agent3-{latest_run.id}",
-                "sender": "agent3",
-                "senderName": "Agent 3 (Main Coding Agent)",
-                "timestamp": time_str,
-                "text": "Channel application code synthesized, built with 0 errors, and committed to repository.",
-                "checklist": [
-                    "Synthesized multi-file Clean Architecture structure",
-                    "Generated project configuration",
-                    "Verified build and dependency installation",
-                ],
-            }
-        )
+    dev_cp = next((cp for cp in reversed(checkpoints) if cp.checkpoint_key == "DEVELOPMENT"), None)
+    if dev_cp and not any(m.get("sender") == "agent3" and "checklist" in m for m in messages):
+        cp_state: dict[str, Any] = {}
+        try:
+            cp_state = json.loads(dev_cp.state_data) if dev_cp.state_data else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            cp_state = {}
+        if "build_success" in cp_state:
+            build_ok = cp_state.get("build_success") is True
+            messages.append(
+                {
+                    "id": f"agent3-{latest_run.id}",
+                    "sender": "agent3",
+                    "senderName": "Agent 3 (Main Coding Agent)",
+                    "timestamp": time_str,
+                    "text": (
+                        "Channel application build verification recorded as PASSED."
+                        if build_ok
+                        else "Channel application build verification recorded as FAILED."
+                    ),
+                    "buildInfo": {
+                        "buildSuccess": build_ok,
+                    },
+                }
+            )
 
     return {
         "run_id": str(latest_run.id) if latest_run else None,
@@ -948,7 +1018,7 @@ def run_project(
     project_id: uuid.UUID,
     req: RunProjectRequest | None = None,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -990,14 +1060,14 @@ def run_project(
 
         # Only mock-vendor-api exists so far (e.g. during MOCK_DEVELOPMENT approval before Agent 3 runs)
         return {
-            **mock_res,
+            **(mock_res or {}),
             "channel_app": None,
             "mock_vendor_api": mock_res,
         }
     except FileNotFoundError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to launch project: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to launch project: {e}") from e
 
 
 @router.post("/{project_id}/stop")
@@ -1005,7 +1075,7 @@ def stop_project(
     project_id: uuid.UUID,
     req: StopProjectRequest | None = None,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -1021,7 +1091,7 @@ def get_project_status(
     project_id: uuid.UUID,
     subsystem: str = "channel-app",
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -1051,7 +1121,7 @@ def get_project_logs(
     subsystem: str = "channel-app",
     tail: int = 100,
     db: Session = Depends(get_db),
-):
+) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")

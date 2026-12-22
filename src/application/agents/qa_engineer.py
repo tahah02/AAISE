@@ -1,25 +1,21 @@
 import asyncio
-import os
 import json
 import logging
 import re
-import subprocess
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+import httpx
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
-import httpx
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType
+from src.domain.enums import AgentType
 from src.domain.text_utils import extract_json_object
-from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool
 from src.infrastructure.db.models import DefectORM, TestCaseORM, TestResultORM, TestRunORM
-from src.infrastructure.execution.process_manager import ProjectProcessManager
-from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
@@ -58,7 +54,8 @@ def parse_planned_http_tests(content_data: dict[str, Any] | None) -> list[dict[s
         try:
             case = PlannedHTTPTestCase.model_validate(item)
             planned.append(case.model_dump())
-        except Exception:
+        except (ValueError, TypeError) as exc:
+            logger.debug("Skipping invalid planned HTTP test case: %s", exc)
             continue
     return planned
 
@@ -95,7 +92,8 @@ def _capture_created_ids(
 ) -> None:
     if not isinstance(resp_json, dict):
         return
-    inner = resp_json.get("data") if isinstance(resp_json.get("data"), dict) else resp_json
+    raw_data = resp_json.get("data")
+    inner: dict[str, Any] = raw_data if isinstance(raw_data, dict) else resp_json
     lowered = {str(k).lower(): v for k, v in inner.items()}
 
     base_ep = ep.split("?", 1)[0].rstrip("/").lower()
@@ -197,7 +195,7 @@ def _chain_payload_ids(
 
     def _walk(obj: object) -> object:
         if isinstance(obj, dict):
-            out = {}
+            out: dict[str, Any] = {}
             for k, v in obj.items():
                 k_low = str(k).lower()
                 res = _resolve_resource_for_key(k_low)
@@ -228,10 +226,12 @@ QA_SYSTEM_PROMPT = prompt_wrapper.get_system_prompt(AgentType.QA_ENGINEER, None)
 
 
 class QAEngineerAgent(BaseAgent):
+    """Independent black-box QA agent with strictly zero file, Git, or process-helper access."""
+
     def __init__(
         self,
         resolver: LLMProviderResolver,
-        git_service: GitService | None = None,
+        git_service: Any = None,
         tracker: TokenTrackerService | None = None,
         db: Session | None = None,
     ) -> None:
@@ -241,34 +241,23 @@ class QAEngineerAgent(BaseAgent):
             tracker=tracker,
             db=db,
         )
-        self.git_service = git_service
+        # Intentionally discard git_service: Agent 4 must have zero Git/filesystem access.
+        _ = git_service
 
     def get_system_prompt(self, context: AgentContext) -> str:
         return prompt_wrapper.get_system_prompt(self.agent_type, context)
 
     def get_tools(self) -> list[ToolDefinition]:
-        return [get_file_read_tool()]
-
-    def _read_xunit_spec(self, workspace_path: str) -> str:
-        try:
-            return execute_file_read(workspace_path, "docs/XUNIT_TEST_SPEC.md")
-        except FileNotFoundError:
-            return ""
-
-    def _read_technical_design(self, workspace_path: str) -> str:
-        try:
-            return execute_file_read(workspace_path, "docs/TECHNICAL_DESIGN.md")
-        except FileNotFoundError:
-            return ""
+        return []
 
     @staticmethod
-    def _parse_trx_file(trx_path: Path) -> list[dict]:
-        import xml.etree.ElementTree as ET
+    def _parse_trx_file(trx_path: Path) -> list[dict[str, Any]]:
         import re
+        import xml.etree.ElementTree as ET
 
         try:
             tree = ET.parse(trx_path)
-        except Exception as e:
+        except (OSError, ET.ParseError) as e:
             logger.warning(f"Could not parse TRX file at {trx_path}: {e}")
             return []
 
@@ -289,7 +278,7 @@ class QAEngineerAgent(BaseAgent):
                             clean_dur = f"{int(secs * 1000)}ms"
                         else:
                             clean_dur = f"{secs:.2f}s"
-                    except Exception:
+                    except (ValueError, TypeError):
                         clean_dur = duration
 
                 error_msg = ""
@@ -344,178 +333,43 @@ class QAEngineerAgent(BaseAgent):
 
         return results
 
-    def _execute_cli_tests(self, target_root: Path, target_framework: str = "csharp") -> tuple[bool, str, list[dict]]:
-        framework_lower = (target_framework or "").lower()
-        if not any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net")):
-            return False, "CLI test runner skipped for non-C# target framework.", []
-
-        test_projects = list(target_root.glob("**/*[Tt]est*/*.csproj"))
-        if not test_projects:
-            test_projects = list(target_root.glob("*[Tt]est*/*.csproj"))
-        if test_projects:
-            channel_tests = [p for p in test_projects if "mock-vendor" not in str(p).lower()]
-            if channel_tests:
-                test_projects = channel_tests
-
-        if test_projects:
-            try:
-                for old_trx in target_root.glob("**/test_results.trx"):
-                    try:
-                        old_trx.unlink()
-                    except Exception:
-                        pass
-
-                res = subprocess.run(
-                    [
-                        "dotnet", "test", str(test_projects[0]),
-                        "--logger", "trx;LogFileName=test_results.trx",
-                        "--nologo", "-v", "minimal",
-                    ],
-                    cwd=str(target_root),
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
-                output = f"{res.stdout}\n{res.stderr}".strip()
-                failed_match = re.search(r"Failed:\s*(\d+)", output)
-                has_failed = bool(failed_match and int(failed_match.group(1)) > 0)
-                success = (res.returncode == 0) and ("Build FAILED" not in output) and not has_failed
-
-                trx_files = list(target_root.glob("**/test_results.trx")) or list(target_root.glob("**/*.trx"))
-                trx_results = []
-                if trx_files:
-                    trx_results = self._parse_trx_file(trx_files[0])
-
-                return success, output, trx_results
-            except Exception as e:
-                logger.warning(f"Could not execute dotnet test: {e}")
-                return False, f"CLI runner execution error: {e}", []
-
-        return False, "No physical test project detected on disk.", []
-
     async def _execute_live_http_tests(
         self,
-        project_id: uuid.UUID | str,
-        target_framework: str,
-        test_cases: list[dict],
-        workspace_path: str,
-        stop_after_testing: bool | None = None,
-    ) -> tuple[bool, list[dict], str]:
-        ws_p = Path(workspace_path).resolve()
-        base_dir = str(ws_p.parent) if ws_p.name == str(project_id) else str(ws_p)
-        pm = ProjectProcessManager.get_instance(base_workspace_dir=base_dir)
-        live_results: list[dict] = []
+        test_cases: list[dict[str, Any]],
+        channel_base_url: str,
+        mock_base_url: str | None = None,
+        enable_chaos_probes: bool = False,
+    ) -> tuple[bool, list[dict[str, Any]], str]:
+        live_results: list[dict[str, Any]] = []
         execution_log = ""
-        server_launched = False
-        mock_launched = False
-        mock_base_url: str | None = None
-        base_url = ""
-
-        mock_dir = ws_p / "mock-vendor-api"
-        has_mock_service = mock_dir.exists() and (
-            any(mock_dir.glob("*.csproj"))
-            or (mock_dir / "main.py").exists()
-            or (mock_dir / "src" / "main.py").exists()
-            or (mock_dir / "server.js").exists()
-            or (mock_dir / "package.json").exists()
-        )
+        base_url = (channel_base_url or "").rstrip("/")
+        if not base_url:
+            return False, [], "No channel_base_url supplied by orchestrator for black-box HTTP testing."
 
         try:
-            extra_env: dict[str, str] = {}
-            if has_mock_service:
-                try:
-                    pm.stop_project(project_id, "mock-vendor-api")
-                except Exception:
-                    pass
-                mock_launch = pm.start_project(
-                    project_id=project_id,
-                    target_framework=target_framework,
-                    subsystem="mock-vendor-api",
-                )
-                mock_port = mock_launch.get("info", {}).get("port")
-                if mock_port:
-                    mock_launched = True
-                    mock_base_url = f"http://127.0.0.1:{mock_port}"
-                    extra_env["MockVendor__BaseUrl"] = mock_base_url
-                    extra_env["MOCK_VENDOR_URL"] = mock_base_url
-                    execution_log += f"Mock Vendor API launched on port {mock_port} (PID: {mock_launch.get('info', {}).get('pid')})\n"
-                    async with httpx.AsyncClient(timeout=2.0) as mock_probe:
-                        for _ in range(16):
-                            try:
-                                mr = await mock_probe.get(f"{mock_base_url}/health")
-                                if mr.status_code < 500:
-                                    execution_log += "Mock Vendor API health check confirmed responsive.\n"
-                                    break
-                            except Exception:
-                                pass
-                            await asyncio.sleep(0.5)
-
-            channel_dir = ws_p / "channel-app"
-            if channel_dir.exists():
-                if hasattr(pm, "get_status"):
-                    try:
-                        pm.stop_project(project_id, "channel-app")
-                    except Exception:
-                        pass
-                excluded_dirs = {".git", "bin", "obj", "node_modules", "__pycache__"}
-                for db_file in channel_dir.rglob("*"):
-                    if (
-                        db_file.is_file()
-                        and not any(part in excluded_dirs for part in db_file.parts)
-                        and (
-                            db_file.suffix.lower() in {".db", ".sqlite", ".sqlite3"}
-                            or db_file.name.lower().endswith((".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm"))
-                        )
-                    ):
-                        try:
-                            db_file.unlink()
-                        except OSError:
-                            pass
-
-            try:
-                launch_info = pm.start_project(
-                    project_id=project_id,
-                    target_framework=target_framework,
-                    subsystem="channel-app",
-                    extra_env=extra_env or None,
-                )
-            except TypeError:
-                launch_info = pm.start_project(
-                    project_id=project_id,
-                    target_framework=target_framework,
-                    subsystem="channel-app",
-                )
-            port = launch_info.get("info", {}).get("port")
-            if not port:
-                return False, test_cases, "Could not obtain port from launched service."
-            server_launched = True
-            base_url = f"http://localhost:{port}"
-            execution_log += f"Live service launched on port {port} (PID: {launch_info.get('info', {}).get('pid')})\n"
-
-            # Probe server for readiness (up to 8 seconds)
             ready = False
             async with httpx.AsyncClient(timeout=2.0) as probe:
-                for _ in range(16):
+                for _ in range(8):
                     try:
                         res = await probe.get(f"{base_url}/health")
                         if res.status_code < 500:
                             ready = True
                             break
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        ready = False
                     try:
                         res = await probe.get(f"{base_url}/swagger/v1/swagger.json")
                         if res.status_code == 200:
                             ready = True
                             break
-                    except Exception:
-                        pass
+                    except (httpx.HTTPError, OSError):
+                        ready = False
                     await asyncio.sleep(0.5)
 
             if not ready:
-                execution_log += "Service port open; proceeding with HTTP contract test execution.\n"
+                execution_log += f"Target {base_url} readiness probe did not return healthy; executing HTTP contracts.\n"
             else:
-                execution_log += "Service health check confirmed responsive.\n"
+                execution_log += f"Service health check confirmed responsive at {base_url}.\n"
 
             # Execute real HTTP contract calls
             consumed_post_identities: set[tuple[str, str]] = set()
@@ -567,7 +421,7 @@ class QAEngineerAgent(BaseAgent):
                     if payload and method in ("POST", "PUT", "PATCH") and "Content-Type" not in headers:
                         headers["Content-Type"] = "application/json"
 
-                    is_mock_target = mock_launched and mock_base_url and (
+                    is_mock_target = bool(mock_base_url) and (
                         t_key.upper().startswith("MT-")
                         or "/mock-vendor" in ep.lower()
                         or "/vendor/" in ep.lower()
@@ -593,7 +447,7 @@ class QAEngineerAgent(BaseAgent):
 
                     # Dynamically randomize unique fields to prevent false-negative 409 conflict loops with seed data.
                     # When mock vendor is active, preserve deterministic lookup fields (accountNumber, bankCode).
-                    def _randomize_payload(obj):
+                    def _randomize_payload(obj: Any, _tokens: tuple[str, ...] = unique_key_tokens) -> Any:
                         if isinstance(obj, dict):
                             new_obj = {}
                             for k, v in obj.items():
@@ -603,12 +457,12 @@ class QAEngineerAgent(BaseAgent):
                                     rand_suffix = uuid.uuid4().hex[:6]
                                     new_obj[k] = f"{parts[0]}_{rand_suffix}@{parts[1]}"
                                 elif (
-                                    not mock_launched
+                                    not mock_base_url
                                     and not kl.endswith("id")
                                     and isinstance(v, str)
                                     and v.strip()
                                     and not v.startswith("conflict_")
-                                    and any(tok in kl for tok in unique_key_tokens)
+                                    and any(tok in kl for tok in _tokens)
                                 ):
                                     rand_digits = str(uuid.uuid4().int % 10000).zfill(4)
                                     new_obj[k] = f"{v[:-4]}{rand_digits}" if len(v) >= 8 and v.isdigit() else f"{v}_{rand_digits}"
@@ -651,15 +505,15 @@ class QAEngineerAgent(BaseAgent):
                             seed_resp = await client.request(method, full_url, headers=headers, json=effective_payload)
                             if payload_ident and seed_resp.status_code in (200, 201, 409):
                                 consumed_post_identities.add(payload_ident)
-                        except Exception:
-                            pass
+                        except (httpx.HTTPError, OSError) as exc:
+                            logger.debug("Seed request failed during QA prep: %s", exc)
 
                     t0 = time.perf_counter()
                     try:
-                        req_kw = {"headers": headers}
+                        req_kw: dict[str, Any] = {"headers": headers}
                         if is_large_payload_test:
                             req_kw["content"] = b"X" * (32 * 1024 * 1024)
-                            req_kw["headers"]["Content-Type"] = "application/json"
+                            headers["Content-Type"] = "application/json"
                         elif effective_payload is not None:
                             if method in ("POST", "PUT", "PATCH"):
                                 req_kw["json"] = effective_payload
@@ -695,9 +549,9 @@ class QAEngineerAgent(BaseAgent):
                         if method == "POST" and actual_status in (200, 201) and resp.text:
                             try:
                                 _capture_created_ids(ep, resp.json(), created_ids_by_base, created_ids_by_resource)
-                            except Exception:
-                                pass
-                    except Exception as exc:
+                            except (ValueError, TypeError, KeyError) as exc:
+                                logger.debug("Could not parse response JSON for ID chaining: %s", exc)
+                    except (httpx.HTTPError, OSError) as exc:
                         latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                         actual_status = 0
                         resp_snippet = f"Connection error: {exc}"
@@ -721,23 +575,19 @@ class QAEngineerAgent(BaseAgent):
                         "curl_command": curl_cmd,
                     })
 
-                if (
-                    os.getenv("AAISE_ENABLE_CHAOS_PROBES", "true").strip().lower() == "true"
-                    and not os.environ.get("PYTEST_CURRENT_TEST")
-                    and live_results
-                ):
+                if enable_chaos_probes and live_results:
                     try:
                         from src.application.agents.chaos_probes import run_chaos_probes
 
                         chaos_results = await run_chaos_probes(base_url, test_cases, client)
                         live_results.extend(chaos_results)
-                    except Exception as chaos_exc:
+                    except Exception as chaos_exc:  # noqa: BLE001 - chaos probes are advisory
                         logger.warning(f"Chaos probes skipped: {chaos_exc}")
 
             all_passed = bool(live_results) and all(r.get("status") == "PASSED" for r in live_results)
             return all_passed, live_results, execution_log
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - capture any runtime/HTTP failure as structured QA failure
             logger.warning(f"Live HTTP execution encountered an issue: {e}")
             startup_failure = [
                 {
@@ -751,43 +601,23 @@ class QAEngineerAgent(BaseAgent):
                     "status": "FAILED",
                     "duration": "0ms",
                     "duration_ms": 0,
-                    "details": f"Startup failed · 0 live HTTP tests executed: {e}",
+                    "details": f"Live HTTP execution failed · 0 live HTTP tests executed: {e}",
                 }
             ]
             return False, startup_failure, f"Live HTTP execution failed: {e}"
 
-        finally:
-            should_stop = stop_after_testing if stop_after_testing is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            if server_launched:
-                if should_stop:
-                    try:
-                        pm.stop_project(project_id, "channel-app")
-                        logger.info(f"Clean shutdown completed for project {project_id} channel-app.")
-                    except Exception as e:
-                        logger.warning(f"Error stopping live channel-app: {e}")
-                else:
-                    logger.info(f"Test server remains active on base URL: {base_url} for user and Swagger inspection.")
-            if mock_launched:
-                if should_stop:
-                    try:
-                        pm.stop_project(project_id, "mock-vendor-api")
-                        logger.info(f"Clean shutdown completed for project {project_id} mock-vendor-api.")
-                    except Exception as e:
-                        logger.warning(f"Error stopping live mock-vendor-api: {e}")
-                else:
-                    logger.info(f"Mock Vendor API remains active on base URL: {mock_base_url}.")
-
     async def execute(self, context: AgentContext, input_text: str) -> AgentResult:
-        # Load XUnit test specifications document
-        test_spec = self._read_xunit_spec(context.workspace_path)
+        # Strict black-box: receive test spec & live service URLs exclusively via typed additional_metadata
+        input_data = context.additional_metadata or {}
+        test_spec = str(input_data.get("test_spec_content") or "").strip()
         if not test_spec:
             return AgentResult(
                 success=False,
-                summary="docs/XUNIT_TEST_SPEC.md not found in workspace. Cannot perform black-box testing.",
-                error_message="Missing test specification artifact",
+                summary="Test specification was not supplied by the orchestrator. Cannot perform black-box testing.",
+                error_message="Missing test_spec_content in AgentContext.additional_metadata",
             )
 
-        tdd_doc = self._read_technical_design(context.workspace_path)
+        tdd_doc = str(input_data.get("technical_design_content") or "").strip()
         tdd_section = (
             f"## Technical Design Document (Authoritative Section 3 Routes, DTO Schemas & Deterministic Mock Records):\n\n{tdd_doc}\n\n"
             if tdd_doc
@@ -795,77 +625,33 @@ class QAEngineerAgent(BaseAgent):
         )
         user_content = (
             f"{tdd_section}"
-            f"## XUnit Test Specifications Document:\n\n{test_spec}\n\n"
+            f"## Test Specifications Document:\n\n{test_spec}\n\n"
             f"## Evaluation Context:\n{input_text}"
         )
 
         messages = self.build_initial_messages(context, user_content)
-
         response = await self.execute_llm(context, messages, temperature=0.0)
 
-        content_data = extract_json_object(response.content) or {}
+        content_data = extract_json_object(response.content or "") or {}
         results_list = parse_planned_http_tests(content_data)
         if not results_list:
             retry_msgs = list(messages) + [
-                LLMMessage(role="assistant", content=response.content),
+                LLMMessage(role="assistant", content=response.content or ""),
                 LLMMessage(
                     role="user",
                     content='Your response could not be parsed or omitted `test_plan`. Return ONLY compact valid JSON `{"test_plan": [...], "overall_summary": "..."}` with NO `test_files`, NO `actual_status`, NO `status`, and NO markdown prose.',
                 ),
             ]
             response = await self.execute_llm(context, retry_msgs, temperature=0.0)
-            content_data = extract_json_object(response.content) or {}
+            content_data = extract_json_object(response.content or "") or {}
             results_list = parse_planned_http_tests(content_data)
 
-        test_files = content_data.get("test_files", {})
-        summary = content_data.get("overall_summary", "Black-box contract testing completed.")
-
-        # Never trust LLM-predicted pass/fail; runner execution below is the sole source of truth
-        passed_count = 0
-        failed_count = len(results_list)
-        overall_status = "FAILED"
-
-        # Locate channel repo path
-        channel_repo_path: Path | None = None
-        if self.git_service:
-            try:
-                channel_repo_path = Path(self.git_service.get_repository_path(
-                    project_id=context.project_id,
-                    repo_type=RepositoryType.CHANNEL_APP,
-                ))
-            except Exception:
-                pass
-        if not channel_repo_path:
-            channel_repo_path = Path(context.workspace_path) / "channel-app"
-
-        # Write dynamically generated test files only when no physical test project exists yet
         written_test_files: list[str] = []
-        target_root = channel_repo_path.parent if channel_repo_path.name == "channel-app" else channel_repo_path
-        existing_test_projects = bool(
-            list(target_root.glob("**/*[Tt]est*/*.csproj"))
-            or list(target_root.glob("*[Tt]est*/*.csproj"))
-        )
-        if test_files and not existing_test_projects:
-            for rel_p, code_content in test_files.items():
-                execute_file_write(str(target_root), rel_p, code_content)
-                written_test_files.append(rel_p)
-
-        # Check if runnable backend application files exist on disk
-        channel_dir = Path(target_root) / "channel-app" if (Path(target_root) / "channel-app").exists() else Path(target_root)
-        has_runnable_backend = (
-            (channel_dir / "Program.cs").exists()
-            or (channel_dir / "main.py").exists()
-            or (channel_dir / "src" / "main.py").exists()
-        )
-
-        cli_output = ""
+        cli_output = str(input_data.get("cli_output") or "")
         live_executed = False
-        has_physical_project = bool(
-            list(target_root.glob("**/*[Tt]est*/*.csproj"))
-            or list(target_root.glob("*[Tt]est*/*.csproj"))
-        )
-        framework_lower = (context.target_framework or "").lower()
-        is_csharp = any(k in framework_lower for k in ("cs", "csharp", "dotnet", "net"))
+        channel_base_url = str(input_data.get("channel_base_url") or "").strip()
+        mock_base_url = str(input_data.get("mock_base_url") or "").strip() or None
+        has_mock_service = bool(mock_base_url or input_data.get("requires_mock_vendor"))
 
         def _canonical_id(raw: str) -> str:
             s = (raw or "").strip()
@@ -887,16 +673,6 @@ class QAEngineerAgent(BaseAgent):
                 seen_spec_ids.add(cid)
                 spec_cases.append((cid, (sm.group(2) or "").strip()))
 
-        mock_dir_check = Path(context.workspace_path) / "mock-vendor-api"
-        has_mock_on_disk = mock_dir_check.exists() and (
-            any(mock_dir_check.glob("*.csproj"))
-            or (mock_dir_check / "main.py").exists()
-            or (mock_dir_check / "src" / "main.py").exists()
-            or (mock_dir_check / "server.js").exists()
-            or (mock_dir_check / "package.json").exists()
-        )
-
-        # Backfill deterministic /health spec cases (e.g. MT-03 Mock Vendor Health Check) if omitted by LLM
         if results_list and spec_cases:
             planned_ids = {_canonical_id(str(tc.get("test_key", ""))) for tc in results_list}
             has_mock_health = any(
@@ -910,7 +686,7 @@ class QAEngineerAgent(BaseAgent):
             for sid, stitle in spec_cases:
                 if sid in planned_ids:
                     continue
-                if sid.startswith("MT-") and has_mock_on_disk and "health" in stitle.lower() and not has_mock_health:
+                if sid.startswith("MT-") and has_mock_service and "health" in stitle.lower() and not has_mock_health:
                     results_list.append({
                         "test_key": sid,
                         "test_name": f"{sid}: {stitle}" if stitle else f"{sid}: Mock Vendor Health Check",
@@ -923,99 +699,68 @@ class QAEngineerAgent(BaseAgent):
                     planned_ids.add(sid)
                     has_mock_health = True
 
-        if has_runnable_backend and results_list:
-            live_success, live_results, live_log = await self._execute_live_http_tests(
-                project_id=context.project_id,
-                target_framework=context.target_framework or "generic",
+        precomputed_unit_results = list(input_data.get("precomputed_unit_results") or [])
+        executed_results: list[dict[str, Any]] = []
+
+        if channel_base_url and results_list:
+            _live_success, live_results, live_log = await self._execute_live_http_tests(
                 test_cases=results_list,
-                workspace_path=context.workspace_path,
+                channel_base_url=channel_base_url,
+                mock_base_url=mock_base_url,
             )
             if live_results:
-                # Merge UT-* unit results AND non-HTTP IT-* xUnit results (e.g. IT-06 SQLite WAL check) not in live HTTP
-                xunit_supplement: list[dict] = []
-                unit_log = ""
-                if has_physical_project and is_csharp and (channel_dir / "Program.cs").exists():
-                    unit_success, unit_log, trx_results = self._execute_cli_tests(
-                        target_root, context.target_framework or "csharp"
-                    )
-                    if not unit_success and not trx_results:
-                        err_tail = (unit_log or "Unit test project failed to compile or execute.").strip()[-300:]
-                        xunit_supplement.append({
-                            "test_key": "UT-BUILD",
-                            "test_name": "Unit Test Project Compilation & Execution",
-                            "category": "UNIT_TEST",
-                            "http_method": "UNIT",
-                            "endpoint": "/",
-                            "expected_status": 200,
-                            "actual_status": 500,
-                            "status": "FAILED",
-                            "duration": "0ms",
-                            "details": f"Unit test suite build/execution failed: {err_tail}",
-                        })
-                    live_keys = {_canonical_id(str(r.get("test_key", ""))) for r in live_results}
-                    for tr in trx_results:
-                        ckey = _canonical_id(str(tr.get("test_key", "")))
-                        if ckey in live_keys:
-                            continue
-                        if ckey.startswith("UT-") or ckey.startswith("IT-"):
-                            xunit_supplement.append(tr)
-
-                unit_part = [r for r in xunit_supplement if _canonical_id(str(r.get("test_key", ""))).startswith("UT-")]
-                it_part = [r for r in xunit_supplement if not _canonical_id(str(r.get("test_key", ""))).startswith("UT-")]
-                results_list = unit_part + live_results + it_part
-                passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
-                failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
-                has_startup_failure = any(r.get("test_key") == "STARTUP-FAIL" for r in live_results)
-                overall_status = (
-                    "PASSED"
-                    if (live_success and not has_startup_failure and failed_count == 0 and passed_count > 0)
-                    else "FAILED"
-                )
-
-                expected_spec_ids = [
-                    sid for sid, _ in spec_cases if not (sid.startswith("MT-") and not has_mock_on_disk)
+                live_keys = {_canonical_id(str(r.get("test_key", ""))) for r in live_results}
+                unit_supplement = [
+                    r for r in precomputed_unit_results
+                    if _canonical_id(str(r.get("test_key", ""))) not in live_keys
                 ]
-                executed_ids = {_canonical_id(str(r.get("test_key", ""))) for r in results_list}
-                missing_ids = [sid for sid in expected_spec_ids if sid not in executed_ids]
-                coverage_note = (
-                    f" (Spec coverage: {len(expected_spec_ids) - len(missing_ids)}/{len(expected_spec_ids)}; unexecuted: {', '.join(missing_ids)})"
-                    if missing_ids
-                    else ""
-                )
-                if has_startup_failure:
-                    summary = f"Startup failed · 0 live HTTP tests executed ({passed_count} passed, {failed_count} failed). {live_log}"
-                else:
-                    summary = f"Live API Contract & Unit Testing completed: {passed_count} passed, {failed_count} failed.{coverage_note}"
-                cli_output = f"{live_log}\n{unit_log}".strip()
+                executed_results = unit_supplement + live_results
+                cli_output = f"{live_log}\n{cli_output}".strip()
                 live_executed = True
+        elif precomputed_unit_results:
+            executed_results = precomputed_unit_results
 
-        if not live_executed:
-
-            if has_physical_project and is_csharp and (channel_dir / "Program.cs").exists():
-                cli_success, cli_output, trx_results = self._execute_cli_tests(target_root, context.target_framework or "csharp")
-                if trx_results:
-                    results_list = trx_results
-                    passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
-                    failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
-                    overall_status = "PASSED" if (failed_count == 0 and passed_count > 0 and cli_success) else "FAILED"
-                    summary = f"xUnit test suite executed cleanly with {passed_count} passed and {failed_count} failed."
-                elif not cli_success:
-                    passed_count = 0
-                    failed_count = max(1, len(results_list))
-                    overall_status = "FAILED"
-                    summary = f"Physical test runner failed during compilation or execution: {cli_output[:300]}"
-                    if not results_list:
-                        results_list = [{
-                            "test_key": "BUILD-VERIFY",
-                            "status": "FAILED",
-                            "category": "BUILD",
-                            "endpoint": "/",
-                            "details": cli_output[:1000] if cli_output else "Compilation/Execution failed.",
-                        }]
+        # Single deterministic source of truth for pass/fail/summary (contradictory output is impossible)
+        if not executed_results:
+            results_list = [
+                {
+                    **tc,
+                    "status": "FAILED",
+                    "actual_status": 0,
+                    "details": "Black-box HTTP execution was not performed (no live endpoint reachable).",
+                }
+                for tc in results_list
+            ]
+            passed_count = 0
+            failed_count = max(1, len(results_list))
+            overall_status = "FAILED"
+            summary = f"Black-box contract testing FAILED: 0 passed, {failed_count} failed (no live HTTP tests executed)."
+        else:
+            results_list = executed_results
+            passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
+            failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
+            has_startup_failure = any(r.get("test_key") == "STARTUP-FAIL" for r in results_list)
+            overall_status = (
+                "PASSED"
+                if (not has_startup_failure and failed_count == 0 and passed_count > 0)
+                else "FAILED"
+            )
+            expected_spec_ids = [
+                sid for sid, _ in spec_cases if not (sid.startswith("MT-") and not has_mock_service)
+            ]
+            executed_ids = {_canonical_id(str(r.get("test_key", ""))) for r in results_list}
+            missing_ids = [sid for sid in expected_spec_ids if sid not in executed_ids]
+            coverage_note = (
+                f" (Spec coverage: {len(expected_spec_ids) - len(missing_ids)}/{len(expected_spec_ids)}; unexecuted: {', '.join(missing_ids)})"
+                if missing_ids
+                else ""
+            )
+            if has_startup_failure:
+                summary = f"Black-box contract testing FAILED: service unreachable ({passed_count} passed, {failed_count} failed). {cli_output}"
+            elif overall_status == "PASSED":
+                summary = f"Black-box contract testing PASSED: {passed_count} passed, 0 failed.{coverage_note}"
             else:
-                passed_count = sum(1 for r in results_list if r.get("status") == "PASSED")
-                failed_count = sum(1 for r in results_list if r.get("status") != "PASSED")
-                overall_status = "PASSED" if (failed_count == 0 and passed_count > 0) else "FAILED"
+                summary = f"Black-box contract testing FAILED: {passed_count} passed, {failed_count} failed.{coverage_note}"
 
         defects_created = []
 
@@ -1030,8 +775,15 @@ class QAEngineerAgent(BaseAgent):
             for old_def in prior_open:
                 old_def.status = "RESOLVED"
 
+            raw_wf_id = (context.additional_metadata or {}).get("workflow_run_id")
+            wf_run_uuid = (
+                raw_wf_id
+                if isinstance(raw_wf_id, uuid.UUID)
+                else (uuid.UUID(str(raw_wf_id)) if raw_wf_id else None)
+            )
             test_run = TestRunORM(
                 project_id=context.project_id,
+                workflow_run_id=wf_run_uuid,
                 execution_type="BLACK_BOX_CONTRACT",
                 passed_count=passed_count,
                 failed_count=failed_count,
@@ -1081,7 +833,7 @@ class QAEngineerAgent(BaseAgent):
                     if payload_obj is not None:
                         try:
                             payload_snippet = f" | Payload: {json.dumps(payload_obj)[:240]}"
-                        except Exception:
+                        except (TypeError, ValueError):
                             payload_snippet = f" | Payload: {str(payload_obj)[:240]}"
                     defect = DefectORM(
                         project_id=context.project_id,

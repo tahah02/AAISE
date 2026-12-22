@@ -1,25 +1,31 @@
-import sys
 import json
 import logging
-import os
 import subprocess
+import sys
 from pathlib import Path
+
 from sqlalchemy.orm import Session
 
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
-from src.domain.enums import AgentType, RepositoryType
+from src.domain.enums import AgentType, RepositoryType, SandboxPhase, SandboxRuntime
 from src.domain.text_utils import (
     build_surgical_patch_section,
     extract_json_object,
     load_existing_codebase_context,
 )
-from src.domain.tools import execute_file_read, execute_file_write, get_file_read_tool, get_file_write_tool
+from src.domain.tools import (
+    execute_file_read,
+    execute_file_write,
+    get_file_read_tool,
+    get_file_write_tool,
+)
+from src.infrastructure.execution.process_manager import ProjectProcessManager
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
 from src.infrastructure.llm.token_tracker import TokenTrackerService
 from src.ports.agent import AgentContext, AgentResult
-from src.ports.llm_gateway import LLMMessage, LLMRequest, ToolDefinition
+from src.ports.llm_gateway import LLMMessage, ToolDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +83,8 @@ class MainCodingAgent(BaseAgent):
             try:
                 content = json.loads(f'"{m.group(2)}"')
                 extracted[file_path] = content
-            except Exception:
-                pass
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.debug("Regex fallback JSON unescape failed for %s: %s", file_path, exc)
         if extracted:
             logger.info(f"Resilient regex fallback parser successfully extracted {len(extracted)} files.")
             return extracted
@@ -130,8 +136,8 @@ class MainCodingAgent(BaseAgent):
                     content = app_db.read_text(encoding="utf-8")
                     if "DbSet<" in content:
                         has_dbset = True
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug("Skipping unreadable C# file during sanity scan: %s", exc)
 
             if not controllers:
                 missing_layers.append("Controllers/ (API controllers decorated with [ApiController] implementing endpoints from Section 3 of TDD)")
@@ -151,31 +157,32 @@ class MainCodingAgent(BaseAgent):
             try:
                 sln_file = Path(repo_path) / "channel-app.sln"
                 target = "channel-app.sln" if sln_file.exists() else "channel-app.csproj"
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     ["dotnet", "build", target, "--nologo", "-v", "minimal"],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 success = (res.returncode == 0) and ("Build FAILED" not in output)
                 return success, output
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
                 return False, f"Build execution failed: {e}"
 
         if stack == "python":
             try:
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [sys.executable, "-m", "compileall", "-q", repo_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
+                    timeout_seconds=60,
+                    runtime=SandboxRuntime.PYTHON,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 success = (res.returncode == 0)
                 output = f"{res.stdout}\n{res.stderr}".strip()
-                return success, output if not success else "Python syntax verification passed."
-            except Exception as e:
+                return success, output if not success else "Python syntax verification passed (compileall exit 0)."
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
                 return False, f"Python syntax verification failed: {e}"
 
         if stack == "nextjs":
@@ -187,7 +194,7 @@ class MainCodingAgent(BaseAgent):
                 if tsconfig.exists():
                     json.loads(tsconfig.read_text(encoding="utf-8"))
                 return True, "Next.js / TypeScript configuration and scaffolding verified successfully."
-            except Exception as e:
+            except (OSError, json.JSONDecodeError, ValueError) as e:
                 return False, f"TypeScript / Next.js configuration verification failed: {e}"
 
         # Generic check
@@ -216,6 +223,28 @@ class MainCodingAgent(BaseAgent):
                 matched.add(norm)
         return matched
 
+    @staticmethod
+    def _run_trusted(
+        repo_path: str,
+        cmd: list[str],
+        timeout_seconds: int = 90,
+        *,
+        runtime: SandboxRuntime | None = None,
+        phase: SandboxPhase = SandboxPhase.BUILD_TEST,
+        execution_mode_override: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        repo_p = Path(repo_path).resolve()
+        pm = ProjectProcessManager(base_workspace_dir=str(repo_p.parent))
+        return pm.run_trusted_command(
+            cmd=cmd,
+            cwd=repo_p,
+            timeout_seconds=timeout_seconds,
+            runtime=runtime,
+            phase=phase,
+            subsystem="channel",
+            execution_mode_override=execution_mode_override,
+        )
+
     def _execute_unit_test_regression_check(
         self, repo_path: str, target_framework: str
     ) -> tuple[bool, str]:
@@ -230,7 +259,8 @@ class MainCodingAgent(BaseAgent):
                 return True, "No C# unit test project found."
             try:
                 target = str(test_csprojs[0].relative_to(repo_p))
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [
                         "dotnet",
                         "test",
@@ -242,15 +272,14 @@ class MainCodingAgent(BaseAgent):
                         "--filter",
                         "FullyQualifiedName~UnitTests|FullyQualifiedName~UT_",
                     ],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
+                    runtime=SandboxRuntime.DOTNET,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = (res.returncode == 0) and ("Failed!" not in output)
                 return passed, output
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
                 return False, f"Unit test regression check failed to run: {e}"
 
         if stack == "python":
@@ -258,17 +287,17 @@ class MainCodingAgent(BaseAgent):
             if not test_files:
                 return True, "No Python unit tests found."
             try:
-                res = subprocess.run(
+                res = self._run_trusted(
+                    repo_path,
                     [sys.executable, "-m", "pytest", "-q"],
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
+                    timeout_seconds=90,
+                    runtime=SandboxRuntime.PYTHON,
+                    phase=SandboxPhase.BUILD_TEST,
                 )
                 output = f"{res.stdout}\n{res.stderr}".strip()
                 passed = res.returncode in (0, 5)
                 return passed, output
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
                 return False, f"Pytest regression check failed to run: {e}"
 
         return True, "No unit test regression gate configured for this stack."
@@ -280,7 +309,7 @@ class MainCodingAgent(BaseAgent):
             s = raw.strip()
             if not s:
                 continue
-            if s.startswith("at FluentAssertions.") or s.startswith("at Xunit.") or s.startswith("at System.Runtime."):
+            if s.startswith(("at FluentAssertions.", "at Xunit.", "at System.Runtime.")):
                 continue
             kept.append(raw)
         return "\n".join(kept[:40]).strip() or (test_output or "")[:1200]
@@ -342,8 +371,8 @@ class MainCodingAgent(BaseAgent):
             from src.infrastructure.execution.process_manager import ProjectProcessManager
 
             ProjectProcessManager.get_instance().stop_project(context.project_id)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - pre-build stop is best-effort
+            logger.debug("Pre-build process stop skipped: %s", exc)
 
         # Iterative synthesis & build verification loop (1 initial generation + up to 4 self-healing passes across app + test projects)
         max_healing_attempts = 5
@@ -359,7 +388,7 @@ class MainCodingAgent(BaseAgent):
                 response_schema={"type": "object"},
             )
 
-            files_dict = self._parse_files_from_response(response.content)
+            files_dict = self._parse_files_from_response(response.content or "")
             if not files_dict:
                 logger.warning(f"Attempt {attempt}: No files parsed from LLM response.")
                 continue
@@ -368,7 +397,7 @@ class MainCodingAgent(BaseAgent):
 
             files_dict = OutputGuardrailService.validate_generated_files(files_dict)
 
-            norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict.keys()}
+            norm_keys = {k.replace("\\", "/").lstrip("./") for k in files_dict}
             is_full_csharp_rewrite = (
                 attempt == 1
                 and not is_frontend
@@ -419,7 +448,7 @@ class MainCodingAgent(BaseAgent):
                         try:
                             existing_cs.unlink()
                             logger.info(f"Removed stale orphan C# file from previous revision: {rel_posix}")
-                        except Exception as exc:
+                        except OSError as exc:
                             logger.warning(f"Could not remove stale orphan file {rel_posix}: {exc}")
 
             existing_by_basename = {Path(p).name.lower(): p for p in existing_paths}
@@ -451,8 +480,8 @@ class MainCodingAgent(BaseAgent):
                     try:
                         if db_file.is_file():
                             db_file.unlink()
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Could not unlink stale DB file %s: %s", db_file, exc)
                     existing_by_basename[Path(rel_path).name.lower()] = rel_path
 
             # Ensure solution file exists for Visual Studio support (Backend only)
@@ -462,18 +491,36 @@ class MainCodingAgent(BaseAgent):
                     sln_path = Path(target_repo_path) / "channel-app.sln"
                     if not sln_path.exists():
                         try:
-                            subprocess.run(["dotnet", "new", "sln", "-n", "channel-app"], cwd=target_repo_path, capture_output=True, timeout=30)
-                            subprocess.run(["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"], cwd=target_repo_path, capture_output=True, timeout=30)
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "new", "sln", "-n", "channel-app"],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "sln", "channel-app.sln", "add", "channel-app.csproj"],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
                             if "channel-app.sln" not in written_files:
                                 written_files.append("channel-app.sln")
-                        except Exception as e:
+                        except (OSError, subprocess.SubprocessError, ValueError) as e:
                             logger.warning(f"Could not generate solution file: {e}")
 
                     test_csproj = Path(target_repo_path) / "channel-app.Tests" / "channel-app.Tests.csproj"
                     if test_csproj.exists():
                         try:
-                            subprocess.run(["dotnet", "sln", "channel-app.sln", "add", "channel-app.Tests/channel-app.Tests.csproj"], cwd=target_repo_path, capture_output=True, timeout=30)
-                        except Exception as e:
+                            self._run_trusted(
+                                target_repo_path,
+                                ["dotnet", "sln", "channel-app.sln", "add", "channel-app.Tests/channel-app.Tests.csproj"],
+                                timeout_seconds=30,
+                                runtime=SandboxRuntime.DOTNET,
+                                phase=SandboxPhase.BUILD_TEST,
+                            )
+                        except (OSError, subprocess.SubprocessError, ValueError) as e:
                             logger.warning(f"Could not register test project in solution: {e}")
 
                 # Clean up forbidden duplicate mock vendor controllers only (never delete valid domain entities)
@@ -488,7 +535,7 @@ class MainCodingAgent(BaseAgent):
                             logger.info(f"Removed out-of-scope or forbidden residual file: {stray}")
                             if stray in written_files:
                                 written_files.remove(stray)
-                        except Exception as e:
+                        except OSError as e:
                             logger.warning(f"Could not remove {stray}: {e}")
 
             # Run build verification (+ unit-test regression gate on surgical patches / remediations only)
@@ -565,12 +612,12 @@ class MainCodingAgent(BaseAgent):
                                     primary_snips.append(snip)
                                 else:
                                     related_snips.append(snip)
-                            except Exception:
-                                pass
+                            except OSError as exc:
+                                logger.debug("Could not read snippet for repair context: %s", exc)
                 file_context = "\n\n".join((primary_snips + related_snips)[:8])
 
                 # Add failure evidence to conversation for self-healing
-                messages.append(LLMMessage(role="assistant", content=response.content))
+                messages.append(LLMMessage(role="assistant", content=response.content or ""))
                 messages.append(LLMMessage(
                     role="user",
                     content=(
@@ -602,14 +649,15 @@ class MainCodingAgent(BaseAgent):
         if is_frontend:
             if (Path(target_repo_path) / ".git").exists():
                 try:
-                    subprocess.run(["git", "add", "-A"], cwd=target_repo_path, capture_output=True, timeout=15)
-                    subprocess.run(["git", "commit", "-m", "feat: scaffold frontend client interface"], cwd=target_repo_path, capture_output=True, timeout=15)
-                    rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=target_repo_path, capture_output=True, text=True, timeout=15)
+                    self._run_trusted(target_repo_path, ["git", "add", "-A"], timeout_seconds=15, execution_mode_override="local")
+                    self._run_trusted(target_repo_path, ["git", "commit", "-m", "feat: scaffold frontend client interface"], timeout_seconds=15, execution_mode_override="local")
+                    rev = self._run_trusted(target_repo_path, ["git", "rev-parse", "HEAD"], timeout_seconds=15, execution_mode_override="local")
                     commit_hash = rev.stdout.strip()
-                except Exception:
-                    commit_hash = "FILE_SAVED"
+                except (OSError, subprocess.SubprocessError, ValueError) as e:
+                    logger.warning(f"Frontend git commit failed: {e}")
+                    commit_hash = "UNCOMMITTED"
             else:
-                commit_hash = "FILE_SAVED"
+                commit_hash = "UNCOMMITTED"
         else:
             commit_hash = self.git_service.commit_changes(
                 project_id=context.project_id,
@@ -627,7 +675,7 @@ class MainCodingAgent(BaseAgent):
                     source_branch=branch_name,
                     target_branch="develop",
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - merge into develop is best-effort
                 logger.warning(f"Could not merge {branch_name} into develop: {e}")
 
         subsystem_title = "Frontend client interface" if is_frontend else "Channel application"

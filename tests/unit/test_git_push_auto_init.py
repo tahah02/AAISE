@@ -1,12 +1,10 @@
 import uuid
-import pytest
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from src.infrastructure.db.models import ProjectORM
-from src.domain.enums import RepositoryType
-from src.infrastructure.git.git_service import GitService
 from src.api.routes.workflow import handle_git_push_intent
+from src.domain.enums import RepositoryType
+from src.infrastructure.db.models import ProjectORM
+from src.infrastructure.git.git_service import GitService
 
 
 def test_push_to_remote_auto_initializes_file_mode(tmp_path):

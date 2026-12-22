@@ -1,10 +1,11 @@
 import uuid
-from datetime import datetime, timezone, timedelta
+from typing import Any
+
 from sqlalchemy.orm import Session
 
 from src.domain.enums import LLMProvider
 from src.infrastructure.config import Settings
-from src.infrastructure.db.models import LLMInvocationORM, TokenUsageORM, AgentExecutionORM, utc_now
+from src.infrastructure.db.models import AgentExecutionORM, LLMInvocationORM, TokenUsageORM, utc_now
 from src.ports.llm_gateway import LLMResponse
 
 
@@ -54,7 +55,9 @@ class TokenTrackerService:
         # Sanitize error message to ensure no secrets or full tracebacks leak
         sanitized_error = None
         if error_message:
-            sanitized_error = error_message.strip()[:1000]
+            from src.infrastructure.logging_sanitizer import redact_sensitive_text
+
+            sanitized_error = redact_sensitive_text(error_message.strip())[:1000]
 
         invocation = LLMInvocationORM(
             agent_execution_id=agent_execution_id,
@@ -87,7 +90,7 @@ class TokenTrackerService:
 
         return invocation
 
-    def get_execution_telemetry(self, agent_execution_id: uuid.UUID | str | None) -> dict | None:
+    def get_execution_telemetry(self, agent_execution_id: uuid.UUID | str | None) -> dict[str, Any] | None:
         if not self.db or not agent_execution_id:
             return None
         try:
@@ -183,5 +186,5 @@ class TokenTrackerService:
                 "isFreeTier": is_free_tier,
                 "displayBadge": f"{total_tokens:,} tokens • {duration_display} • {cost_label} • {model_name}",
             }
-        except Exception:
+        except Exception:  # noqa: BLE001 - telemetry formatting is best-effort
             return None

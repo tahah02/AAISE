@@ -1,20 +1,20 @@
 import json
 import shutil
 import tempfile
-import uuid
-import pytest
 from pathlib import Path
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.application.agents.mock_developer import MockVendorDeveloperAgent
 from src.domain.enums import AgentType, LLMProvider, RepositoryType
 from src.infrastructure.db.models import (
-    Base,
-    ProjectORM,
-    ProjectAgentConfigORM,
-    AgentTaskORM,
     AgentExecutionORM,
+    AgentTaskORM,
+    Base,
+    ProjectAgentConfigORM,
+    ProjectORM,
 )
 from src.infrastructure.git.git_service import GitService
 from src.infrastructure.llm.provider_resolver import LLMProviderResolver
