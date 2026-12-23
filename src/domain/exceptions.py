@@ -32,6 +32,15 @@ class ApprovalPendingError(AAISEException):
         self.approval_id = approval_id
 
 
+class ApprovalStateError(AAISEException):
+    def __init__(self, approval_id: str, current_status: str) -> None:
+        super().__init__(
+            f"Approval request '{approval_id}' is already finalized with status '{current_status}'."
+        )
+        self.approval_id = approval_id
+        self.current_status = current_status
+
+
 class LLMError(AAISEException):
     def __init__(self, provider: str, model: str, message: str) -> None:
         super().__init__(f"[{provider}/{model}] {message}")

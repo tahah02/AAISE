@@ -71,6 +71,7 @@ extend-immutable-calls = [
     "fastapi.Header",
     "fastapi.Path",
     "fastapi.Cookie",
+    "src.infrastructure.auth.require_roles",
 ]
 
 [tool.mypy]

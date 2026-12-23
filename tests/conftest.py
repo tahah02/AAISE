@@ -14,8 +14,14 @@ def _isolate_global_settings():
 
     orig_llm_config = settings._llm_config
     orig_llm_config_path = settings.LLM_CONFIG_PATH
+    orig_auth_enabled = settings.AAISE_AUTH_ENABLED
+    orig_jwt_secret = settings.AAISE_JWT_SECRET
+    # Legacy unit/integration tests opt out of auth unless explicitly enabled (see test_auth_rbac.py)
+    settings.AAISE_AUTH_ENABLED = False
     try:
         yield
     finally:
         settings._llm_config = orig_llm_config
         settings.LLM_CONFIG_PATH = orig_llm_config_path
+        settings.AAISE_AUTH_ENABLED = orig_auth_enabled
+        settings.AAISE_JWT_SECRET = orig_jwt_secret

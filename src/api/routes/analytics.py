@@ -7,6 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.application.guardrails.limits import ExecutionLimitsGuard
+from src.infrastructure.auth import get_current_user
 from src.infrastructure.db.models import (
     AgentExecutionORM,
     AgentTaskORM,
@@ -27,7 +28,7 @@ from src.infrastructure.db.models import (
 )
 from src.infrastructure.db.session import get_db
 
-router = APIRouter(prefix="/analytics", tags=["analytics"])
+router = APIRouter(prefix="/analytics", tags=["analytics"], dependencies=[Depends(get_current_user)])
 
 
 @router.get("/overview")

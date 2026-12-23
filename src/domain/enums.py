@@ -67,6 +67,7 @@ class ApprovalStatus(str, Enum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    ESCALATED = "ESCALATED"
 
 
 class MessageSenderType(str, Enum):
@@ -111,3 +112,10 @@ class SandboxPhase(str, Enum):
     BUILD_TEST = "build_test"
     DEPENDENCY_RESTORE = "dependency_restore"
     QA_SERVICE = "qa_service"
+
+
+class UserRole(str, Enum):
+    ADMIN = "ADMIN"
+    ARCHITECT = "ARCHITECT"
+    DEVELOPER = "DEVELOPER"
+    VIEWER = "VIEWER"
