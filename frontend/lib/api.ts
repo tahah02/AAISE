@@ -399,12 +399,23 @@ export interface BackendChatMessage {
   agent3_logs?: string[];
 }
 
+async function throwIfAuthError(res: Response, fallback403: string): Promise<void> {
+  if (res.status === 403) {
+    throw new PermissionError(await extractErrorDetail(res, fallback403));
+  }
+  if (res.status === 401) {
+    throw new UnauthorizedError(await extractErrorDetail(res, "Session expired. Please sign in again."));
+  }
+}
+
 export async function fetchProjects(): Promise<ProjectItem[]> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects`);
+    await throwIfAuthError(res, "You do not have permission to view projects.");
     if (!res.ok) return [];
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return [];
   }
 }
@@ -413,21 +424,18 @@ export async function deleteProject(projectId: string): Promise<boolean> {
   const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}`, {
     method: "DELETE",
   });
-  if (res.status === 403) {
-    throw new PermissionError(await extractErrorDetail(res, "You do not have permission to delete this project."));
-  }
-  if (res.status === 401) {
-    throw new UnauthorizedError("Session expired. Please sign in again.");
-  }
+  await throwIfAuthError(res, "You do not have permission to delete this project.");
   return res.ok;
 }
 
 export async function fetchProjectArtifacts(projectId: string): Promise<ArtifactItem[]> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/workflow/${projectId}/artifacts`);
+    await throwIfAuthError(res, "You do not have permission to view project artifacts.");
     if (!res.ok) return [];
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return [];
   }
 }
@@ -435,9 +443,11 @@ export async function fetchProjectArtifacts(projectId: string): Promise<Artifact
 export async function fetchProjectBranches(projectId: string): Promise<{ branches: string[]; current_branch: string | null }> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/branches`);
+    await throwIfAuthError(res, "You do not have permission to view project branches.");
     if (!res.ok) return { branches: [], current_branch: null };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { branches: [], current_branch: null };
   }
 }
@@ -445,10 +455,12 @@ export async function fetchProjectBranches(projectId: string): Promise<{ branche
 export async function fetchProjectDiff(projectId: string): Promise<string> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/diff`);
+    await throwIfAuthError(res, "You do not have permission to view project diff.");
     if (!res.ok) return "";
     const data = await res.json();
     return data.diff || "";
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return "";
   }
 }
@@ -456,10 +468,12 @@ export async function fetchProjectDiff(projectId: string): Promise<string> {
 export async function fetchProjectFileContent(projectId: string, filePath: string): Promise<string> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/file?path=${encodeURIComponent(filePath)}`);
+    await throwIfAuthError(res, "You do not have permission to read project files.");
     if (!res.ok) return "";
     const data = await res.json();
     return data.content || "";
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return "";
   }
 }
@@ -467,9 +481,11 @@ export async function fetchProjectFileContent(projectId: string, filePath: strin
 export async function fetchProjectMessages(projectId: string): Promise<{ run_id: string | null; run_status?: string | null; messages: ChatMessage[] }> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/messages`);
+    await throwIfAuthError(res, "You do not have permission to view project messages.");
     if (!res.ok) return { run_id: null, run_status: null, messages: [] };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { run_id: null, run_status: null, messages: [] };
   }
 }
@@ -560,9 +576,11 @@ export async function createProject(
 export async function fetchProjectAgents(projectId: string): Promise<ProjectAgentsResponse | null> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/agents`);
+    await throwIfAuthError(res, "You do not have permission to view project agents.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -809,9 +827,11 @@ export async function fetchProjectStatus(
 ): Promise<ProcessStatusResponse> {
   try {
     const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/status?subsystem=${subsystem}`);
+    await throwIfAuthError(res, "You do not have permission to view project runtime status.");
     if (!res.ok) return { status: "STOPPED" };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { status: "STOPPED" };
   }
 }
@@ -1026,9 +1046,11 @@ export async function fetchAnalyticsOverview(projectId?: string): Promise<Analyt
       ? `${API_BASE}/api/v1/analytics/overview?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/overview`;
     const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view analytics overview.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -1039,9 +1061,11 @@ export async function fetchAnalyticsTokens(projectId?: string): Promise<Analytic
       ? `${API_BASE}/api/v1/analytics/tokens?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/tokens`;
     const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view token analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -1052,9 +1076,11 @@ export async function fetchAnalyticsQAReports(projectId?: string): Promise<Analy
       ? `${API_BASE}/api/v1/analytics/qa-reports?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/qa-reports`;
     const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view QA analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -1065,9 +1091,11 @@ export async function fetchAnalyticsSecurity(projectId?: string): Promise<Analyt
       ? `${API_BASE}/api/v1/analytics/security?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/security`;
     const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view security analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -1078,9 +1106,11 @@ export async function fetchAnalyticsApprovals(projectId?: string): Promise<Analy
       ? `${API_BASE}/api/v1/analytics/approvals?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/approvals`;
     const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view approval analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }

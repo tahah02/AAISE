@@ -248,8 +248,11 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
       setMockRunningPort(mkActive ? mk?.port || null : null);
       setMockRunningUrl(mkActive ? mk?.url || (mk?.port ? `http://localhost:${mk.port}` : null) : null);
       setIsRunning(Boolean(chActive || mkActive));
-    } catch {
+    } catch (err: unknown) {
       setIsRunning(false);
+      if (err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
     }
   };
 
@@ -271,12 +274,20 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
   const msgsCount = messages.length;
   useEffect(() => {
     if (!selectedProject?.id) return;
-    fetchAnalyticsOverview(selectedProject.id).then((ov) => {
-      if (ov) setQuickTelemetry(ov);
-    });
-    fetchAnalyticsQAReports(selectedProject.id).then((qa) => {
-      if (qa?.test_runs) setLiveQaRuns(qa.test_runs);
-    });
+    fetchAnalyticsOverview(selectedProject.id)
+      .then((ov) => {
+        if (ov) setQuickTelemetry(ov);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
+    fetchAnalyticsQAReports(selectedProject.id)
+      .then((qa) => {
+        if (qa?.test_runs) setLiveQaRuns(qa.test_runs);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
   }, [selectedProject?.id, activeTab, msgsCount]);
 
   const handleRunProject = async () => {
@@ -357,14 +368,18 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
 
   // Load existing projects from DB on mount and restore last selected project
   useEffect(() => {
-    fetchProjects().then((data) => {
-      setProjects(data);
-      if (data.length > 0) {
-        const savedId = typeof window !== "undefined" ? localStorage.getItem("aaise_selected_project_id") : null;
-        const matched = savedId ? data.find((p) => p.id === savedId) : null;
-        setSelectedProject(matched || data[0]);
-      }
-    });
+    fetchProjects()
+      .then((data) => {
+        setProjects(data);
+        if (data.length > 0) {
+          const savedId = typeof window !== "undefined" ? localStorage.getItem("aaise_selected_project_id") : null;
+          const matched = savedId ? data.find((p) => p.id === savedId) : null;
+          setSelectedProject(matched || data[0]);
+        }
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
   }, []);
 
   // Persist selected project to localStorage
@@ -544,13 +559,19 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
       setStreamStatus("ready");
     });
 
+    const handleReadErr = (err: unknown) => {
+      if (isMounted && err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
+    };
+
     fetchProjectArtifacts(selectedProject.id).then((arts) => {
       if (isMounted) setArtifacts(arts);
-    });
+    }).catch(handleReadErr);
 
     fetchProjectDiff(selectedProject.id).then((diff) => {
       if (isMounted) setCodeDiff(diff);
-    });
+    }).catch(handleReadErr);
 
     fetchProjectBranches(selectedProject.id).then((bData) => {
       if (isMounted) {
@@ -564,13 +585,13 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
           setSelectedProject((prev) => prev ? { ...prev, current_branch: undefined } : prev);
         }
       }
-    });
+    }).catch(handleReadErr);
 
     fetchProjectAgents(selectedProject.id).then((res) => {
       if (isMounted && res && res.toggles) {
         setAgentToggles(res.toggles);
       }
-    });
+    }).catch(handleReadErr);
 
     fetchProjectMessages(selectedProject.id).then((data) => {
       if (isMounted) {
@@ -602,7 +623,7 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
           setStreamStatus("ready");
         }
       }
-    });
+    }).catch(handleReadErr);
 
     return () => {
       isMounted = false;
@@ -614,11 +635,16 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
     if (!selectedProject?.id) return;
     let isCancelled = false;
     const activeProjectId = selectedProject.id;
+    const handlePollErr = (err: unknown) => {
+      if (!isCancelled && err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
+    };
 
     const interval = setInterval(() => {
       fetchAnalyticsOverview(activeProjectId).then((ov) => {
         if (!isCancelled && ov) setQuickTelemetry(ov);
-      });
+      }).catch(handlePollErr);
       fetchProjectMessages(activeProjectId).then((data) => {
         if (isCancelled) return;
         if (data) {
@@ -660,13 +686,13 @@ function WorkspaceContent({ session }: { session: AuthSessionContext }) {
             setActiveApprovalId(null);
           }
         }
-      });
+      }).catch(handlePollErr);
       fetchProjectArtifacts(activeProjectId).then((arts) => {
         if (!isCancelled) setArtifacts(arts);
-      });
+      }).catch(handlePollErr);
       fetchProjectDiff(activeProjectId).then((d) => {
         if (!isCancelled) setCodeDiff(d);
-      });
+      }).catch(handlePollErr);
     }, 2500);
 
     return () => {

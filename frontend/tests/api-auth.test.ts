@@ -10,8 +10,19 @@ import {
   clearAuthToken,
   deleteProject,
   downloadProjectArchive,
+  fetchAnalyticsApprovals,
   fetchAnalyticsOverview,
+  fetchAnalyticsQAReports,
+  fetchAnalyticsSecurity,
+  fetchAnalyticsTokens,
   fetchAuthStatus,
+  fetchProjectAgents,
+  fetchProjectArtifacts,
+  fetchProjectBranches,
+  fetchProjectDiff,
+  fetchProjectFileContent,
+  fetchProjectMessages,
+  fetchProjectStatus,
   fetchProjects,
   getAuthToken,
   loginUser,
@@ -210,8 +221,11 @@ test("Public login 401 returns inline error without firing onUnauthorized; prote
     assert.equal(unauthorizedCount, 0, "Failed public login must NOT trigger onUnauthorized loop");
     assert.equal(getAuthToken(), "existing-token");
 
-    // Protected 401 MUST clear token and notify UI
-    await fetchProjects();
+    // Protected 401 MUST clear token, notify UI, and reject with UnauthorizedError
+    await assert.rejects(
+      () => fetchProjects(),
+      (err: unknown) => err instanceof UnauthorizedError
+    );
     assert.equal(getAuthToken(), null);
     assert.equal(unauthorizedCount, 1);
   } finally {
@@ -245,6 +259,29 @@ test("Protected 403 throws PermissionError (no fake success) and bootstrap secre
     () => deleteProject("proj-1"),
     (err: unknown) => err instanceof PermissionError && err.status === 403
   );
+
+  // Every protected read helper MUST throw PermissionError on 403 (never return fake [], null, or STOPPED)
+  const readCalls: Array<() => Promise<unknown>> = [
+    () => fetchProjects(),
+    () => fetchProjectStatus("proj-1"),
+    () => fetchProjectArtifacts("proj-1"),
+    () => fetchProjectBranches("proj-1"),
+    () => fetchProjectDiff("proj-1"),
+    () => fetchProjectFileContent("proj-1", "README.md"),
+    () => fetchProjectMessages("proj-1"),
+    () => fetchProjectAgents("proj-1"),
+    () => fetchAnalyticsOverview("proj-1"),
+    () => fetchAnalyticsTokens("proj-1"),
+    () => fetchAnalyticsQAReports("proj-1"),
+    () => fetchAnalyticsSecurity("proj-1"),
+    () => fetchAnalyticsApprovals("proj-1"),
+  ];
+  for (const call of readCalls) {
+    await assert.rejects(
+      call,
+      (err: unknown) => err instanceof PermissionError && err.status === 403
+    );
+  }
 
   await bootstrapAdmin({
     username: "admin",
