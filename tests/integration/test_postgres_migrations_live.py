@@ -46,10 +46,16 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="module")
 def live_postgres_url() -> Iterator[str]:
-    if not _docker_available():
-        pytest.skip("Docker daemon not available for live PostgreSQL integration suite.")
     if not importlib.util.find_spec("psycopg"):
         pytest.skip("psycopg driver not installed in environment.")
+
+    external_url = os.environ.get("AAISE_TEST_POSTGRES_URL", "").strip()
+    if external_url:
+        yield external_url
+        return
+
+    if not _docker_available():
+        pytest.skip("Docker daemon not available for live PostgreSQL integration suite.")
 
     port = _free_port()
     cname = f"aaise-pg-test-{uuid.uuid4().hex[:10]}"

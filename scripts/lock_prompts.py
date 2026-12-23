@@ -1,11 +1,8 @@
 import argparse
-import importlib
-import os
 import py_compile
 import shutil
 import sys
 from pathlib import Path
-
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 VAULT_DIR = ROOT_DIR / "src" / "application" / "prompt_engine"
@@ -64,7 +61,7 @@ def verify_locked_engine() -> bool:
         assert "Agent 3: Main Coding Agent" in prompt, "Verification failed"
         print("[VERIFIED] PromptEngineWrapper successfully loaded system prompts from compiled vault.")
         return True
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print(f"[ERROR] Verification failed: {e}")
         return False
 

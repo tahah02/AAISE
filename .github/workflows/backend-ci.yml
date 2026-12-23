@@ -1,0 +1,78 @@
+name: Backend CI
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "alembic/**"
+      - "scripts/**"
+      - "config/**"
+      - "pyproject.toml"
+      - "alembic.ini"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "alembic/**"
+      - "scripts/**"
+      - "config/**"
+      - "pyproject.toml"
+      - "alembic.ini"
+      - ".github/workflows/backend-ci.yml"
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aaise
+          POSTGRES_PASSWORD: aaise_ci_pw
+          POSTGRES_DB: aaise_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U aaise -d aaise_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,postgres,observability]"
+
+      - name: Lint (Ruff)
+        run: ruff check src tests scripts
+
+      - name: Typecheck (MyPy)
+        run: mypy src
+
+      - name: Verify Alembic migration (SQLite)
+        env:
+          DATABASE_URL: sqlite:////tmp/aaise_ci.db
+        run: alembic upgrade head
+
+      - name: Verify Alembic migration (PostgreSQL 16)
+        env:
+          DATABASE_URL: postgresql+psycopg://aaise:aaise_ci_pw@127.0.0.1:5432/aaise_ci
+        run: alembic upgrade head
+
+      - name: Prepare isolated PostgreSQL test database
+        run: |
+          python -c "import psycopg; conn = psycopg.connect('postgresql://aaise:aaise_ci_pw@127.0.0.1:5432/aaise_ci', autocommit=True); conn.execute('DROP DATABASE IF EXISTS aaise_ci_test'); conn.execute('CREATE DATABASE aaise_ci_test'); conn.close()"
+
+      - name: Backend unit and integration tests
+        env:
+          AAISE_TEST_POSTGRES_URL: postgresql+psycopg://aaise:aaise_ci_pw@127.0.0.1:5432/aaise_ci_test
+        run: pytest tests/unit tests/integration --ignore=tests/integration/test_docker_sandbox_live.py --ignore=tests/integration/test_llm_providers.py -v

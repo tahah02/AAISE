@@ -1,5 +1,6 @@
 import sqlite3
 
+
 def wipe_all():
     con = sqlite3.connect('data/aaise.db')
     cur = con.cursor()
@@ -12,7 +13,7 @@ def wipe_all():
         cur.execute(f"DELETE FROM {table};")
     try:
         cur.execute("DELETE FROM sqlite_sequence;")
-    except Exception:
+    except sqlite3.OperationalError:
         pass
     con.commit()
     cur.execute("PRAGMA foreign_keys = ON;")

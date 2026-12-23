@@ -1,6 +1,8 @@
 import uuid
+
+from src.infrastructure.db.models import ProjectAgentConfigORM, ProjectORM
 from src.infrastructure.db.session import SessionLocal
-from src.infrastructure.db.models import ProjectORM, ProjectAgentConfigORM
+
 
 def seed():
     db = SessionLocal()
