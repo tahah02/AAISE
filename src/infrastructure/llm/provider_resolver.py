@@ -11,13 +11,19 @@ from src.domain.exceptions import (
     EntityNotFoundError,
     LLMError,
     LLMRateLimitError,
-    LLMTimeoutError,
     ValidationError,
 )
 from src.infrastructure.config import settings
 from src.infrastructure.db.models import ProjectAgentConfigORM
 from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
 from src.infrastructure.llm.ollama_adapter import OllamaAdapter
+from src.infrastructure.llm.resilience import (
+    ProviderCircuitBreaker,
+    TokenBucketRateLimiter,
+    default_circuit_breaker,
+    default_rate_limiter,
+    is_retryable_provider_error,
+)
 from src.infrastructure.logging_sanitizer import redact_sensitive_text
 from src.infrastructure.observability import get_workflow_run_id, metrics_registry, trace_span
 from src.ports.llm_gateway import ILLMGateway, LLMMessage, LLMRequest, LLMResponse
@@ -56,7 +62,11 @@ class LLMProviderResolver:
         self,
         litellm_adapter: ILLMGateway | None = None,
         ollama_adapter: ILLMGateway | None = None,
+        rate_limiter: TokenBucketRateLimiter | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
     ) -> None:
+        self._rate_limiter = rate_limiter or default_rate_limiter
+        self._circuit_breaker = circuit_breaker or default_circuit_breaker
         self._adapters: dict[LLMProvider, ILLMGateway] = {}
         if litellm_adapter:
             for p in (
@@ -257,12 +267,7 @@ class LLMProviderResolver:
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
-        if isinstance(exc, (LLMRateLimitError, LLMTimeoutError)):
-            return True
-        if isinstance(exc, LLMError):
-            msg = str(exc).lower()
-            return any(marker in msg for marker in _RETRYABLE_ERROR_MARKERS)
-        return False
+        return is_retryable_provider_error(exc)
 
     async def execute_request(
         self,
@@ -290,6 +295,28 @@ class LLMProviderResolver:
             for idx, (provider, model, adapter) in enumerate(targets):
                 is_primary = idx == 0
                 attempts = max(1, retries + 1) if is_primary else 1
+
+                if not self._circuit_breaker.allow_request(provider.value):
+                    last_exc = LLMError(
+                        provider=provider.value,
+                        model=model,
+                        message=f"Circuit breaker OPEN for provider '{provider.value}'",
+                    )
+                    if idx + 1 < len(targets):
+                        next_provider, next_model, _ = targets[idx + 1]
+                        metrics_registry.inc_counter(
+                            "aaise_llm_failovers_total",
+                            labels={"from_provider": provider.value, "to_provider": next_provider.value},
+                        )
+                        logger.warning(
+                            "LLM circuit OPEN for provider=%s; failing over agent=%s to %s/%s",
+                            provider.value,
+                            resolved_config.agent_type,
+                            next_provider.value,
+                            next_model,
+                        )
+                    continue
+
                 attempt_req = request.model_copy(
                     update={
                         "provider": provider,
@@ -301,9 +328,21 @@ class LLMProviderResolver:
                     }
                 )
 
+                target_failed_exc: LLMError | None = None
                 for attempt in range(1, attempts + 1):
                     try:
+                        await self._rate_limiter.acquire(provider.value)
+                    except LLMRateLimitError as rl_exc:
+                        last_exc = rl_exc
+                        metrics_registry.inc_counter(
+                            "aaise_llm_errors_total",
+                            labels={"provider": provider.value, "error_type": type(rl_exc).__name__},
+                        )
+                        break
+
+                    try:
                         resp = await adapter.complete(attempt_req)
+                        self._circuit_breaker.record_success(provider.value)
                         span.set_attribute("provider", resp.provider.value)
                         span.set_attribute("model", resp.model)
                         span.set_attribute("latency_ms", resp.latency_ms)
@@ -332,6 +371,7 @@ class LLMProviderResolver:
                         return resp
                     except LLMError as exc:
                         last_exc = exc
+                        target_failed_exc = exc
                         metrics_registry.inc_counter(
                             "aaise_llm_errors_total",
                             labels={"provider": provider.value, "error_type": type(exc).__name__},
@@ -353,6 +393,9 @@ class LLMProviderResolver:
                                 await asyncio.sleep(backoff)
                             continue
                         break
+
+                if target_failed_exc is not None:
+                    self._circuit_breaker.record_failure(provider.value, target_failed_exc)
 
                 if last_exc is not None and idx + 1 < len(targets):
                     next_provider, next_model, _ = targets[idx + 1]

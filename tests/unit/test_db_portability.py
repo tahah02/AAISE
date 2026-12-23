@@ -10,7 +10,7 @@ from src.infrastructure.db.session import build_engine_kwargs, is_sqlite_url
 
 def test_unified_declarative_base():
     assert SessionBase is ModelsBase
-    assert len(SessionBase.metadata.tables) == 27
+    assert len(SessionBase.metadata.tables) == 28
 
 
 def test_long_text_dialect_compilation():
@@ -48,3 +48,25 @@ def test_engine_kwargs_adapt_per_database_dialect():
 
     mysql_kw = build_engine_kwargs("mysql+pymysql://u:p@localhost:3306/aaise?charset=utf8mb4")
     assert mysql_kw["pool_pre_ping"] is True
+
+
+def test_validate_database_startup_config_blocks_sqlite_in_production():
+    import pytest
+
+    from src.infrastructure.db.session import validate_database_startup_config
+
+    # Local/dev/test allow SQLite POC default
+    validate_database_startup_config(env="local", database_url="sqlite:///./data/aaise.db")
+    validate_database_startup_config(env="development", database_url="sqlite:///./data/aaise.db")
+    validate_database_startup_config(env="test", database_url="sqlite:///./data/aaise.db")
+
+    # Staging/production reject SQLite (fail-closed) and accept PostgreSQL
+    with pytest.raises(RuntimeError, match="SQLite DATABASE_URL is not allowed"):
+        validate_database_startup_config(env="production", database_url="sqlite:///./data/aaise.db")
+    with pytest.raises(RuntimeError, match="SQLite DATABASE_URL is not allowed"):
+        validate_database_startup_config(env="staging", database_url="sqlite:///./data/aaise.db")
+
+    validate_database_startup_config(
+        env="production",
+        database_url="postgresql+psycopg://aaise:secret@pg.internal:5432/aaise",
+    )

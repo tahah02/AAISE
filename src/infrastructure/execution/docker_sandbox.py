@@ -1,5 +1,3 @@
-"""Hardened Docker sandbox execution runner for generated project builds and tests."""
-
 import atexit
 import ctypes
 import json
@@ -260,7 +258,6 @@ def validate_and_normalize_command(
 def _normalize_container_path_arg(arg: str, safe_cwd: Path) -> str:
     if arg.startswith("-"):
         return arg
-    # Detect Windows drive paths (e.g. D:\...) or POSIX absolute paths (/...)
     is_win_abs = len(arg) >= 3 and arg[1] == ":" and arg[2] in ("\\", "/")
     is_posix_abs = arg.startswith("/")
     if not (is_win_abs or is_posix_abs):

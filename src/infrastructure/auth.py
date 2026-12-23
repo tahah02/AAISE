@@ -1,5 +1,3 @@
-"""Built-in HS256 JWT authentication, PBKDF2 password hashing, RBAC, project isolation, and DB-backed SSE tickets."""
-
 import base64
 import hashlib
 import hmac
@@ -37,7 +35,6 @@ class AuthenticatedUser:
 
 
 def validate_auth_startup_config() -> None:
-    """Fail-closed startup validation for staging/production auth and bootstrap configuration."""
     env = (settings.AAISE_ENV or "development").strip().lower()
     if env not in _NON_PROD_ENVS:
         if not settings.AAISE_AUTH_ENABLED:
@@ -197,7 +194,6 @@ def issue_sse_ticket(
     actor_username: str,
     ttl_seconds: int | None = None,
 ) -> str:
-    """Issue a DB-backed, workflow-bound, single-use SSE ticket (only SHA-256 hash is stored)."""
     now = datetime.now(UTC)
     prune_expired_sse_tickets(db, now=now)
 
@@ -223,7 +219,6 @@ def consume_sse_ticket(
     raw_ticket: str,
     workflow_run_id: uuid.UUID,
 ) -> uuid.UUID | None:
-    """Atomically consume a workflow-bound SSE ticket once; returns user_id or None."""
     now = datetime.now(UTC)
     token_hash = _hash_sse_ticket(raw_ticket)
     row = (
@@ -340,7 +335,6 @@ def require_roles(*allowed_roles: UserRole) -> Callable[..., AuthenticatedUser]:
 
 
 def resolve_user_arg(user: Any) -> AuthenticatedUser:
-    """Resolve FastAPI Depends(...) default safely when route functions are invoked directly in unit tests."""
     if isinstance(user, AuthenticatedUser):
         return user
     if not settings.AAISE_AUTH_ENABLED:
@@ -358,7 +352,6 @@ def resolve_user_arg(user: Any) -> AuthenticatedUser:
 
 
 def get_accessible_project_ids(db: Session, user: AuthenticatedUser) -> set[uuid.UUID] | None:
-    """Return None for ADMIN/bypass (all projects), or exact set of owned + assigned project IDs."""
     resolved = resolve_user_arg(user)
     if resolved.is_bypass or resolved.role == UserRole.ADMIN or resolved.id is None:
         return None

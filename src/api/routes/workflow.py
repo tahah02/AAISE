@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from src.application.chat.chat_service import save_chat_message
 from src.application.orchestration.orchestrator_service import OrchestratorService
-from src.domain.enums import AgentType, ProjectStatus, RepositoryType, UserRole
+from src.domain.enums import AgentType, ApprovalGateType, ProjectStatus, RepositoryType, UserRole
 from src.domain.exceptions import ApprovalStateError
 from src.infrastructure.auth import (
     AuthenticatedUser,
@@ -2294,6 +2294,15 @@ def resolve_approval_endpoint(
         existing_run = db.query(WorkflowRunORM).filter_by(id=existing_approval.workflow_run_id).first()
         if existing_run is not None:
             ensure_project_access(db, current_user, existing_run.project_id)
+        if (
+            existing_approval.gate_type == ApprovalGateType.BUDGET_PAUSED.value
+            and not current_user.is_bypass
+            and current_user.role not in (UserRole.ADMIN, UserRole.ARCHITECT)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only ADMIN or ARCHITECT roles may approve or reject token budget top-ups.",
+            )
 
     engine = ApprovalEngine(db=db)
 
@@ -2343,6 +2352,45 @@ def resolve_approval_endpoint(
                 elif resolved.gate_type == "SECURITY_AUDIT":
                     run.current_phase = "RELEASE"
                     msg = "Security Audit approved. Proceed with Release Promotion."
+                elif resolved.gate_type == ApprovalGateType.BUDGET_PAUSED.value:
+                    from src.application.guardrails.limits import ExecutionLimitsGuard
+                    from src.infrastructure.config import settings as _app_settings
+                    from src.infrastructure.db.models import WorkflowCheckpointORM
+                    from src.infrastructure.observability import record_workflow_event
+
+                    cp = (
+                        db.query(WorkflowCheckpointORM)
+                        .filter_by(workflow_run_id=run.id, checkpoint_key="budget_paused")
+                        .order_by(WorkflowCheckpointORM.version.desc())
+                        .first()
+                    )
+                    cp_data = json.loads(cp.state_data) if cp and cp.state_data else {}
+                    restored_phase = str(cp_data.get("previous_phase") or "DEVELOPMENT")
+                    budget_scope = str(cp_data.get("scope") or "project")
+                    grant_amount = int(_app_settings.AAISE_BUDGET_APPROVAL_GRANT_TOKENS)
+                    new_eff_limit = ExecutionLimitsGuard.grant_budget_top_up(
+                        db,
+                        run.project_id,
+                        scope=budget_scope,
+                        grant_tokens=grant_amount,
+                        actor=current_user.username,
+                    )
+                    record_workflow_event(
+                        db,
+                        run.id,
+                        "WORKFLOW_BUDGET_GRANTED",
+                        phase=restored_phase,
+                        payload={
+                            "approver": current_user.username,
+                            "scope": budget_scope,
+                            "grant_tokens": grant_amount,
+                            "new_effective_limit": new_eff_limit,
+                            "approval_id": str(resolved.id),
+                        },
+                        commit=False,
+                    )
+                    run.current_phase = restored_phase
+                    msg = f"Budget top-up (+{grant_amount:,} tokens) approved by {current_user.username}. Resuming from {restored_phase}."
                 else:
                     run.current_phase = "DEVELOPMENT"
                     msg = f"{resolved.gate_type} approved. Proceeding."
@@ -2366,7 +2414,27 @@ def resolve_approval_endpoint(
         else:
             run = db.query(WorkflowRunORM).filter_by(id=resolved.workflow_run_id).first()
 
-            if run:
+            if run and resolved.gate_type == ApprovalGateType.BUDGET_PAUSED.value:
+                from src.infrastructure.config import settings as _app_settings
+                from src.infrastructure.db.models import utc_now
+                from src.infrastructure.observability import record_workflow_event
+
+                run.status = "CANCELLED"
+                run.completed_at = utc_now()
+                record_workflow_event(
+                    db,
+                    run.id,
+                    "WORKFLOW_CANCELLED",
+                    phase="BUDGET_PAUSED",
+                    payload={"reason": "budget_top_up_rejected", "approver": current_user.username},
+                    commit=False,
+                )
+                db.commit()
+                if (_app_settings.AAISE_EXECUTION_MODE or "local").strip().lower() == "docker":
+                    from src.infrastructure.execution.docker_sandbox import DockerSandboxRunner
+
+                    DockerSandboxRunner().cleanup_workflow_resources(str(run.id))
+            elif run:
                 run.status = "RUNNING"
                 run.current_phase = resolved.gate_type
                 db.commit()

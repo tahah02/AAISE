@@ -61,10 +61,10 @@ def test_crud_temp_db_schema(temp_db_session: Session):
     table_names = {r[0] for r in result}
     assert "alembic_version" in table_names
     app_tables = table_names - {"alembic_version"}
-    assert len(app_tables) == 27
+    assert len(app_tables) == 28
 
     rev = temp_db_session.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    assert rev == "c9e5f7a1b342"
+    assert rev == "d0f6a8b2c453"
 
 
 def test_crud_project_with_all_five_agent_configs(temp_db_session: Session):

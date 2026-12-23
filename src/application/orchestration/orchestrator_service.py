@@ -1360,6 +1360,33 @@ class OrchestratorService:
             )
 
             ws_root = Path(s["workspace_path"])
+            # Pre-QA OpenAPI Contract Validation (Agent 1 spec <-> Agent 2 mock <-> Agent 3 client)
+            if s.get("requires_mock_vendor") or (ws_root / "docs" / "VENDOR_OPENAPI.json").exists():
+                from src.application.validation.contract_validator import (
+                    run_pre_qa_contract_validation,
+                )
+
+                mock_repo_dir = self.git_service.get_repository_path(project_id, RepositoryType.MOCK_VENDOR_API)
+                channel_repo_dir = self.git_service.get_repository_path(project_id, RepositoryType.CHANNEL_APP)
+                contract_report = run_pre_qa_contract_validation(
+                    workspace_path=ws_root,
+                    mock_repo_path=mock_repo_dir,
+                    channel_repo_path=channel_repo_dir,
+                    db=self.db,
+                    project_id=project_id,
+                    workflow_run_id=run.id,
+                )
+                if not contract_report.passed:
+                    bullets = "\n".join(f"- `{v.method} {v.path}` ({v.source}): {v.message}" for v in contract_report.violations[:10])
+                    save_chat_message(
+                        self.db,
+                        project_id,
+                        "assistant",
+                        f"### Pre-QA OpenAPI Contract Validation Warnings ({len(contract_report.violations)} violation(s) logged as defects)\n\n{bullets}",
+                        metadata={"event": "contract_validation_failed", "violations": len(contract_report.violations)},
+                    )
+                    self.db.commit()
+
             test_spec_content = ""
             for spec_rel in ("docs/XUNIT_TEST_SPEC.md", "docs/TEST_SPECIFICATION.md", "docs/TECHNICAL_DESIGN.md"):
                 spec_path = ws_root / spec_rel
@@ -2099,18 +2126,6 @@ class OrchestratorService:
                         graph.ainvoke(initial_state, config={"recursion_limit": recursion_limit}),
                         timeout=timeout_sec,
                     )
-                except TokenBudgetExceededError as exc:
-                    run.status = "FAILED"
-                    save_chat_message(
-                        self.db,
-                        project_id,
-                        "assistant",
-                        f"**Execution Limit Reached (Budget Guard)**: {exc}",
-                        metadata={"guardrail_blocked": True, "category": "TOKEN_BUDGET_EXCEEDED"},
-                    )
-                    self.db.commit()
-                    initial_state["is_cancelled"] = True
-                    return initial_state
                 except TimeoutError:
                     run.status = "FAILED"
                     save_chat_message(
@@ -2122,6 +2137,110 @@ class OrchestratorService:
                     )
                     self.db.commit()
                     initial_state["is_cancelled"] = True
+                    return initial_state
+                except TokenBudgetExceededError as budget_exc:
+                    import json as _budget_json
+
+                    from src.domain.enums import ApprovalGateType as _BudgetGateType
+                    from src.infrastructure.db.models import (
+                        WorkflowCheckpointORM as _BudgetCheckpointORM,
+                    )
+                    from src.infrastructure.orchestration.approval_engine import (
+                        ApprovalEngine as _BudgetApprovalEngine,
+                    )
+
+                    previous_phase = str(run.current_phase or initial_state.get("current_phase") or "DEVELOPMENT")
+                    if previous_phase.upper() == "BUDGET_PAUSED":
+                        previous_phase = "DEVELOPMENT"
+
+                    # Idempotent BUDGET_PAUSED gate: reuse existing PENDING/ESCALATED gate on same run
+                    existing_gate = (
+                        self.db.query(HumanApprovalORM)
+                        .filter(
+                            HumanApprovalORM.workflow_run_id == run.id,
+                            HumanApprovalORM.gate_type == _BudgetGateType.BUDGET_PAUSED.value,
+                            HumanApprovalORM.status.in_(("PENDING", "ESCALATED")),
+                        )
+                        .first()
+                    )
+                    if existing_gate is None:
+                        ae = _BudgetApprovalEngine(self.db)
+                        gate = ae.create_approval_request(
+                            workflow_run_id=run.id,
+                            gate_type=_BudgetGateType.BUDGET_PAUSED,
+                            prompt_text=(
+                                f"Token budget ({budget_exc.scope}) reached "
+                                f"({budget_exc.used_tokens:,} / {budget_exc.max_tokens:,} tokens). "
+                                "Approve to grant additional token budget and resume from checkpoint."
+                            ),
+                        )
+                    else:
+                        gate = existing_gate
+
+                    checkpoint_payload = _budget_json.dumps(
+                        {
+                            "previous_phase": previous_phase,
+                            "scope": budget_exc.scope,
+                            "used_tokens": budget_exc.used_tokens,
+                            "max_tokens": budget_exc.max_tokens,
+                            "approval_id": str(gate.id),
+                        }
+                    )
+                    existing_cp = (
+                        self.db.query(_BudgetCheckpointORM)
+                        .filter_by(workflow_run_id=run.id, checkpoint_key="budget_paused")
+                        .order_by(_BudgetCheckpointORM.version.desc())
+                        .first()
+                    )
+                    if existing_cp is not None:
+                        existing_cp.state_data = checkpoint_payload
+                        existing_cp.updated_by = "system"
+                    else:
+                        self.db.add(
+                            _BudgetCheckpointORM(
+                                workflow_run_id=run.id,
+                                checkpoint_key="budget_paused",
+                                state_data=checkpoint_payload,
+                                version=1,
+                                created_by="system",
+                                updated_by="system",
+                            )
+                        )
+
+                    run.status = "AWAITING_APPROVAL"
+                    run.current_phase = "BUDGET_PAUSED"
+                    record_workflow_event(
+                        self.db,
+                        run.id,
+                        "WORKFLOW_BUDGET_PAUSED",
+                        phase=previous_phase,
+                        payload={
+                            "scope": budget_exc.scope,
+                            "used_tokens": budget_exc.used_tokens,
+                            "max_tokens": budget_exc.max_tokens,
+                            "approval_id": str(gate.id),
+                        },
+                        commit=False,
+                    )
+                    if existing_gate is None:
+                        save_chat_message(
+                            self.db,
+                            project_id,
+                            "assistant",
+                            (
+                                f"**Workflow Paused — Token Budget Reached ({budget_exc.scope})**: "
+                                f"Used `{budget_exc.used_tokens:,}` / `{budget_exc.max_tokens:,}` tokens. "
+                                "An ADMIN or ARCHITECT can approve this gate to grant a token top-up and resume from checkpoint."
+                            ),
+                            metadata={
+                                "approvalRequired": True,
+                                "isApprovalCard": True,
+                                "approvalId": str(gate.id),
+                                "gateType": _BudgetGateType.BUDGET_PAUSED.value,
+                            },
+                        )
+                    self.db.commit()
+                    initial_state["current_phase"] = "BUDGET_PAUSED"
                     return initial_state
                 except BaseException:
                     unhandled_failure = True

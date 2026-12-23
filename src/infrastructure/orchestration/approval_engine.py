@@ -27,6 +27,7 @@ _DEFAULT_GATES = frozenset({
     ApprovalGateType.QA_VERIFICATION.value,
     ApprovalGateType.SECURITY_AUDIT.value,
     ApprovalGateType.RELEASE_PROMOTION.value,
+    ApprovalGateType.BUDGET_PAUSED.value,
 })
 
 
@@ -121,7 +122,6 @@ class ApprovalEngine:
         *,
         now: datetime | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Idempotent, concurrency-safe sweep emitting 75% warnings and timeout escalations."""
         now_utc = _ensure_utc(now or datetime.now(UTC))
         warning_ratio = max(0.1, min(float(settings.AAISE_APPROVAL_WARNING_RATIO), 0.99))
 

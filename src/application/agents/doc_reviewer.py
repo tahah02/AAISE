@@ -624,15 +624,29 @@ class DocumentationReviewerAgent(BaseAgent):
         # Write files to workspace
         tech_path = "docs/TECHNICAL_DESIGN.md"
         test_path = "docs/XUNIT_TEST_SPEC.md"
+        openapi_path = "docs/VENDOR_OPENAPI.json"
 
         execute_file_write(context.workspace_path, tech_path, tech_design)
         execute_file_write(context.workspace_path, test_path, test_spec)
 
+        from src.application.validation.contract_validator import extract_vendor_openapi_from_tdd
+
+        vendor_openapi = extract_vendor_openapi_from_tdd(tech_design)
+        artifacts_created = [tech_path, test_path]
+        tracked_artifacts: list[tuple[str, str, int]] = [
+            (tech_path, "TECHNICAL_DESIGN", len(tech_design.encode("utf-8"))),
+            (test_path, "TEST_SPECIFICATION", len(test_spec.encode("utf-8"))),
+        ]
+        if vendor_openapi.get("paths"):
+            openapi_json = json.dumps(vendor_openapi, indent=2)
+            execute_file_write(context.workspace_path, openapi_path, openapi_json)
+            artifacts_created.append(openapi_path)
+            tracked_artifacts.append((openapi_path, "OPENAPI_SPEC", len(openapi_json.encode("utf-8"))))
+
         # Track in database if db session provided
         if self.db:
-            for rel_path, ftype in [(tech_path, "TECHNICAL_DESIGN"), (test_path, "TEST_SPECIFICATION")]:
+            for rel_path, ftype, size in tracked_artifacts:
                 abs_path = str(Path(context.workspace_path) / rel_path)
-                size = len((tech_design if "TECHNICAL" in ftype else test_spec).encode("utf-8"))
                 existing = (
                     self.db.query(ProjectFileORM)
                     .filter_by(project_id=context.project_id, file_type=ftype)
@@ -657,10 +671,11 @@ class DocumentationReviewerAgent(BaseAgent):
         return AgentResult(
             success=True,
             summary="Technical Design Document and XUnit Test Specifications generated successfully.",
-            artifacts_created=[tech_path, test_path],
+            artifacts_created=artifacts_created,
             metadata={
                 "tech_design_length": len(tech_design),
                 "test_spec_length": len(test_spec),
+                "vendor_openapi_endpoints": len(vendor_openapi.get("paths", {})),
                 "target_framework": context.target_framework,
                 "spec_review": spec_review.model_dump(),
                 "requirement_loopholes": requirement_loopholes,

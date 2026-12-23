@@ -2,15 +2,30 @@ from collections.abc import Generator
 from typing import Any
 
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.infrastructure.config import settings
 from src.infrastructure.db.models import Base  # noqa: F401
 
+_NON_PROD_ENVS = frozenset({"local", "development", "test"})
+
 
 def is_sqlite_url(database_url: str) -> bool:
     return database_url.strip().lower().startswith("sqlite")
+
+
+def validate_database_startup_config(
+    *,
+    env: str | None = None,
+    database_url: str | None = None,
+) -> None:
+    effective_env = (env if env is not None else settings.AAISE_ENV or "development").strip().lower()
+    effective_url = (database_url if database_url is not None else settings.DATABASE_URL or "").strip()
+    if effective_env not in _NON_PROD_ENVS and is_sqlite_url(effective_url):
+        raise RuntimeError(
+            f"Startup refused (fail-closed): SQLite DATABASE_URL is not allowed in AAISE_ENV='{effective_env}'. "
+            "Configure a PostgreSQL DATABASE_URL (e.g. postgresql+psycopg://...)."
+        )
 
 
 def build_engine_kwargs(database_url: str) -> dict[str, Any]:
@@ -37,7 +52,7 @@ engine = create_engine(
 
 
 if is_sqlite:
-    @event.listens_for(Engine, "connect")
+    @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection: object, _connection_record: object) -> None:
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("PRAGMA journal_mode=WAL")

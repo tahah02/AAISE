@@ -542,3 +542,13 @@ class SecurityFindingORM(AuditModelMixin, Base):
     discovered_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     security_scan: Mapped["SecurityScanORM"] = relationship(back_populates="findings")
+
+
+class TokenBudgetLedgerORM(AuditModelMixin, Base):
+    __tablename__ = "token_budget_ledger"
+
+    scope_key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    limit_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    used_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    approved_bonus_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)

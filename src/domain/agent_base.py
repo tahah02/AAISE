@@ -135,12 +135,29 @@ class BaseAgent(ABC, IAgent):
             tools=allowed_tools,
             response_schema=response_schema,
         )
-        if isinstance(self.resolver, LLMProviderResolver) and inspect.iscoroutinefunction(
-            self.resolver.execute_request
-        ):
-            response = await self.resolver.execute_request(resolved_config, request)
-        else:
-            response = await adapter.complete(request)
+
+        # Atomic check-and-reserve before LLM call; always reconcile in finally
+        estimated_tokens = max(
+            1,
+            sum(len(m.content or "") // 4 for m in effective_messages if isinstance(m, LLMMessage))
+            + min(effective_max_tokens, 4096),
+        )
+        reserved = ExecutionLimitsGuard.reserve_token_budget(self.db, context.project_id, estimated_tokens)
+        actual_tokens = 0
+        try:
+            if isinstance(self.resolver, LLMProviderResolver) and inspect.iscoroutinefunction(
+                self.resolver.execute_request
+            ):
+                response = await self.resolver.execute_request(resolved_config, request)
+            else:
+                response = await adapter.complete(request)
+            actual_tokens = int(response.usage.total_tokens) if getattr(response, "usage", None) else 0
+        except Exception:
+            if reserved > 0:
+                ExecutionLimitsGuard.reconcile_token_reservation(self.db, context.project_id, reserved, 0)
+            raise
+        if reserved > 0:
+            ExecutionLimitsGuard.reconcile_token_reservation(self.db, context.project_id, reserved, actual_tokens)
 
         # Central output-type-aware leakage/safety validation before returning to agents/DB/SSE
         if response.content:
