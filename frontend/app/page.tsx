@@ -26,7 +26,7 @@ import {
 
   fetchProjectMessages,
 
-  getProjectDownloadUrl,
+  downloadProjectArchive,
 
   createProject,
 
@@ -39,6 +39,7 @@ import {
   resolveApproval,
 
   subscribeToWorkflowStream,
+  WorkflowStreamHandle,
   cancelWorkflow,
   runProject,
   stopProject,
@@ -50,6 +51,9 @@ import {
   AnalyticsOverview,
   AnalyticsQARunItem,
 } from "@/lib/api";
+
+import { LoginGate, AuthSessionContext } from "@/components/auth/LoginGate";
+import { TeamAccessModal } from "@/components/auth/TeamAccessModal";
 
 import { AgentConfigModal } from "@/components/AgentConfigModal";
 import { ProjectSidebar } from "@/components/sidebar/ProjectSidebar";
@@ -68,6 +72,19 @@ import { ChatMessage } from "@/components/chat/types";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 
 export default function WorkspacePage() {
+  return (
+    <LoginGate>
+      {(session) => <WorkspaceContent session={session} />}
+    </LoginGate>
+  );
+}
+
+function WorkspaceContent({ session }: { session: AuthSessionContext }) {
+  const canManageProjects =
+    !session.authEnabled ||
+    session.user?.role === "ADMIN" ||
+    session.user?.role === "ARCHITECT";
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
 
@@ -81,6 +98,7 @@ export default function WorkspacePage() {
 
   const [activeTab, setActiveTab] = useState<"artifacts" | "diff" | "tests" | "security" | "telemetry">("artifacts");
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+  const [showTeamModal, setShowTeamModal] = useState(false);
   const [liveQaRuns, setLiveQaRuns] = useState<AnalyticsQARunItem[]>([]);
   const [quickTelemetry, setQuickTelemetry] = useState<AnalyticsOverview | null>(null);
   const [leftWidth, setLeftWidth] = useState<number>(248);
@@ -184,7 +202,7 @@ export default function WorkspacePage() {
 
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const activeEventSourceRef = useRef<EventSource | null>(null);
+  const activeEventSourceRef = useRef<WorkflowStreamHandle | null>(null);
 
   // Dynamic project agents toggle states (All 5 agents independently toggleable)
   const [agentToggles, setAgentToggles] = useState({
@@ -196,10 +214,17 @@ export default function WorkspacePage() {
   });
 
   const handleSaveModalToggles = async (newToggles: { agent1: boolean; agent2: boolean; agent3: boolean; agent4: boolean; agent5: boolean }) => {
-    setAgentToggles(newToggles);
+    setActionError(null);
     if (selectedProject?.id) {
-      await updateProjectAgents(selectedProject.id, newToggles);
+      try {
+        await updateProjectAgents(selectedProject.id, newToggles);
+        setAgentToggles(newToggles);
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : "Failed to update agent configuration.");
+      }
+      return;
     }
+    setAgentToggles(newToggles);
   };
 
   // Live Project Runner State
@@ -223,8 +248,11 @@ export default function WorkspacePage() {
       setMockRunningPort(mkActive ? mk?.port || null : null);
       setMockRunningUrl(mkActive ? mk?.url || (mk?.port ? `http://localhost:${mk.port}` : null) : null);
       setIsRunning(Boolean(chActive || mkActive));
-    } catch {
+    } catch (err: unknown) {
       setIsRunning(false);
+      if (err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
     }
   };
 
@@ -246,12 +274,20 @@ export default function WorkspacePage() {
   const msgsCount = messages.length;
   useEffect(() => {
     if (!selectedProject?.id) return;
-    fetchAnalyticsOverview(selectedProject.id).then((ov) => {
-      if (ov) setQuickTelemetry(ov);
-    });
-    fetchAnalyticsQAReports(selectedProject.id).then((qa) => {
-      if (qa?.test_runs) setLiveQaRuns(qa.test_runs);
-    });
+    fetchAnalyticsOverview(selectedProject.id)
+      .then((ov) => {
+        if (ov) setQuickTelemetry(ov);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
+    fetchAnalyticsQAReports(selectedProject.id)
+      .then((qa) => {
+        if (qa?.test_runs) setLiveQaRuns(qa.test_runs);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
   }, [selectedProject?.id, activeTab, msgsCount]);
 
   const handleRunProject = async () => {
@@ -332,14 +368,18 @@ export default function WorkspacePage() {
 
   // Load existing projects from DB on mount and restore last selected project
   useEffect(() => {
-    fetchProjects().then((data) => {
-      setProjects(data);
-      if (data.length > 0) {
-        const savedId = typeof window !== "undefined" ? localStorage.getItem("aaise_selected_project_id") : null;
-        const matched = savedId ? data.find((p) => p.id === savedId) : null;
-        setSelectedProject(matched || data[0]);
-      }
-    });
+    fetchProjects()
+      .then((data) => {
+        setProjects(data);
+        if (data.length > 0) {
+          const savedId = typeof window !== "undefined" ? localStorage.getItem("aaise_selected_project_id") : null;
+          const matched = savedId ? data.find((p) => p.id === savedId) : null;
+          setSelectedProject(matched || data[0]);
+        }
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === "PermissionError") setActionError(err.message);
+      });
   }, []);
 
   // Persist selected project to localStorage
@@ -369,22 +409,37 @@ export default function WorkspacePage() {
 
   const handleDeleteProject = async (projectId: string, projectName: string) => {
     if (!window.confirm(`Are you sure you want to delete project "${projectName}"?`)) return;
-    const ok = await deleteProject(projectId);
-    if (ok) {
-      const remaining = projects.filter((p) => p.id !== projectId);
-      setProjects(remaining);
-      if (selectedProject?.id === projectId) {
-        if (remaining.length > 0) {
-          handleSelectProject(remaining[0]);
-        } else {
-          setSelectedProject(null);
-          setMessages([]);
-          setArtifacts([]);
-          setCodeDiff("");
-          setCurrentRunId(null);
-          setActiveApprovalId(null);
+    setActionError(null);
+    try {
+      const ok = await deleteProject(projectId);
+      if (ok) {
+        const remaining = projects.filter((p) => p.id !== projectId);
+        setProjects(remaining);
+        if (selectedProject?.id === projectId) {
+          if (remaining.length > 0) {
+            handleSelectProject(remaining[0]);
+          } else {
+            setSelectedProject(null);
+            setMessages([]);
+            setArtifacts([]);
+            setCodeDiff("");
+            setCurrentRunId(null);
+            setActiveApprovalId(null);
+          }
         }
       }
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete project.");
+    }
+  };
+
+  const handleDownloadProject = async () => {
+    if (!selectedProject?.id) return;
+    setActionError(null);
+    try {
+      await downloadProjectArchive(selectedProject.id, selectedProject.name);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to download project archive.");
     }
   };
 
@@ -504,13 +559,19 @@ export default function WorkspacePage() {
       setStreamStatus("ready");
     });
 
+    const handleReadErr = (err: unknown) => {
+      if (isMounted && err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
+    };
+
     fetchProjectArtifacts(selectedProject.id).then((arts) => {
       if (isMounted) setArtifacts(arts);
-    });
+    }).catch(handleReadErr);
 
     fetchProjectDiff(selectedProject.id).then((diff) => {
       if (isMounted) setCodeDiff(diff);
-    });
+    }).catch(handleReadErr);
 
     fetchProjectBranches(selectedProject.id).then((bData) => {
       if (isMounted) {
@@ -524,13 +585,13 @@ export default function WorkspacePage() {
           setSelectedProject((prev) => prev ? { ...prev, current_branch: undefined } : prev);
         }
       }
-    });
+    }).catch(handleReadErr);
 
     fetchProjectAgents(selectedProject.id).then((res) => {
       if (isMounted && res && res.toggles) {
         setAgentToggles(res.toggles);
       }
-    });
+    }).catch(handleReadErr);
 
     fetchProjectMessages(selectedProject.id).then((data) => {
       if (isMounted) {
@@ -562,7 +623,7 @@ export default function WorkspacePage() {
           setStreamStatus("ready");
         }
       }
-    });
+    }).catch(handleReadErr);
 
     return () => {
       isMounted = false;
@@ -574,11 +635,16 @@ export default function WorkspacePage() {
     if (!selectedProject?.id) return;
     let isCancelled = false;
     const activeProjectId = selectedProject.id;
+    const handlePollErr = (err: unknown) => {
+      if (!isCancelled && err instanceof Error && err.name === "PermissionError") {
+        setActionError(err.message);
+      }
+    };
 
     const interval = setInterval(() => {
       fetchAnalyticsOverview(activeProjectId).then((ov) => {
         if (!isCancelled && ov) setQuickTelemetry(ov);
-      });
+      }).catch(handlePollErr);
       fetchProjectMessages(activeProjectId).then((data) => {
         if (isCancelled) return;
         if (data) {
@@ -620,13 +686,13 @@ export default function WorkspacePage() {
             setActiveApprovalId(null);
           }
         }
-      });
+      }).catch(handlePollErr);
       fetchProjectArtifacts(activeProjectId).then((arts) => {
         if (!isCancelled) setArtifacts(arts);
-      });
+      }).catch(handlePollErr);
       fetchProjectDiff(activeProjectId).then((d) => {
         if (!isCancelled) setCodeDiff(d);
-      });
+      }).catch(handlePollErr);
     }, 2500);
 
     return () => {
@@ -1157,7 +1223,30 @@ export default function WorkspacePage() {
           onToggleLeftSidebar={() => setShowLeftSidebar((v) => !v)}
           showRightPanel={showRightPanel}
           onToggleRightPanel={() => setShowRightPanel((v) => !v)}
+          authEnabled={session.authEnabled}
+          currentUser={session.user}
+          onSignOut={session.signOut}
+          onOpenTeamModal={() => setShowTeamModal(true)}
+          canCreateProject={canManageProjects}
+          canConfigureAgents={canManageProjects}
         />
+
+        {actionError && (
+          <div
+            role="alert"
+            className="px-3 py-1.5 bg-rose-500/15 border-b border-rose-500/30 text-rose-200 text-[12px] flex items-center justify-between shrink-0"
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-rose-300 hover:text-white p-0.5 rounded cursor-pointer"
+              title="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="flex-1 flex min-h-0 overflow-hidden">
 
@@ -1172,6 +1261,9 @@ export default function WorkspacePage() {
                   onDeleteProject={handleDeleteProject}
                   onCreateProject={handleCreateProject}
                   onOpenConfigModal={() => setShowConfigModal(true)}
+                  canCreateProject={canManageProjects}
+                  canDeleteProject={canManageProjects}
+                  canConfigureAgents={canManageProjects}
                 />
               </div>
               <div
@@ -1318,14 +1410,14 @@ export default function WorkspacePage() {
                   </div>
 
                   {selectedProject && (
-                    <a
-                      href={getProjectDownloadUrl(selectedProject.id)}
-                      download
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadProject()}
                       title="Download Project ZIP"
-                      className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.06] transition shrink-0 ml-1"
+                      className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.06] transition shrink-0 ml-1 cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5" />
-                    </a>
+                    </button>
                   )}
                 </div>
 
@@ -1381,6 +1473,13 @@ export default function WorkspacePage() {
         onClose={() => setShowAnalyticsModal(false)}
         projects={projects}
         selectedProjectId={selectedProject?.id || null}
+      />
+
+      <TeamAccessModal
+        isOpen={showTeamModal}
+        onClose={() => setShowTeamModal(false)}
+        currentUser={session.user}
+        selectedProject={selectedProject}
       />
 
       {showCreateProjectModal && (

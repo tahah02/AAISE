@@ -14,8 +14,11 @@ import {
   Loader2,
   PanelLeft,
   PanelRight,
+  LogOut,
+  User as UserIcon,
+  Users,
 } from "lucide-react";
-import { ProjectItem } from "@/lib/api";
+import { AuthUser, ProjectItem } from "@/lib/api";
 
 interface TopHeaderProps {
   projects: ProjectItem[];
@@ -37,6 +40,12 @@ interface TopHeaderProps {
   onToggleLeftSidebar?: () => void;
   showRightPanel?: boolean;
   onToggleRightPanel?: () => void;
+  authEnabled?: boolean;
+  currentUser?: AuthUser | null;
+  onSignOut?: () => void;
+  onOpenTeamModal?: () => void;
+  canCreateProject?: boolean;
+  canConfigureAgents?: boolean;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -59,6 +68,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onToggleLeftSidebar,
   showRightPanel = true,
   onToggleRightPanel,
+  authEnabled = false,
+  currentUser = null,
+  onSignOut,
+  onOpenTeamModal,
+  canCreateProject = true,
+  canConfigureAgents = true,
 }) => {
   const [showProjectMenu, setShowProjectMenu] = useState(false);
 
@@ -130,17 +145,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  onCreateProject();
-                  setShowProjectMenu(false);
-                }}
-                className="w-full mt-1.5 pt-1.5 border-t border-white/[0.07] flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11.5px] text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>New Project</span>
-              </button>
+              {canCreateProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCreateProject();
+                    setShowProjectMenu(false);
+                  }}
+                  className="w-full mt-1.5 pt-1.5 border-t border-white/[0.07] flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11.5px] text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Project</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -148,14 +165,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
       {/* Right Toolbar */}
       <div className="flex items-center gap-1.5">
-        <button
-          onClick={onOpenConfigModal}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[11.5px] font-medium transition cursor-pointer"
-          title="Configure Agents & Models"
-        >
-          <SettingsIcon className="h-3.5 w-3.5 text-zinc-400" />
-          <span className="hidden sm:inline">Configure</span>
-        </button>
+        {canConfigureAgents && (
+          <button
+            onClick={onOpenConfigModal}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[11.5px] font-medium transition cursor-pointer"
+            title="Configure Agents & Models"
+          >
+            <SettingsIcon className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="hidden sm:inline">Configure</span>
+          </button>
+        )}
 
         <button
           onClick={onOpenAnalyticsModal}
@@ -223,6 +242,39 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <Play className="h-3 w-3 fill-current text-emerald-400" />
                 )}
                 <span>{isStartingRun ? "Starting..." : "Run"}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {authEnabled && currentUser && (
+          <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-white/[0.08]">
+            {onOpenTeamModal && canCreateProject && (
+              <button
+                type="button"
+                onClick={onOpenTeamModal}
+                title="Manage Team Users & Project Members"
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[11.5px] font-medium transition cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5 text-zinc-400" />
+                <span className="hidden lg:inline">Team</span>
+              </button>
+            )}
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[11px]">
+              <UserIcon className="h-3 w-3 text-zinc-400" />
+              <span className="text-zinc-200 font-medium max-w-[100px] truncate">{currentUser.username}</span>
+              <span className="px-1.5 py-0.2 rounded bg-white/[0.08] text-zinc-300 font-mono text-[9.5px]">
+                {currentUser.role}
+              </span>
+            </div>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                title="Sign Out"
+                className="p-1.5 rounded-md text-zinc-400 hover:text-rose-300 hover:bg-white/[0.06] transition cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
               </button>
             )}
           </div>

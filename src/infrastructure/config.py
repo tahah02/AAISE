@@ -109,6 +109,20 @@ class Settings(BaseSettings):
     AAISE_INJECTION_JUDGE_MAX_TOKENS: int = 256
     AAISE_INJECTION_JUDGE_MIN_CONFIDENCE: float = 0.75
 
+    AAISE_APPROVAL_SPEC_TIMEOUT_HOURS: float = 24.0
+    AAISE_APPROVAL_DEFAULT_TIMEOUT_HOURS: float = 4.0
+    AAISE_APPROVAL_WARNING_RATIO: float = 0.75
+
+    AAISE_ENV: str = "development"
+    AAISE_AUTH_ENABLED: bool = True
+    AAISE_JWT_SECRET: SecretStr | None = None
+    AAISE_JWT_EXPIRE_MINUTES: int = 60
+    AAISE_JWT_MAX_TTL_SECONDS: int = 86400
+    AAISE_JWT_ISSUER: str = "aaise-platform"
+    AAISE_JWT_AUDIENCE: str = "aaise-api"
+    AAISE_BOOTSTRAP_SECRET: SecretStr | None = None
+    AAISE_SSE_TICKET_TTL_SECONDS: int = 60
+
     API_TITLE: str = "AAISE Platform API"
     API_VERSION: str = "0.1.0"
     DEBUG: bool = False
@@ -139,6 +153,8 @@ class Settings(BaseSettings):
             "OPENAI_API_KEY",
             "DEEPSEEK_API_KEY",
             "CUSTOM_LLM_API_KEY",
+            "AAISE_JWT_SECRET",
+            "AAISE_BOOTSTRAP_SECRET",
         )
         out: list[str] = []
         for fname in secret_fields:

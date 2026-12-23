@@ -14,6 +14,9 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\b(?:postgresql|postgres|mysql|mssql|mongodb(?:\+srv)?|redis|amqp)://[^\s\"'<>:@]+:[^\s\"'<>@]+@[^\s\"'<>]+"),
 )
 
+_QUERY_TICKET_PATTERN = re.compile(r"(?i)([?&]ticket=)[^&\s\"']+")
+_SANITIZED_LOGGER_NAMES = ("", "uvicorn", "uvicorn.access", "uvicorn.error", "fastapi")
+
 _SENSITIVE_ENV_TOKENS = ("_API_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_PWD", "BEDROCK")
 
 
@@ -42,6 +45,7 @@ def redact_sensitive_text(text: Any) -> str:
             out = out.replace(secret, "[REDACTED]")
     for rx in _SECRET_PATTERNS:
         out = rx.sub("[REDACTED]", out)
+    out = _QUERY_TICKET_PATTERN.sub(r"\1[REDACTED]", out)
     return out
 
 
@@ -62,10 +66,14 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
-def install_global_log_sanitizer() -> None:
-    root_logger = logging.getLogger()
-    if not any(isinstance(f, SecretRedactingFilter) for f in root_logger.filters):
-        root_logger.addFilter(SecretRedactingFilter())
-    for handler in root_logger.handlers:
+def _attach_filter_to_logger(target_logger: logging.Logger) -> None:
+    if not any(isinstance(f, SecretRedactingFilter) for f in target_logger.filters):
+        target_logger.addFilter(SecretRedactingFilter())
+    for handler in target_logger.handlers:
         if not any(isinstance(f, SecretRedactingFilter) for f in handler.filters):
             handler.addFilter(SecretRedactingFilter())
+
+
+def install_global_log_sanitizer() -> None:
+    for name in _SANITIZED_LOGGER_NAMES:
+        _attach_filter_to_logger(logging.getLogger(name))

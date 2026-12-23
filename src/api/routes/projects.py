@@ -13,19 +13,29 @@ logger = logging.getLogger(__name__)
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
-from src.domain.enums import RepositoryType
+from src.domain.enums import RepositoryType, UserRole
+from src.infrastructure.auth import (
+    AuthenticatedUser,
+    ensure_project_access,
+    get_accessible_project_ids,
+    get_current_user,
+    require_roles,
+    resolve_user_arg,
+)
 from src.infrastructure.config import settings
 from src.infrastructure.db.models import (
     ConversationORM,
     HumanApprovalORM,
     MessageORM,
     ProjectAgentConfigORM,
+    ProjectMemberORM,
     ProjectORM,
+    UserORM,
     WorkflowCheckpointORM,
     WorkflowRunORM,
 )
@@ -33,7 +43,25 @@ from src.infrastructure.db.session import get_db
 from src.infrastructure.execution.process_manager import ProjectProcessManager
 from src.infrastructure.git.git_service import GitService
 
-router = APIRouter(prefix="/projects", tags=["projects"])
+
+def _enforce_project_path_access(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    raw_pid = request.path_params.get("project_id")
+    if raw_pid:
+        try:
+            ensure_project_access(db, current_user, uuid.UUID(str(raw_pid)))
+        except ValueError:
+            pass
+
+
+router = APIRouter(
+    prefix="/projects",
+    tags=["projects"],
+    dependencies=[Depends(_enforce_project_path_access)],
+)
 
 
 class ProjectItem(BaseModel):
@@ -186,8 +214,17 @@ def ensure_project_agent_configs(
 
 
 @router.get("", response_model=list[ProjectItem])
-def list_projects(db: Session = Depends(get_db)) -> list[ProjectItem]:
-    projects = db.query(ProjectORM).order_by(ProjectORM.created_at.desc()).all()
+def list_projects(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ProjectItem]:
+    accessible_ids = get_accessible_project_ids(db, current_user)
+    query = db.query(ProjectORM)
+    if accessible_ids is not None:
+        if not accessible_ids:
+            return []
+        query = query.filter(ProjectORM.id.in_(accessible_ids))
+    projects = query.order_by(ProjectORM.created_at.desc()).all()
     git_service = GitService(db=db)
     return [
         ProjectItem(
@@ -204,7 +241,11 @@ def list_projects(db: Session = Depends(get_db)) -> list[ProjectItem]:
 
 
 @router.post("", response_model=ProjectItem, status_code=status.HTTP_201_CREATED)
-def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)) -> ProjectItem:
+def create_project(
+    req: CreateProjectRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
+    db: Session = Depends(get_db),
+) -> ProjectItem:
     if req.git_remote_url and req.git_remote_url.strip():
         from src.application.guardrails.high_risk_guard import HighRiskGuard
 
@@ -233,6 +274,7 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)) -> 
                 if alias in req.agent_toggles and req.agent_toggles[alias] is False:
                     raise HTTPException(status_code=400, detail=f"{mand_key} is mandatory and cannot be disabled.")
 
+    actor = resolve_user_arg(current_user)
     project = ProjectORM(
         name=req.name,
         description=req.description,
@@ -240,6 +282,9 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)) -> 
         status="ACTIVE",
         git_remote_url=req.git_remote_url.strip() if req.git_remote_url and req.git_remote_url.strip() else None,
         custom_workspace_path=validated_custom_ws,
+        owner_id=actor.id,
+        created_by=actor.username,
+        updated_by=actor.username,
     )
 
     db.add(project)
@@ -267,10 +312,94 @@ def create_project(req: CreateProjectRequest, db: Session = Depends(get_db)) -> 
     )
 
 
+class AssignProjectMemberRequest(BaseModel):
+    user_id: uuid.UUID
+    role: UserRole = UserRole.DEVELOPER
+
+
+@router.post("/{project_id}/members", status_code=status.HTTP_201_CREATED)
+def assign_project_member(
+    project_id: uuid.UUID,
+    req: AssignProjectMemberRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    project = db.query(ProjectORM).filter_by(id=project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    target_user = db.query(UserORM).filter_by(id=req.user_id, is_active=True).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    existing = db.query(ProjectMemberORM).filter_by(project_id=project_id, user_id=req.user_id).first()
+    if existing:
+        existing.role = req.role.value
+        existing.updated_by = current_user.username
+    else:
+        db.add(
+            ProjectMemberORM(
+                project_id=project_id,
+                user_id=req.user_id,
+                role=req.role.value,
+                created_by=current_user.username,
+                updated_by=current_user.username,
+            )
+        )
+    db.commit()
+    return {"project_id": str(project_id), "user_id": str(req.user_id), "role": req.role.value}
+
+
+@router.get("/{project_id}/members")
+def list_project_members(
+    project_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    ensure_project_access(db, current_user, project_id)
+    rows = (
+        db.query(ProjectMemberORM, UserORM)
+        .join(UserORM, UserORM.id == ProjectMemberORM.user_id)
+        .filter(ProjectMemberORM.project_id == project_id)
+        .order_by(UserORM.username.asc())
+        .all()
+    )
+    return [
+        {
+            "project_id": str(project_id),
+            "user_id": str(user.id),
+            "username": user.username,
+            "email": user.email,
+            "role": member.role,
+        }
+        for member, user in rows
+    ]
+
+
+@router.delete("/{project_id}/members/{member_user_id}")
+def remove_project_member(
+    project_id: uuid.UUID,
+    member_user_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    ensure_project_access(db, current_user, project_id)
+    existing = (
+        db.query(ProjectMemberORM)
+        .filter_by(project_id=project_id, user_id=member_user_id)
+        .first()
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Project member not found.")
+    db.delete(existing)
+    db.commit()
+    return {"status": "REMOVED", "project_id": str(project_id), "user_id": str(member_user_id)}
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_200_OK)
 def delete_project(
     project_id: uuid.UUID,
     confirm: bool = False,
+    _user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     if not confirm:
@@ -535,6 +664,7 @@ def get_project_agents(project_id: uuid.UUID, db: Session = Depends(get_db)) -> 
 def update_project_agents(
     project_id: uuid.UUID,
     req: UpdateAgentsRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
@@ -603,6 +733,7 @@ def update_project_agent_config(
     project_id: uuid.UUID,
     agent_id: str,
     req: UpdateAgentConfigRequest,
+    current_user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT)),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
@@ -1017,6 +1148,7 @@ def _dir_has_runnable_code(d: Path) -> bool:
 def run_project(
     project_id: uuid.UUID,
     req: RunProjectRequest | None = None,
+    _user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()
@@ -1074,6 +1206,7 @@ def run_project(
 def stop_project(
     project_id: uuid.UUID,
     req: StopProjectRequest | None = None,
+    _user: AuthenticatedUser = Depends(require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     project = db.query(ProjectORM).filter_by(id=project_id).first()

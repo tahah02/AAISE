@@ -1,8 +1,342 @@
 import type { ChatMessage } from "@/components/chat/types";
 
-const API_BASE =
+export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ||
   (process.env.NODE_ENV === "production" ? "" : "http://localhost:8081");
+
+const AUTH_TOKEN_STORAGE_KEY = "aaise_access_token";
+
+export type UserRole = "ADMIN" | "ARCHITECT" | "DEVELOPER" | "VIEWER";
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+}
+
+export interface AuthStatusResponse {
+  auth_enabled: boolean;
+  needs_bootstrap: boolean;
+  requires_bootstrap_secret?: boolean;
+}
+
+export interface ProjectMemberItem {
+  project_id: string;
+  user_id: string;
+  username: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+}
+
+export class PermissionError extends Error {
+  readonly status = 403;
+  constructor(message: string) {
+    super(message);
+    this.name = "PermissionError";
+  }
+}
+
+export class UnauthorizedError extends Error {
+  readonly status = 401;
+  constructor(message: string) {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  unauthorizedListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+function getSessionStorageSafe(): Storage | null {
+  if (typeof globalThis === "undefined") return null;
+  try {
+    return (globalThis as { sessionStorage?: Storage }).sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function getAuthToken(): string | null {
+  const storage = getSessionStorageSafe();
+  if (!storage) return null;
+  try {
+    return storage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+  try {
+    storage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota/disabled errors
+  }
+}
+
+export function clearAuthToken(): void {
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+  try {
+    storage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function isTrustedApiUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (API_BASE) {
+      try {
+        if (parsed.origin === new URL(API_BASE).origin) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed API_BASE
+      }
+    }
+    if (typeof window !== "undefined" && window.location?.origin) {
+      if (parsed.origin === window.location.origin) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export interface AuthFetchInit extends RequestInit {
+  skipAuth?: boolean;
+}
+
+export async function authFetch(input: string, init?: AuthFetchInit): Promise<Response> {
+  const { skipAuth = false, headers: rawHeaders, ...restInit } = init || {};
+  const headers = new Headers(rawHeaders);
+
+  if (!skipAuth && isTrustedApiUrl(input)) {
+    const token = getAuthToken();
+    if (token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+  }
+
+  const res = await fetch(input, { ...restInit, headers });
+
+  if (res.status === 401 && !skipAuth) {
+    clearAuthToken();
+    notifyUnauthorized();
+  }
+
+  return res;
+}
+
+async function extractErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (body && typeof body.detail === "string" && body.detail.trim()) {
+      return body.detail;
+    }
+  } catch {
+    const txt = await res.text().catch(() => "");
+    if (txt.trim()) return txt;
+  }
+  return fallback;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/status`, { skipAuth: true });
+  if (!res.ok) {
+    throw new Error(await extractErrorDetail(res, "Failed to check authentication status."));
+  }
+  return res.json();
+}
+
+export async function bootstrapAdmin(params: {
+  username: string;
+  email: string;
+  password: string;
+  bootstrapSecret?: string;
+}): Promise<AuthTokenResponse> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const secret = (params.bootstrapSecret || "").trim();
+  if (secret) {
+    headers["X-Bootstrap-Secret"] = secret;
+  }
+  const res = await authFetch(`${API_BASE}/api/v1/auth/bootstrap`, {
+    method: "POST",
+    headers,
+    skipAuth: true,
+    body: JSON.stringify({
+      username: params.username.trim(),
+      email: params.email.trim(),
+      password: params.password,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Administrator bootstrap failed.");
+    if (res.status === 403) throw new PermissionError(detail);
+    throw new Error(detail);
+  }
+  const data: AuthTokenResponse = await res.json();
+  setAuthToken(data.access_token);
+  return data;
+}
+
+export async function loginUser(params: {
+  username: string;
+  password: string;
+}): Promise<AuthTokenResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    skipAuth: true,
+    body: JSON.stringify({
+      username: params.username.trim(),
+      password: params.password,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Invalid username or password.");
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  const data: AuthTokenResponse = await res.json();
+  setAuthToken(data.access_token);
+  return data;
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/me`);
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function issueSseTicket(workflowRunId: string): Promise<string> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/sse-ticket`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workflow_run_id: workflowRunId }),
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to issue SSE ticket.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  const data = await res.json();
+  return String(data.ticket || "");
+}
+
+export async function fetchUsers(): Promise<AuthUser[]> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/users`);
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to load users.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function createUser(params: {
+  username: string;
+  email: string;
+  password: string;
+  role: UserRole;
+}): Promise<AuthUser> {
+  const res = await authFetch(`${API_BASE}/api/v1/auth/users`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: params.username.trim(),
+      email: params.email.trim(),
+      password: params.password,
+      role: params.role,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to create user.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function fetchProjectMembers(projectId: string): Promise<ProjectMemberItem[]> {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/members`);
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to load project members.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function assignProjectMember(
+  projectId: string,
+  userId: string,
+  role: UserRole
+): Promise<{ project_id: string; user_id: string; role: string }> {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/members`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: userId, role }),
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to assign project member.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function removeProjectMember(projectId: string, userId: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/members/${userId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to remove project member.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+}
 
 export interface ProjectItem {
   id: string;
@@ -65,81 +399,122 @@ export interface BackendChatMessage {
   agent3_logs?: string[];
 }
 
+async function throwIfAuthError(res: Response, fallback403: string): Promise<void> {
+  if (res.status === 403) {
+    throw new PermissionError(await extractErrorDetail(res, fallback403));
+  }
+  if (res.status === 401) {
+    throw new UnauthorizedError(await extractErrorDetail(res, "Session expired. Please sign in again."));
+  }
+}
+
 export async function fetchProjects(): Promise<ProjectItem[]> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects`);
+    await throwIfAuthError(res, "You do not have permission to view projects.");
     if (!res.ok) return [];
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return [];
   }
 }
 
 export async function deleteProject(projectId: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}`, {
-      method: "DELETE",
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}`, {
+    method: "DELETE",
+  });
+  await throwIfAuthError(res, "You do not have permission to delete this project.");
+  return res.ok;
 }
 
 export async function fetchProjectArtifacts(projectId: string): Promise<ArtifactItem[]> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/workflow/${projectId}/artifacts`);
+    const res = await authFetch(`${API_BASE}/api/v1/workflow/${projectId}/artifacts`);
+    await throwIfAuthError(res, "You do not have permission to view project artifacts.");
     if (!res.ok) return [];
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return [];
   }
 }
 
 export async function fetchProjectBranches(projectId: string): Promise<{ branches: string[]; current_branch: string | null }> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/branches`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/branches`);
+    await throwIfAuthError(res, "You do not have permission to view project branches.");
     if (!res.ok) return { branches: [], current_branch: null };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { branches: [], current_branch: null };
   }
 }
 
 export async function fetchProjectDiff(projectId: string): Promise<string> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/diff`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/diff`);
+    await throwIfAuthError(res, "You do not have permission to view project diff.");
     if (!res.ok) return "";
     const data = await res.json();
     return data.diff || "";
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return "";
   }
 }
 
 export async function fetchProjectFileContent(projectId: string, filePath: string): Promise<string> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/file?path=${encodeURIComponent(filePath)}`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/file?path=${encodeURIComponent(filePath)}`);
+    await throwIfAuthError(res, "You do not have permission to read project files.");
     if (!res.ok) return "";
     const data = await res.json();
     return data.content || "";
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return "";
   }
 }
 
 export async function fetchProjectMessages(projectId: string): Promise<{ run_id: string | null; run_status?: string | null; messages: ChatMessage[] }> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/messages`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/messages`);
+    await throwIfAuthError(res, "You do not have permission to view project messages.");
     if (!res.ok) return { run_id: null, run_status: null, messages: [] };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { run_id: null, run_status: null, messages: [] };
   }
 }
 
 export function getProjectDownloadUrl(projectId: string): string {
   return `${API_BASE}/api/v1/projects/${projectId}/download`;
+}
+
+export async function downloadProjectArchive(projectId: string, projectName?: string): Promise<void> {
+  const res = await authFetch(getProjectDownloadUrl(projectId));
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to download project archive.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const safeName = (projectName || projectId).replace(/[^A-Za-z0-9._-]+/g, "_");
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = `${safeName}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export interface AgentConfigItem {
@@ -172,7 +547,7 @@ export async function createProject(
 ): Promise<ProjectItem> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/v1/projects`, {
+    res = await authFetch(`${API_BASE}/api/v1/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -190,14 +565,9 @@ export async function createProject(
   }
 
   if (!res.ok) {
-    let msg = "Failed to create project";
-    try {
-      const errJson = await res.json();
-      if (errJson && errJson.detail) msg = errJson.detail;
-    } catch {
-      const txt = await res.text().catch(() => "");
-      if (txt) msg = txt;
-    }
+    const msg = await extractErrorDetail(res, "Failed to create project");
+    if (res.status === 403) throw new PermissionError(msg);
+    if (res.status === 401) throw new UnauthorizedError(msg);
     throw new Error(msg);
   }
   return res.json();
@@ -205,10 +575,12 @@ export async function createProject(
 
 export async function fetchProjectAgents(projectId: string): Promise<ProjectAgentsResponse | null> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/agents`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/agents`);
+    await throwIfAuthError(res, "You do not have permission to view project agents.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -217,24 +589,26 @@ export async function updateProjectAgents(
   projectId: string,
   toggles: { agent1?: boolean; agent2?: boolean; agent3?: boolean; agent4?: boolean; agent5?: boolean }
 ): Promise<ProjectAgentsResponse | null> {
-  try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/agents`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        agent1_enabled: toggles.agent1,
-        agent2_enabled: toggles.agent2,
-        agent3_enabled: toggles.agent3,
-        agent4_enabled: toggles.agent4,
-        agent5_enabled: toggles.agent5,
-        toggles,
-      }),
-    });
-    if (!res.ok) return null;
-    return res.json();
-  } catch {
-    return null;
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/agents`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      agent1_enabled: toggles.agent1,
+      agent2_enabled: toggles.agent2,
+      agent3_enabled: toggles.agent3,
+      agent4_enabled: toggles.agent4,
+      agent5_enabled: toggles.agent5,
+      toggles,
+    }),
+  });
+  if (res.status === 403) {
+    throw new PermissionError(await extractErrorDetail(res, "You do not have permission to configure agents."));
   }
+  if (res.status === 401) {
+    throw new UnauthorizedError("Session expired. Please sign in again.");
+  }
+  if (!res.ok) return null;
+  return res.json();
 }
 
 export async function startWorkflow(
@@ -250,28 +624,35 @@ export async function startWorkflow(
       formData.append("user_requirement", req.user_requirement);
       files.forEach((file) => formData.append("files", file));
 
-      const res = await fetch(`${API_BASE}/api/v1/workflow/start-multipart`, {
+      const res = await authFetch(`${API_BASE}/api/v1/workflow/start-multipart`, {
         method: "POST",
         body: formData,
       });
       if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(`Failed to send message: ${res.status} ${errorText}`);
+        const detail = await extractErrorDetail(res, `Failed to send message: ${res.status}`);
+        if (res.status === 403) throw new PermissionError(detail);
+        if (res.status === 401) throw new UnauthorizedError(detail);
+        throw new Error(`Failed to send message: ${res.status} ${detail}`);
       }
       return res.json();
     }
 
-    const res = await fetch(`${API_BASE}/api/v1/workflow/start`, {
+    const res = await authFetch(`${API_BASE}/api/v1/workflow/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     });
     if (!res.ok) {
-      const errorText = await res.text();
-      throw new Error(`Failed to send message: ${res.status} ${errorText}`);
+      const detail = await extractErrorDetail(res, `Failed to send message: ${res.status}`);
+      if (res.status === 403) throw new PermissionError(detail);
+      if (res.status === 401) throw new UnauthorizedError(detail);
+      throw new Error(`Failed to send message: ${res.status} ${detail}`);
     }
     return res.json();
   } catch (err: unknown) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) {
+      throw err;
+    }
     if (err instanceof Error && err.message.includes("Failed to send message")) {
       throw err;
     }
@@ -282,7 +663,7 @@ export async function startWorkflow(
 export async function resolveApproval(req: ResolveApprovalRequest): Promise<ResolveApprovalResponse> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/v1/workflow/approval/resolve`, {
+    res = await authFetch(`${API_BASE}/api/v1/workflow/approval/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
@@ -293,8 +674,10 @@ export async function resolveApproval(req: ResolveApprovalRequest): Promise<Reso
     );
   }
   if (!res.ok) {
-    const errorText = await res.text();
-    throw new Error(`Failed to resolve approval: ${res.status} ${errorText}`);
+    const detail = await extractErrorDetail(res, `Failed to resolve approval: ${res.status}`);
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(`Failed to resolve approval: ${res.status} ${detail}`);
   }
   return res.json();
 }
@@ -305,7 +688,7 @@ export async function cancelWorkflow(runIdOrProjectId: { runId?: string; project
     : `${API_BASE}/api/v1/workflow/cancel?project_id=${runIdOrProjectId.projectId}`;
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await authFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
@@ -315,34 +698,67 @@ export async function cancelWorkflow(runIdOrProjectId: { runId?: string; project
     );
   }
   if (!res.ok) {
-    const errorText = await res.text().catch(() => "");
-    throw new Error(`Failed to cancel workflow (${res.status}): ${errorText || res.statusText}`);
+    const detail = await extractErrorDetail(res, res.statusText);
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(`Failed to cancel workflow (${res.status}): ${detail}`);
   }
   return res.json();
+}
+
+export interface WorkflowStreamHandle {
+  close: () => void;
 }
 
 export function subscribeToWorkflowStream(
   runId: string,
   onEvent: (event: Record<string, unknown>) => void,
-  onError?: (err: Event) => void
-): EventSource {
-  const url = `${API_BASE}/api/v1/workflow/${runId}/stream`;
-  const es = new EventSource(url);
+  onError?: (err: Event | Error) => void
+): WorkflowStreamHandle {
+  let closed = false;
+  let es: EventSource | null = null;
 
-  es.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data);
-      onEvent(data);
-    } catch (e) {
-      console.error("Failed to parse SSE payload", e, event.data);
-    }
+  const openStream = (url: string) => {
+    if (closed) return;
+    es = new EventSource(url);
+    es.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        onEvent(data);
+      } catch (e) {
+        console.error("Failed to parse SSE payload", e, event.data);
+      }
+    };
+    es.onerror = (err) => {
+      if (onError) onError(err);
+    };
   };
 
-  es.onerror = (err) => {
-    if (onError) onError(err);
-  };
+  if (getAuthToken()) {
+    void issueSseTicket(runId)
+      .then((ticket) => {
+        if (closed) return;
+        const url = `${API_BASE}/api/v1/workflow/${runId}/stream?ticket=${encodeURIComponent(ticket)}`;
+        openStream(url);
+      })
+      .catch((err) => {
+        if (!closed && onError) {
+          onError(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+  } else {
+    openStream(`${API_BASE}/api/v1/workflow/${runId}/stream`);
+  }
 
-  return es;
+  return {
+    close: () => {
+      closed = true;
+      if (es) {
+        es.close();
+        es = null;
+      }
+    },
+  };
 }
 
 export interface ProcessStatusResponse {
@@ -373,14 +789,16 @@ export async function runProject(
   projectId: string,
   subsystem: string = "all"
 ): Promise<ProcessStatusResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/run`, {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ subsystem }),
   });
   if (!res.ok) {
-    const errorText = await res.text();
-    throw new Error(`Failed to start project: ${errorText}`);
+    const detail = await extractErrorDetail(res, "Failed to start project.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(`Failed to start project: ${detail}`);
   }
   return res.json();
 }
@@ -389,14 +807,16 @@ export async function stopProject(
   projectId: string,
   subsystem?: string
 ): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/stop`, {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/stop`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ subsystem }),
   });
   if (!res.ok) {
-    const errorText = await res.text();
-    throw new Error(`Failed to stop project: ${errorText}`);
+    const detail = await extractErrorDetail(res, "Failed to stop project.");
+    if (res.status === 403) throw new PermissionError(detail);
+    if (res.status === 401) throw new UnauthorizedError(detail);
+    throw new Error(`Failed to stop project: ${detail}`);
   }
   return res.json();
 }
@@ -406,10 +826,12 @@ export async function fetchProjectStatus(
   subsystem: string = "all"
 ): Promise<ProcessStatusResponse> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}/status?subsystem=${subsystem}`);
+    const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}/status?subsystem=${subsystem}`);
+    await throwIfAuthError(res, "You do not have permission to view project runtime status.");
     if (!res.ok) return { status: "STOPPED" };
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return { status: "STOPPED" };
   }
 }
@@ -623,10 +1045,12 @@ export async function fetchAnalyticsOverview(projectId?: string): Promise<Analyt
     const url = projectId
       ? `${API_BASE}/api/v1/analytics/overview?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/overview`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view analytics overview.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -636,10 +1060,12 @@ export async function fetchAnalyticsTokens(projectId?: string): Promise<Analytic
     const url = projectId
       ? `${API_BASE}/api/v1/analytics/tokens?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/tokens`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view token analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -649,10 +1075,12 @@ export async function fetchAnalyticsQAReports(projectId?: string): Promise<Analy
     const url = projectId
       ? `${API_BASE}/api/v1/analytics/qa-reports?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/qa-reports`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view QA analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -662,10 +1090,12 @@ export async function fetchAnalyticsSecurity(projectId?: string): Promise<Analyt
     const url = projectId
       ? `${API_BASE}/api/v1/analytics/security?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/security`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view security analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }
@@ -675,10 +1105,12 @@ export async function fetchAnalyticsApprovals(projectId?: string): Promise<Analy
     const url = projectId
       ? `${API_BASE}/api/v1/analytics/approvals?project_id=${projectId}`
       : `${API_BASE}/api/v1/analytics/approvals`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
+    await throwIfAuthError(res, "You do not have permission to view approval analytics.");
     if (!res.ok) return null;
     return res.json();
-  } catch {
+  } catch (err) {
+    if (err instanceof PermissionError || err instanceof UnauthorizedError) throw err;
     return null;
   }
 }

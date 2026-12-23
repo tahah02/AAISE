@@ -10,7 +10,7 @@ from src.infrastructure.db.session import build_engine_kwargs, is_sqlite_url
 
 def test_unified_declarative_base():
     assert SessionBase is ModelsBase
-    assert len(SessionBase.metadata.tables) == 22
+    assert len(SessionBase.metadata.tables) == 27
 
 
 def test_long_text_dialect_compilation():

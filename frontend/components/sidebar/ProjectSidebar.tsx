@@ -16,6 +16,9 @@ interface ProjectSidebarProps {
   onDeleteProject: (projectId: string, projectName: string) => void;
   onCreateProject: () => void;
   onOpenConfigModal: () => void;
+  canCreateProject?: boolean;
+  canDeleteProject?: boolean;
+  canConfigureAgents?: boolean;
 }
 
 export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
@@ -26,6 +29,9 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   onDeleteProject,
   onCreateProject,
   onOpenConfigModal,
+  canCreateProject = true,
+  canDeleteProject = true,
+  canConfigureAgents = true,
 }) => {
   const agents = [
     { id: "A1", name: "Doc Reviewer", active: true, note: "Active" },
@@ -43,15 +49,17 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             Projects
           </span>
-          <button
-            type="button"
-            onClick={onCreateProject}
-            className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
-            title="Create New Project"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New</span>
-          </button>
+          {canCreateProject && (
+            <button
+              type="button"
+              onClick={onCreateProject}
+              className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
+              title="Create New Project"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>New</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-0.5 pr-0.5">
@@ -81,17 +89,19 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteProject(p.id, p.name);
-                    }}
-                    title={`Delete ${p.name}`}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-1 rounded hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {canDeleteProject && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteProject(p.id, p.name);
+                      }}
+                      title={`Delete ${p.name}`}
+                      className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-1 rounded hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               );
             })
@@ -105,13 +115,15 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             Agents
           </span>
-          <button
-            onClick={onOpenConfigModal}
-            className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
-            title="Configure Agents"
-          >
-            <Wrench className="h-3 w-3" />
-          </button>
+          {canConfigureAgents && (
+            <button
+              onClick={onOpenConfigModal}
+              className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
+              title="Configure Agents"
+            >
+              <Wrench className="h-3 w-3" />
+            </button>
+          )}
         </div>
 
         <div className="space-y-0.5">

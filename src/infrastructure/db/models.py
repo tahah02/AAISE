@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -70,6 +71,21 @@ class AuditModelMixin:
         return synonym("updated_date")
 
 
+class UserORM(AuditModelMixin, Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    username: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="VIEWER")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    project_memberships: Mapped[list["ProjectMemberORM"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
 class ProjectORM(AuditModelMixin, Base):
     __tablename__ = "projects"
 
@@ -80,6 +96,13 @@ class ProjectORM(AuditModelMixin, Base):
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="ACTIVE")
     git_remote_url: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
     custom_workspace_path: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True, default=None
+    )
+
+    members: Mapped[list["ProjectMemberORM"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
 
     agent_configs: Mapped[list["ProjectAgentConfigORM"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
@@ -114,6 +137,25 @@ class ProjectORM(AuditModelMixin, Base):
     security_scans: Mapped[list["SecurityScanORM"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+
+
+class ProjectMemberORM(AuditModelMixin, Base):
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_member"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="DEVELOPER")
+
+    project: Mapped["ProjectORM"] = relationship(back_populates="members")
+    user: Mapped["UserORM"] = relationship(back_populates="project_memberships")
 
 
 class ProjectAgentConfigORM(AuditModelMixin, Base):
@@ -229,8 +271,71 @@ class HumanApprovalORM(AuditModelMixin, Base):
     reviewer_comments: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)
     requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    warning_notified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     workflow_run: Mapped["WorkflowRunORM"] = relationship(back_populates="approvals")
+    notifications: Mapped[list["NotificationORM"]] = relationship(
+        back_populates="approval", cascade="all, delete-orphan"
+    )
+
+
+class NotificationORM(AuditModelMixin, Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("approval_id", "event_type", name="uq_notification_approval_event"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    workflow_run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("human_approvals.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    recipient_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True, default=None
+    )
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False, default="INFO")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    message: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+
+    approval: Mapped["HumanApprovalORM"] = relationship(back_populates="notifications")
+
+
+class SSETicketORM(AuditModelMixin, Base):
+    __tablename__ = "sse_tickets"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    workflow_run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class AuthBootstrapStateORM(AuditModelMixin, Base):
+    __tablename__ = "auth_bootstrap_state"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_auth_bootstrap_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    admin_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    bootstrapped_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class AgentTaskORM(AuditModelMixin, Base):

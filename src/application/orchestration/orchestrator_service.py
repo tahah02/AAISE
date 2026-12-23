@@ -1835,9 +1835,13 @@ class OrchestratorService:
             sec_status_val = s.get("security_status") or (
                 "SKIPPED (SECURITY_BYPASSED_BY_CONFIG)" if not sec_enabled else "NOT_RUN"
             )
-            approved_by_val = (
-                f"approval:{latest_approval.id}:{latest_approval.gate_type}" if latest_approval else None
-            )
+            if latest_approval is not None:
+                reviewer = (latest_approval.updated_by or "").strip() or "system"
+                approved_by_val: str | None = (
+                    f"{reviewer} (approval:{latest_approval.id}:{latest_approval.gate_type})"
+                )
+            else:
+                approved_by_val = None
 
             # Generate GitReleaseManifest with strict authentic evidence enforcement
             try:
@@ -2344,3 +2348,65 @@ def build_solo_next_agent_suggestions(
         ]
 
     return []
+
+
+def reconcile_orphaned_workflow_runs(
+    db: Session,
+    *,
+    active_run_ids: set[uuid.UUID] | None = None,
+    reason: str = "server_restart_or_shutdown",
+) -> int:
+    """Mark stale RUNNING workflow runs as FAILED when no live worker task owns them.
+
+    Never touches AWAITING_APPROVAL / WAITING_FOR_APPROVAL or terminal runs.
+    """
+    from src.application.chat.chat_service import save_chat_message
+    from src.infrastructure.db.models import ConversationORM, utc_now
+    from src.infrastructure.observability import record_workflow_event
+
+    live_ids = active_run_ids or set()
+    stale_runs = (
+        db.query(WorkflowRunORM)
+        .filter(WorkflowRunORM.status == "RUNNING")
+        .all()
+    )
+
+    reconciled = 0
+    now = utc_now()
+    for run in stale_runs:
+        if run.id in live_ids:
+            continue
+        previous_phase = run.current_phase
+        run.status = "FAILED"
+        run.completed_at = now
+        run.updated_by = "system"
+        record_workflow_event(
+            db,
+            run.id,
+            "WORKFLOW_INTERRUPTED",
+            phase=previous_phase,
+            payload={"reason": reason, "previous_phase": previous_phase},
+            commit=False,
+        )
+        conv = (
+            db.query(ConversationORM)
+            .filter_by(project_id=run.project_id)
+            .order_by(ConversationORM.created_date.desc())
+            .first()
+        )
+        if conv is not None:
+            save_chat_message(
+                db,
+                project_id=run.project_id,
+                sender_type="assistant",
+                content=(
+                    "Previous workflow run was interrupted because the AAISE server stopped or restarted. "
+                    "You can send a new message to continue safely."
+                ),
+                metadata={"event": "workflow_interrupted", "workflow_run_id": str(run.id), "reason": reason},
+            )
+        reconciled += 1
+
+    if reconciled > 0:
+        db.commit()
+    return reconciled

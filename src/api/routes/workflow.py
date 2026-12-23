@@ -25,7 +25,16 @@ from sqlalchemy.orm import Session
 
 from src.application.chat.chat_service import save_chat_message
 from src.application.orchestration.orchestrator_service import OrchestratorService
-from src.domain.enums import AgentType, ProjectStatus, RepositoryType
+from src.domain.enums import AgentType, ProjectStatus, RepositoryType, UserRole
+from src.domain.exceptions import ApprovalStateError
+from src.infrastructure.auth import (
+    AuthenticatedUser,
+    ensure_project_access,
+    get_accessible_project_ids,
+    get_current_user,
+    get_sse_user,
+    require_roles,
+)
 from src.ports.llm_gateway import LLMMessage, LLMRequest
 
 logger = logging.getLogger(__name__)
@@ -34,6 +43,7 @@ from src.application.guardrails.pre_llm_guardrail import PreLLMGuardrailService
 from src.domain.workspace_utils import ensure_project_workspace, resolve_project_workspace
 from src.infrastructure.db.models import (
     HumanApprovalORM,
+    NotificationORM,
     ProjectFileORM,
     ProjectORM,
     WorkflowRunORM,
@@ -961,6 +971,9 @@ def _check_solo_prerequisites(
 async def start_workflow_endpoint(
     req: StartWorkflowRequest,
     background_tasks: BackgroundTasks,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)
+    ),
     db: Session = Depends(get_db),
 ) -> Any:
     cleaned = req.user_requirement.strip().lower().rstrip("!.,?")
@@ -971,6 +984,7 @@ async def start_workflow_endpoint(
     if req.project_id:
         try:
             p_uuid = uuid.UUID(req.project_id)
+            ensure_project_access(db, current_user, p_uuid)
             project = db.query(ProjectORM).filter_by(id=p_uuid).first()
             if not project:
                 raise HTTPException(
@@ -1540,8 +1554,16 @@ async def start_workflow_multipart_endpoint(
     user_requirement: str = Form(""),
     target_agent: str | None = Form(None),
     files: list[UploadFile] = File(None),
+    current_user: AuthenticatedUser = Depends(
+        require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)
+    ),
     db: Session = Depends(get_db),
 ) -> Any:
+    if project_id:
+        try:
+            ensure_project_access(db, current_user, uuid.UUID(project_id))
+        except ValueError:
+            pass
 
     extracted_docs: list[str] = []
     uploaded_zips: list[tuple[str, bytes]] = []
@@ -2154,7 +2176,12 @@ async def start_workflow_multipart_endpoint(
 
 
 @router.get("/{project_id}/artifacts")
-def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def get_project_artifacts(
+    project_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    ensure_project_access(db, current_user, project_id)
 
     files = db.query(ProjectFileORM).filter_by(project_id=project_id).all()
 
@@ -2257,8 +2284,16 @@ def get_project_artifacts(project_id: uuid.UUID, db: Session = Depends(get_db)) 
 def resolve_approval_endpoint(
     req: ResolveApprovalRequest,
     background_tasks: BackgroundTasks,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)
+    ),
     db: Session = Depends(get_db),
 ) -> Any:
+    existing_approval = db.query(HumanApprovalORM).filter_by(id=req.approval_id).first()
+    if existing_approval is not None:
+        existing_run = db.query(WorkflowRunORM).filter_by(id=existing_approval.workflow_run_id).first()
+        if existing_run is not None:
+            ensure_project_access(db, current_user, existing_run.project_id)
 
     engine = ApprovalEngine(db=db)
 
@@ -2283,6 +2318,7 @@ def resolve_approval_endpoint(
             approved=req.approved,
             reviewer_comments=sanitized_comments,
         )
+        resolved.updated_by = current_user.username
 
         db.commit()
 
@@ -2366,11 +2402,151 @@ def resolve_approval_endpoint(
             reviewer_comments=resolved.reviewer_comments,
         )
 
+    except ApprovalStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 TERMINAL_WORKFLOW_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "RELEASE_BLOCKED"})
+
+
+@router.get("/notifications", status_code=status.HTTP_200_OK)
+def list_notifications_endpoint(
+    project_id: uuid.UUID | None = Query(default=None),
+    unread_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if project_id is not None:
+        ensure_project_access(db, current_user, project_id)
+
+    engine = ApprovalEngine(db=db)
+    swept = engine.sweep_stale_approvals()
+    if swept["warnings"] or swept["escalations"]:
+        db.commit()
+
+    accessible_ids = get_accessible_project_ids(db, current_user)
+    query = db.query(NotificationORM)
+    unread_count_q = db.query(NotificationORM).filter(NotificationORM.is_read.is_(False))
+
+    if accessible_ids is not None:
+        if not accessible_ids:
+            return {
+                "unread_count": 0,
+                "notifications": [],
+                "swept": {"warnings": len(swept["warnings"]), "escalations": len(swept["escalations"])},
+            }
+        query = query.filter(NotificationORM.project_id.in_(accessible_ids))
+        unread_count_q = unread_count_q.filter(NotificationORM.project_id.in_(accessible_ids))
+
+    if not current_user.is_bypass and current_user.role != UserRole.ADMIN and current_user.id is not None:
+        recipient_filter = (NotificationORM.recipient_user_id.is_(None)) | (
+            NotificationORM.recipient_user_id == current_user.id
+        )
+        query = query.filter(recipient_filter)
+        unread_count_q = unread_count_q.filter(recipient_filter)
+
+    if project_id is not None:
+        query = query.filter(NotificationORM.project_id == project_id)
+        unread_count_q = unread_count_q.filter(NotificationORM.project_id == project_id)
+    if unread_only:
+        query = query.filter(NotificationORM.is_read.is_(False))
+
+    items = query.order_by(NotificationORM.created_date.desc()).limit(limit).all()
+
+    return {
+        "unread_count": unread_count_q.count(),
+        "notifications": [
+            {
+                "id": str(n.id),
+                "project_id": str(n.project_id),
+                "workflow_run_id": str(n.workflow_run_id),
+                "approval_id": str(n.approval_id),
+                "recipient_user_id": str(n.recipient_user_id) if n.recipient_user_id else None,
+                "event_type": n.event_type,
+                "severity": n.severity,
+                "title": n.title,
+                "message": n.message,
+                "is_read": n.is_read,
+                "created_at": n.created_date.isoformat() if n.created_date else None,
+            }
+            for n in items
+        ],
+        "swept": {
+            "warnings": len(swept["warnings"]),
+            "escalations": len(swept["escalations"]),
+        },
+    }
+
+
+@router.post("/notifications/{notification_id}/read", status_code=status.HTTP_200_OK)
+def mark_notification_read_endpoint(
+    notification_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    notif = db.query(NotificationORM).filter_by(id=notification_id).first()
+    if not notif:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found.")
+    ensure_project_access(db, current_user, notif.project_id)
+    if (
+        not current_user.is_bypass
+        and current_user.role != UserRole.ADMIN
+        and notif.recipient_user_id is not None
+        and notif.recipient_user_id != current_user.id
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted to modify this notification.")
+    notif.is_read = True
+    notif.updated_by = current_user.username
+    db.commit()
+    return {"id": str(notif.id), "is_read": True}
+
+
+@router.get("/{run_id}/status", status_code=status.HTTP_200_OK)
+def get_workflow_status_endpoint(
+    run_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    run = db.query(WorkflowRunORM).filter_by(id=run_id).first()
+    if not run:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found.")
+    ensure_project_access(db, current_user, run.project_id)
+
+    engine = ApprovalEngine(db=db)
+    swept = engine.sweep_stale_approvals(workflow_run_id=run_id)
+    if swept["warnings"] or swept["escalations"]:
+        db.commit()
+        db.refresh(run)
+
+    approvals = (
+        db.query(HumanApprovalORM)
+        .filter(
+            HumanApprovalORM.workflow_run_id == run_id,
+            HumanApprovalORM.status.in_(["PENDING", "ESCALATED"]),
+        )
+        .order_by(HumanApprovalORM.requested_at.desc())
+        .all()
+    )
+    return {
+        "workflow_run_id": str(run.id),
+        "project_id": str(run.project_id),
+        "status": run.status,
+        "current_phase": run.current_phase,
+        "active_approvals": [
+            {
+                "id": str(a.id),
+                "gate_type": a.gate_type,
+                "status": a.status,
+                "requested_at": a.requested_at.isoformat() if a.requested_at else None,
+                "expires_at": a.expires_at.isoformat() if a.expires_at else None,
+                "escalated_at": a.escalated_at.isoformat() if a.escalated_at else None,
+            }
+            for a in approvals
+        ],
+    }
 
 
 @router.get("/{run_id}/stream")
@@ -2379,11 +2555,13 @@ async def stream_workflow_events(
     request: Request,
     poll_interval: float = 0.5,
     max_seconds: float = 1200.0,
+    current_user: AuthenticatedUser = Depends(get_sse_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     run = db.query(WorkflowRunORM).filter_by(id=run_id).first()
     if not run:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found.")
+    ensure_project_access(db, current_user, run.project_id)
 
     clamped_poll = max(0.05, min(float(poll_interval), 5.0))
     clamped_max = max(0.2, min(float(max_seconds), 1800.0))
@@ -2417,13 +2595,24 @@ async def stream_workflow_events(
 
             approval = (
                 db.query(HumanApprovalORM)
-                .filter_by(workflow_run_id=current_run.id, status="PENDING")
+                .filter(
+                    HumanApprovalORM.workflow_run_id == current_run.id,
+                    HumanApprovalORM.status.in_(["PENDING", "ESCALATED"]),
+                )
                 .order_by(HumanApprovalORM.requested_at.desc())
                 .first()
             )
             if approval and str(approval.id) not in emitted_approvals:
                 emitted_approvals.add(str(approval.id))
                 yield f"data: {json.dumps({'event': 'approval_requested', 'run_id': str(run_id), 'approval_id': str(approval.id), 'gate_type': approval.gate_type})}\n\n"
+
+            sweep_res = ApprovalEngine(db=db).sweep_stale_approvals(workflow_run_id=current_run.id)
+            if sweep_res["warnings"] or sweep_res["escalations"]:
+                db.commit()
+            for warn in sweep_res["warnings"]:
+                yield f"data: {json.dumps({'event': 'approval_warning', 'run_id': str(run_id), **warn})}\n\n"
+            for esc in sweep_res["escalations"]:
+                yield f"data: {json.dumps({'event': 'approval_escalated', 'run_id': str(run_id), **esc})}\n\n"
 
             if cur_status in TERMINAL_WORKFLOW_STATUSES:
                 yield f"data: {json.dumps({'event': 'stream_end', 'run_id': str(run_id), 'phase': cur_phase, 'status': cur_status, 'terminal': True})}\n\n"
@@ -2458,6 +2647,9 @@ async def stream_workflow_events(
 @router.post("/{run_id}/cancel", status_code=status.HTTP_200_OK)
 async def cancel_workflow_run(
     run_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)
+    ),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     print("[DEBUG CANCEL] 1. Enter cancel_workflow_run", flush=True)
@@ -2465,6 +2657,7 @@ async def cancel_workflow_run(
     print("[DEBUG CANCEL] 2. Queried run:", run, flush=True)
     if not run:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found.")
+    ensure_project_access(db, current_user, run.project_id)
 
     already_cancelled = (run.status == "CANCELLED")
     run.status = "CANCELLED"
@@ -2510,8 +2703,12 @@ async def cancel_workflow_run(
 @router.post("/cancel", status_code=status.HTTP_200_OK)
 async def cancel_workflow_for_project(
     project_id: uuid.UUID = Query(...),
+    current_user: AuthenticatedUser = Depends(
+        require_roles(UserRole.ADMIN, UserRole.ARCHITECT, UserRole.DEVELOPER)
+    ),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    ensure_project_access(db, current_user, project_id)
     run = (
         db.query(WorkflowRunORM)
         .filter_by(project_id=project_id)
