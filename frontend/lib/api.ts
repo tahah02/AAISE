@@ -108,7 +108,8 @@ export function clearAuthToken(): void {
   }
 }
 
-export function isTrustedApiUrl(url: string): boolean {
+export function isTrustedApiUrl(url: string | null | undefined): boolean {
+  if (typeof url !== "string" || !url.trim()) return false;
   const trimmed = url.trim();
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     return true;
