@@ -418,7 +418,7 @@ export async function fetchProjects(): Promise<ProjectItem[]> {
 }
 
 export async function deleteProject(projectId: string): Promise<boolean> {
-  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}`, {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}?confirm=true`, {
     method: "DELETE",
   });
   await throwIfAuthError(res, "You do not have permission to delete this project.");

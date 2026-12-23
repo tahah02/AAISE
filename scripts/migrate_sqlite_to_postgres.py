@@ -2,7 +2,7 @@ import argparse
 import sys
 from typing import Any
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import Integer, create_engine, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.infrastructure.db.models import Base
@@ -31,6 +31,20 @@ def migrate_sqlite_to_postgres(
                 if pk_cols:
                     stmt = stmt.on_conflict_do_nothing(index_elements=pk_cols)
                 dst_conn.execute(stmt)
+
+                for col in table.primary_key.columns:
+                    if isinstance(col.type, Integer) and col.autoincrement:
+                        seq_name = dst_conn.execute(
+                            text("SELECT pg_get_serial_sequence(:tbl, :col)"),
+                            {"tbl": table.name, "col": col.name},
+                        ).scalar()
+                        if seq_name:
+                            dst_conn.execute(
+                                text(
+                                    f"SELECT setval(:seq, COALESCE((SELECT MAX({col.name}) FROM {table.name}), 1), true)"
+                                ),
+                                {"seq": seq_name},
+                            )
     finally:
         src_engine.dispose()
         dst_engine.dispose()

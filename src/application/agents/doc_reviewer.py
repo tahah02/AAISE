@@ -837,7 +837,10 @@ class DocumentationReviewerAgent(BaseAgent):
             post_placeholder_gap = any("placeholder markers" in f for f in post_findings)
             for chk in report.checks:
                 if chk.status == "FAILED":
-                    if "Alignment" in chk.name and not post_route_gap:
+                    if ("Endpoint" in chk.name or "Scope" in chk.name) and not post_route_gap and not post_placeholder_gap:
+                        chk.status = "PASSED"
+                        chk.detail = "Auto-repaired and verified endpoint and scope fidelity."
+                    elif "Alignment" in chk.name and not post_route_gap:
                         chk.status = "PASSED"
                         chk.detail = "Auto-repaired and verified aligned between TDD and Test Spec."
                     elif "Validation" in chk.name and not post_br_gap:

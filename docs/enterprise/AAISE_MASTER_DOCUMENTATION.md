@@ -3,15 +3,19 @@
 | Field | Value |
 | :--- | :--- |
 | **Document ID** | DOC-MASTER-000 |
-| **Version** | 1.0.1 |
-| **Status** | As-built POC reference, reviewed against the current working tree |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus working-tree changes reviewed on 2026-12-11 |
-| **Last Updated** | 2026-12-11 |
+| **Version** | 1.1.0 |
+| **Status** | Current as-built reference for the remediation working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; `evaluation/` contains the pre-remediation audit baseline |
+| **Last Updated** | 2026-12-23 |
 | **Source Suite** | `docs/enterprise/01_BRD.md` through `15_PROJECT_ROADMAP_AND_KNOWN_LIMITATIONS.md`. This master revision includes corrections that may differ from those source chapters. |
 
 ## Executive Overview
 
-This document consolidates 15 enterprise sections and 10 Mermaid diagrams for the **Autonomous AI Software Engineer (AAISE)** platform. Its implementation statuses reflect a source review of `src/`, `frontend/`, `config/`, `alembic/`, `tests/`, and `.agents/`. The working tree includes code beyond the Git baseline, including deterministic SAST, workspace naming, and the project Git remote migration. Runtime verification is recorded separately where available. This revision did not run the application test suite.
+This document consolidates 15 enterprise sections and 10 Mermaid diagrams for the **Autonomous AI Software Engineer (AAISE)** platform. Its implementation statuses reflect the current `src/`, `frontend/`, `config/`, `alembic/`, `tests/`, and `.agents/` working tree after the P0–P2 remediation work. The `evaluation/` Markdown files remain the lead-provided pre-remediation audit and are intentionally not rewritten. Runtime evidence is recorded in `docs/HANDOVER_REPORT.md` and `docs/PROGRESS.md`; local verification includes backend tests, frontend tests, static checks, Docker sandbox tests, and live PostgreSQL migration tests where the required service is available.
+
+### Current As-Built Correction Overlay
+
+The following controls are implemented in the current branch and supersede older source-section wording that described them as planned: hardened Docker sandbox execution for generated applications, JWT/RBAC and project isolation, approval timeout escalation, semantic prompt-injection and output-leakage guardrails, structured observability, LLM rate limiting/circuit breaking and budget pause/resume, OpenAPI contract validation, PostgreSQL 16 support, deterministic Bandit/Semgrep SAST integration, and frontend Vitest/Playwright coverage. The default local mode remains trusted local execution with SQLite; PostgreSQL and Docker are supported options, while full platform deployment containers, cassette integration coverage, and live `samples/` demo evidence remain pending or out of scope.
 
 ## Table of Contents
 
@@ -39,9 +43,9 @@ This document consolidates 15 enterprise sections and 10 Mermaid diagrams for th
 | :--- | :--- |
 | **Document ID** | `DOC-BRD-001` |
 | **Version** | `1.0.0` |
-| **Status** | `Baseline (As-Built POC + Enterprise Target)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
-| **Last Updated** | `2026-12-11` |
+| **Status** | `Current as-built POC with P0–P2 remediation controls` |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; `evaluation/` is the pre-remediation audit baseline |
+| **Last Updated** | `2026-12-23` |
 | **Audience** | Executive Sponsors, Product Owners, Enterprise Architects, Engineering Leads |
 
 ### 1. Executive Summary
@@ -68,7 +72,7 @@ Enterprise software teams face recurring delivery bottlenecks when building API-
 | `BO-003` | Enforce independent verification without bias | Separate coding agents from black-box QA (Agent 4) and read-only SAST security auditing (Agent 5) | `Implemented` |
 | `BO-004` | Maintain human governance and operational safety | Require human approval on specifications and enforce pre-LLM guardrails, token/cost caps, and honest status reporting | `Partial` |
 | `BO-005` | Avoid LLM vendor lock-in | Support both local (Ollama) and cloud LLM providers (Gemini, Groq, OpenRouter, OpenAI, Anthropic, DeepSeek, Custom) via a unified gateway | `Implemented` |
-| `BO-006` | Achieve enterprise production readiness | Support multi-user RBAC, enterprise RDBMS (PostgreSQL / SQL Server), and containerized sandbox execution | `Planned` |
+| `BO-006` | Achieve enterprise production readiness | Support project-scoped RBAC, PostgreSQL migration, and hardened containerized execution for generated applications | `Partial` — platform deployment and cassette/demo evidence remain pending |
 
 ### 4. Stakeholders & User Personas
 
@@ -93,7 +97,7 @@ Enterprise software teams face recurring delivery bottlenecks when building API-
 | `BR-007` | **Human-in-the-Loop Governance**: Pause autonomous workflows at defined gates (specification review, clarification) for explicit human approval or change requests. | Critical | `Partial` | `src/infrastructure/orchestration/approval_engine.py`, `frontend/components/chat/ApprovalCard.tsx` |
 | `BR-008` | **Provider-Agnostic LLM Management & Cost Visibility**: Route per-agent LLM calls across configurable cloud/local providers while tracking token usage, latency, and estimated cost. | High | `Implemented` | `src/infrastructure/llm/litellm_adapter.py`, `src/infrastructure/llm/provider_resolver.py`, `src/infrastructure/llm/token_tracker.py` |
 | `BR-009` | **AI Safety Guardrails & Budget Enforcement**: Block prompt injection, malicious code requests, PII/secret exposure, and runaway token/cost loops before and after LLM invocation. | Critical | `Implemented` | `src/application/guardrails/pre_llm_guardrail.py`, `src/application/guardrails/output_guardrail.py`, `src/application/guardrails/limits.py` |
-| `BR-010` | **Enterprise Production Hardening**: Provide user authentication/RBAC, containerized sandbox execution for generated apps, and production RDBMS deployment (PostgreSQL / SQL Server). | High | `Planned` | `src/api/main.py` (no auth middleware), `src/infrastructure/execution/process_manager.py` (host subprocess in POC), `src/infrastructure/db/session.py` (SQLite POC default) |
+| `BR-010` | **Enterprise Production Hardening**: Provide user authentication/RBAC, containerized sandbox execution for generated apps, and production RDBMS deployment (PostgreSQL / SQL Server). | High | `Partial` | JWT/RBAC, Docker sandbox mode, and PostgreSQL 16 migration are implemented; full platform deployment and SQL Server validation remain future work. |
 
 ### 6. Project Scope
 
@@ -103,16 +107,16 @@ Enterprise software teams face recurring delivery bottlenecks when building API-
 - Dual execution modes: **Unified Pipeline** and **Modular Agent** invocation (`src/api/routes/workflow.py`, `frontend/components/chat/ChatPanel.tsx`).
 - Real-time Server-Sent Events (SSE) streaming chat UI with Artifacts, Code Diff, Test Results, Security, and Telemetry panes (`frontend/components/panes/`).
 - Local Git repository initialization and commit management per project (`src/infrastructure/git/git_service.py`) with human-readable workspace directories (`src/domain/workspace_utils.py`).
-- SQLite persistence via SQLAlchemy 2.x and Alembic migrations (`src/infrastructure/db/session.py`, `alembic/`).
+- SQLite persistence via SQLAlchemy 2.x and Alembic migrations (`src/infrastructure/db/session.py`, `alembic/`), with a verified PostgreSQL 16 path and migration utility (`docker-compose.yml`, `scripts/migrate_sqlite_to_postgres.py`).
 - Pre-LLM guardrails, output guardrails, high-risk path protection, and project token/cost budget limits (`src/application/guardrails/`).
 - Project ZIP import and codebase ZIP export (`src/api/routes/projects.py`).
 
 #### 6.2 Out-of-Scope (Current POC)
 
-- Multi-tenant authentication, SSO/OAuth2, and role-based access control (`Not Implemented`).
+- SSO/OAuth2 and tenant administration beyond project-scoped JWT/RBAC (`Planned`). JWT authentication, four roles, project isolation, and admin bootstrap are implemented.
 - Remote pull-request automation (`Not Implemented`). Guarded, user-triggered HTTPS Git push is `Implemented` through the chat workflow. See `src/api/routes/workflow.py` and `src/infrastructure/git/git_service.py`.
 - Direct deployment to production cloud or banking core environments (`Not Implemented`).
-- Full ephemeral Docker container isolation for every generated app build/run—current POC executes generated apps via `ProcessManager` local subprocesses (`src/infrastructure/execution/process_manager.py`), while Docker sandboxing remains a `Planned` enterprise control.
+- Full platform deployment containerization (`Planned`). Generated application builds, tests, and QA services support hardened Docker sandbox mode; trusted local execution remains the default local-development mode.
 
 ### 7. Assumptions, Dependencies & Constraints
 
@@ -135,7 +139,7 @@ Enterprise software teams face recurring delivery bottlenecks when building API-
 
 - [README.md](./README.md) — Documentation index and status taxonomy
 - [02_SRS.md](./02_SRS.md) — Functional and non-functional requirements mapped to `BR-001`..`BR-010`
-- `docs/PROJECT_OVERVIEW.md` — Legacy high-level overview (note: references SQL Server target rather than SQLite POC default)
+- `docs/PROJECT_OVERVIEW.md` — Current high-level overview for the local SQLite default, PostgreSQL path, sandbox modes, and remaining scope
 
 ---
 
@@ -146,7 +150,7 @@ Enterprise software teams face recurring delivery bottlenecks when building API-
 | **Document ID** | `DOC-SRS-002` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Software Architects, Backend/Frontend Engineers, QA Engineers, Security Auditors |
 
@@ -164,14 +168,14 @@ Where legacy design documents (`docs/REQUIREMENTS.md`, `docs/PROJECT_OVERVIEW.md
 | **Orchestration** | LangGraph state graph + durable SQLite/SQLAlchemy checkpointer | `src/infrastructure/orchestration/graph_builder.py`, `src/infrastructure/orchestration/checkpointer.py` |
 | **LLM Gateway** | LiteLLM + native Ollama adapter, JSON-driven provider config | `src/infrastructure/llm/litellm_adapter.py`, `src/infrastructure/llm/ollama_adapter.py`, `config/llm_config.json` |
 | **Frontend UI** | Next.js `16.4.6` (App Router), React `19.3.0`, TypeScript 5, Tailwind CSS 4, Lucide React | `frontend/package.json` |
-| **Database (POC)** | SQLite (`sqlite:///./data/aaise.db`), SQLAlchemy 2.x, Alembic | `src/infrastructure/db/session.py`, `src/infrastructure/db/models.py`, `alembic/` |
+| **Database** | SQLite by default (`sqlite:///./data/aaise.db`), with PostgreSQL 16 support and Alembic migrations | `src/infrastructure/db/session.py`, `src/infrastructure/db/models.py`, `alembic/`, `docker-compose.yml` |
 | **Version Control** | Local Git repositories per project (`channel-app`, optional `mock-vendor-api`) | `src/infrastructure/git/git_service.py` |
-| **Process Runtime (POC)** | Local subprocess manager (`subprocess.Popen`) with dynamic port allocation | `src/infrastructure/execution/process_manager.py` |
+| **Process Runtime** | Trusted local subprocess mode by default; fail-closed Docker sandbox mode for generated builds, tests, and QA services | `src/infrastructure/execution/process_manager.py`, `src/infrastructure/execution/docker_sandbox.py` |
 
 > **Variance Note vs. Legacy Docs**:
 >
 > 1. `AGENTS.md` and `docs/PROJECT_OVERVIEW.md` mention `Recharts`, but `Recharts` is not installed in `frontend/package.json`.
-> 2. `docs/REQUIREMENTS.md` specifies SQL Server (`AI_SoftwareEngineer`) and Docker container sandboxing; the current POC runs on SQLite (`./data/aaise.db`) and local `subprocess.Popen` via `ProcessManager`, with PostgreSQL/SQL Server and Docker sandboxing tracked as enterprise targets.
+> 2. Legacy requirement documents mention SQL Server and Docker as targets. The current branch keeps SQLite/trusted-local mode as the local default, but adds a live-verified PostgreSQL 16 path and hardened Docker sandbox mode for generated application execution.
 
 ### 3. Functional Requirements (`FR-001` to `FR-012`)
 
@@ -211,12 +215,12 @@ Where legacy design documents (`docs/REQUIREMENTS.md`, `docs/PROJECT_OVERVIEW.md
 
 | ID | Category | Requirement | Status | Source Evidence & Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| `NFR-001` | **Execution Sandboxing** | Generated builds, mock servers, and test targets should run in isolated Docker containers with CPU/memory/network quotas. | `Partial` | Current POC executes apps via host `subprocess.Popen` (`src/infrastructure/execution/process_manager.py`). Full Docker sandbox isolation is `Planned`. |
+| `NFR-001` | **Execution Sandboxing** | Generated builds, mock servers, and test targets should run in isolated Docker containers with CPU/memory/network quotas. | `Implemented` | `AAISE_EXECUTION_MODE=docker` uses digest-pinned, non-root, read-only containers, resource limits, isolated networks, loopback proxy ingress, and orphan cleanup. Trusted local mode remains an explicit development option. |
 | `NFR-002` | **Secrets & Path Security** | No plain-text provider API keys in database tables or Git commits; block traversal/sensitive file access (`.env`, `.git`, private keys). | `Implemented` | `src/infrastructure/config.py` (env-based keys), `src/application/guardrails/high_risk_guard.py`, `src/application/guardrails/output_guardrail.py` |
-| `NFR-003` | **Authentication & RBAC** | Protect API endpoints with enterprise authentication (JWT/OAuth2) and role-based permissions. | `Not Implemented` | `src/api/main.py` has CORS middleware only; no auth middleware in POC. |
+| `NFR-003` | **Authentication & RBAC** | Protect API endpoints with enterprise authentication (JWT/OAuth2) and role-based permissions. | `Implemented` | HS256 JWT auth, PBKDF2 password hashing, four roles, project isolation, bootstrap hardening, route protection, and workflow-bound SSE tickets are implemented. SSO/OAuth2 is future scope. |
 | `NFR-004` | **Real-Time Responsiveness** | Stream workflow status, chat updates, and approval prompts to the web UI in real time via SSE. | `Implemented` | `src/api/routes/workflow.py`, `frontend/components/chat/ChatPanel.tsx`, `frontend/lib/api.ts` |
 | `NFR-005` | **Durability & Crash Recovery** | Persist projects, conversations, workflow runs, checkpoints, approvals, LLM invocations, and token usage durably to relational storage. | `Implemented` | `src/infrastructure/db/models.py`, `src/infrastructure/orchestration/checkpointer.py` |
-| `NFR-006` | **Database Portability** | Support SQLite for local POC while preserving SQLAlchemy 2.x / Alembic compatibility for PostgreSQL and SQL Server enterprise deployments. | `Partial` | `src/infrastructure/db/session.py` guards SQLite `PRAGMA`s via `is_sqlite`; full PostgreSQL migration verification is `Planned`. |
+| `NFR-006` | **Database Portability** | Support SQLite for local POC while preserving SQLAlchemy 2.x / Alembic compatibility for PostgreSQL and SQL Server enterprise deployments. | `Partial` | SQLite remains the local default; PostgreSQL 16 migrations, locking, CRUD, analytics, and SQLite-to-PostgreSQL transfer have been live-verified. SQL Server remains unverified. |
 | `NFR-007` | **Runaway Loop Protection** | Enforce configurable workflow timeout, graph recursion limits, and per-project token/cost ceilings (`AAISE_MAX_PROJECT_TOKENS`, `AAISE_MAX_PROJECT_COST_USD`, `AAISE_GRAPH_RECURSION_LIMIT`, `AAISE_WORKFLOW_TIMEOUT_SECONDS`). | `Implemented` | `src/application/guardrails/limits.py` |
 | `NFR-008` | **Clean Modular Architecture** | Organize backend into Domain, Ports, Application, Infrastructure, and API layers with Pydantic v2 schemas and strict type hints. `src/domain/agent_base.py` still imports infrastructure and SQLAlchemy. | `Partial` | `src/domain/`, `src/ports/`, `src/application/`, `src/infrastructure/`, `src/api/` |
 
@@ -273,7 +277,7 @@ Where legacy design documents (`docs/REQUIREMENTS.md`, `docs/PROJECT_OVERVIEW.md
 | **Document ID** | `DOC-HLD-003` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Enterprise Architects, Tech Leads, Platform Engineers, Security Reviewers |
 
@@ -290,7 +294,7 @@ Key architectural tenets:
 
 ### 2. System Architecture Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`), with planned enterprise target components explicitly labeled `(Planned)`.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`), with planned enterprise target components explicitly labeled `(Planned)`.*
 
 ```mermaid
 flowchart TD
@@ -320,13 +324,13 @@ flowchart TD
         Approval["Approval Engine (approval_engine.py)"]
         LLM["LLM Gateway (LiteLLM + Ollama + Resolver + TokenTracker)"]
         Git["Git Service (git_service.py)"]
-        ProcMgr["ProcessManager Subprocess Runtime (process_manager.py)"]
-        DockerPlanned["Docker Sandbox Runtime (Planned)"]
+        ProcMgr["ProcessManager Runtime (process_manager.py)"]
+        DockerRuntime["Hardened Docker Sandbox (docker_sandbox.py)"]
     end
 
     subgraph Storage["Persistence & External Services"]
-        SQLite["SQLite POC DB (./data/aaise.db)"]
-        EnterpriseDB["PostgreSQL / SQL Server (Planned)"]
+        SQLite["SQLite Local DB (./data/aaise.db)"]
+        EnterpriseDB["PostgreSQL 16 (Supported) / SQL Server (Future)"]
         Workspace["Project Workspaces (workspace/{Slug}_{id})"]
         CloudLLMs["Cloud LLMs (Gemini, Groq, OpenRouter, OpenAI, Anthropic, DeepSeek)"]
         LocalOllama["Local Ollama (http://localhost:11434)"]
@@ -358,8 +362,8 @@ flowchart TD
     LLM --> SQLite
     Git --> Workspace
     ProcMgr --> Workspace
-    SQLite -.->|"Enterprise Migration Target"| EnterpriseDB
-    ProcMgr -.->|"Enterprise Isolation Target"| DockerPlanned
+    SQLite -.->|"Migration Path"| EnterpriseDB
+    ProcMgr --> DockerRuntime
 ```
 
 **Source Verification References**:
@@ -371,7 +375,7 @@ flowchart TD
 
 ### 3. Data Flow Diagram (DFD — Level 1)
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Shows how user requirements, artifacts, test requests, and telemetry flow across processes and data stores.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Shows how user requirements, artifacts, test requests, and telemetry flow across processes and data stores.*
 
 ```mermaid
 flowchart LR
@@ -447,7 +451,7 @@ Decisions are originally recorded in `docs/DECISIONS.md`. The table below reconc
 | `ADR-002` | Dual-Repository Model (`mock-vendor-api` + `channel-app`) | Accepted | `Implemented` | Enforced in `src/infrastructure/git/git_service.py` with `GitReleaseManifestORM` |
 | `ADR-003` | Strict Black-Box QA Isolation for Agent 4 | Accepted | `Implemented` | Enforced via `ToolGatePolicy` (`src/application/guardrails/tool_gate.py`) and HTTP-only execution in `qa_engineer.py` |
 | `ADR-004` | Durable LangGraph Checkpointing via Relational DB | Accepted | `Implemented` | Implemented on SQLite (`WorkflowCheckpointORM` in `checkpointer.py`), portable to SQL Server/PostgreSQL |
-| `ADR-005` | Sandboxed Code Execution via Docker | Accepted | `Planned` | Dropped for local POC (`docs/PROGRESS.md` Phase 3); replaced by host `ProcessManager` (`process_manager.py`). Re-introducing Docker sandboxing is a target enterprise control. |
+| `ADR-005` | Sandboxed Code Execution via Docker | Accepted | `Implemented` | Hardened Docker mode is available through `AAISE_EXECUTION_MODE=docker`; trusted local execution remains the explicit local-development fallback. |
 | `ADR-006` | Dedicated Per-Agent LLM Model Selection | Accepted | `Implemented` | Configured via `config/llm_config.json` and per-project overrides in `ProjectAgentConfigORM` |
 | `ADR-007` | Dynamic Multi-Agent Orchestration & Configurability | Accepted | `Implemented` | Conditional routing in `graph_builder.py` with honest `SKIPPED` / `NOT_SCANNED` reporting |
 | `ADR-008` | SQLite for POC Persistence | Accepted | `Implemented` | `sqlite:///./data/aaise.db` with WAL mode & `PRAGMA foreign_keys=ON` (`session.py`) |
@@ -468,7 +472,7 @@ Decisions are originally recorded in `docs/DECISIONS.md`. The table below reconc
 | **Document ID** | `DOC-LLD-004` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Backend Engineers, Frontend Engineers, Architects, Code Reviewers |
 
@@ -478,7 +482,7 @@ This document specifies the internal module contracts, Python `Protocol` ports, 
 
 ### 2. End-to-End Execution Sequence Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Traces a Unified Pipeline run where the user explicitly approves the specification. See `FR-011` for the existing-TDD path.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Traces a Unified Pipeline run where the user explicitly approves the specification. See `FR-011` for the existing-TDD path.*
 
 ```mermaid
 sequenceDiagram
@@ -636,7 +640,7 @@ Built on **Next.js 16.4.6** (App Router), **React 19.3.0**, **TypeScript 5**, **
 
 1. **Domain-to-Infrastructure Coupling in `BaseAgent`**: `src/domain/agent_base.py` imports `sqlalchemy.orm.Session`, `LLMProviderResolver`, and `TokenTrackerService` directly. In strict Hexagonal Architecture, `BaseAgent` should live in `src/application/` or depend only on port protocols.
 2. **Hardcoded Windows MinGit Path in Entrypoint**: `src/api/main.py` (line 4) prepends a machine-specific WinGet MinGit path to `os.environ["PATH"]`; this should be externalized to an optional environment variable for cross-platform portability.
-3. **Host Process Execution**: `src/infrastructure/execution/process_manager.py` executes generated apps directly on the host via `subprocess.Popen` rather than isolated Docker containers (`NFR-001` = `Partial`).
+3. **Execution Mode Selection**: `src/infrastructure/execution/process_manager.py` supports explicit trusted local execution and fail-closed Docker sandbox execution. Docker mode is the isolation path for generated builds, tests, and QA services; local mode remains a deliberate development option.
 
 ## 8. Related Documents
 
@@ -653,7 +657,7 @@ Built on **Next.js 16.4.6** (App Router), **React 19.3.0**, **TypeScript 5**, **
 | **Document ID** | `DOC-MAO-005` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | AI Engineers, Platform Architects, Backend Engineers, QA Leads |
 
@@ -671,7 +675,7 @@ The AAISE orchestration core (`src/infrastructure/orchestration/graph_builder.py
 
 ### 2. Multi-Agent Workflow Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Reflects all 13 LangGraph nodes and conditional edges in `src/infrastructure/orchestration/graph_builder.py`.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Reflects all 13 LangGraph nodes and conditional edges in `src/infrastructure/orchestration/graph_builder.py`.*
 
 ```mermaid
 flowchart TD
@@ -741,7 +745,7 @@ flowchart TD
 
 ### 3. Workflow State Machine Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Models `WorkflowPhase` transitions and durable checkpoint pauses (`src/domain/enums.py`, `src/infrastructure/orchestration/graph_builder.py`).*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Models `WorkflowPhase` transitions and durable checkpoint pauses (`src/domain/enums.py`, `src/infrastructure/orchestration/graph_builder.py`).*
 
 ```mermaid
 stateDiagram-v2
@@ -789,7 +793,7 @@ stateDiagram-v2
 
 ### 5. Error Handling, Self-Healing & Retry Workflow Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Captures LLM retries, Agent 3 build self-healing, QA defect remediation cap, and budget/build hard stops.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Captures LLM retries, Agent 3 build self-healing, QA defect remediation cap, and budget/build hard stops.*
 
 ```mermaid
 flowchart TD
@@ -861,7 +865,7 @@ flowchart TD
 | **Document ID** | `DOC-LLM-006` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | AI Platform Engineers, Architects, FinOps / Operations Administrators |
 
@@ -955,7 +959,7 @@ Implemented in `src/infrastructure/llm/litellm_adapter.py`:
 | **Document ID** | `DOC-PRS-007` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | AI Engineers, Prompt Engineers, Tech Leads, Security Reviewers |
 
@@ -1046,7 +1050,7 @@ AAISE maintains **16 workspace skills** under `.agents/skills/<name>/SKILL.md` (
 | **Document ID** | `DOC-SEC-008` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | AppSec Engineers, Enterprise Security Architects, Compliance Leads, Platform Admins |
 
@@ -1068,13 +1072,13 @@ AAISE implements a verified **6-layer defense-in-depth guardrail model** (`src/a
 | Control ID | Control Area | Status | Evidence & Gap |
 | :---: | :--- | :---: | :--- |
 | `SEC-007` | **Agent 4 Black-Box Isolation** | `Implemented` | `AGENT_TOOL_ALLOWLIST[AgentType.QA_ENGINEER] = frozenset()` (`tool_gate.py` line 12) |
-| `SEC-008` | **Agent 5 Read-Only Audit & Deterministic SAST** | `Implemented` | `AGENT_TOOL_ALLOWLIST[AgentType.SECURITY_REVIEWER] = frozenset({"read_file", "list_files"})` + `src/application/agents/deterministic_sast.py` |
-| `SEC-009` | **Containerized Sandbox Execution** | `Partial` | Current POC runs generated apps via host `subprocess.Popen` (`process_manager.py`) with scrubbed env (`SEC-002`); ephemeral Docker isolation is `Planned` |
-| `SEC-010` | **Authentication, RBAC & Audit Attribution** | `Not Implemented` | `src/api/main.py` has CORS middleware only; JWT/OAuth2 and multi-user RBAC are `Planned` for enterprise deployment |
+| `SEC-008` | **Agent 5 Read-Only Audit & Deterministic SAST** | `Implemented` | Agent 5 is read-only and combines `src/application/agents/sast_runner.py`, deterministic secret checks, Bandit/Semgrep provenance, and LLM findings with location/rule deduplication |
+| `SEC-009` | **Containerized Sandbox Execution** | `Implemented` | `AAISE_EXECUTION_MODE=docker` uses digest-pinned, non-root, read-only containers, resource limits, isolated networks, loopback proxy ingress, and orphan cleanup; trusted local mode is explicit |
+| `SEC-010` | **Authentication, RBAC & Audit Attribution** | `Implemented` | JWT/PBKDF2 auth, four roles, project isolation, authenticated audit attribution, hardened bootstrap, and one-time SSE tickets are implemented; SSO/OAuth2 remains future scope |
 
 ### 2. Human-in-the-Loop (HITL) Governance Workflow Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Depicts the explicit approval route once a gate is reached, with revision routing and release bypass warnings. See `FR-011` for the existing-TDD path.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Depicts the explicit approval route once a gate is reached, with revision routing and release bypass warnings. See `FR-011` for the existing-TDD path.*
 
 ```mermaid
 flowchart TD
@@ -1117,7 +1121,7 @@ flowchart TD
 
 ### 3. Security Trust Boundary Diagram
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`) with planned Docker sandbox boundary explicitly marked `(Planned)`.*
+*Diagram Scope: **Current as-built branch** (`Prod-Grade-Agents`) with trusted local execution and the hardened Docker sandbox mode shown as selectable runtime paths.*
 
 ```mermaid
 flowchart TB
@@ -1139,10 +1143,10 @@ flowchart TB
         DB[("SQLite DB (aaise.db) - Zero Plaintext API Keys")]
     end
 
-    subgraph WorkspaceZone["Zone 3: Project Workspace & Local Execution (POC Host Process)"]
+    subgraph WorkspaceZone["Zone 3: Project Workspace & Generated-App Execution"]
         Repos["Isolated Git Repos (docs, mock-vendor-api, channel-app)"]
-        Proc["ProcessManager Local Subprocess (Scrubbed Env)"]
-        DockerTarget["Ephemeral Docker Sandbox (Planned)"]
+        Proc["ProcessManager Trusted Local Mode (Scrubbed Env)"]
+        DockerTarget["Hardened Ephemeral Docker Sandbox (Optional Mode)"]
     end
 
     UserInput --> CORS
@@ -1152,7 +1156,7 @@ flowchart TB
     ToolGate --> OutGuard
     OutGuard --> Repos
     ToolGate -->|"Scrubbed Env"| Proc
-    Proc -.->|"Target Isolation"| DockerTarget
+    ToolGate -->|"Command Policy + Resource Limits"| DockerTarget
     Orch <--> DB
     Repos --> HighRisk
     HighRisk -->|"HTTPS Only + Zero Secrets"| ExternalRemotes
@@ -1168,20 +1172,20 @@ flowchart TB
 | Threat ID | Threat Scenario | Risk Level | Mitigating Controls | Residual Risk / Status |
 | :---: | :--- | :---: | :--- | :--- |
 | `THR-001` | **Direct & Indirect Prompt Injection** (via chat or uploaded SRS) | Critical | `SEC-001` (`pre_llm_guardrail.py` regex + jailbreak patterns), `SEC-004` (schema/safety output checks) | Low-Medium (`Implemented`) |
-| `THR-002` | **Malicious / Destructive Generated Code** (reverse shells, `rm -rf`, ransomware) | Critical | `SEC-001` (`malicious_request_patterns`), `SEC-002` (blocked executable extensions), `SEC-004` (`validate_generated_files`) | Medium until Docker sandbox (`SEC-009`) |
-| `THR-003` | **Host Sandbox Escape / Resource Exhaustion** | Critical | `SEC-002` (`scrub_subprocess_env`), `SEC-003` (timeout limits) | **High in POC** — host `subprocess.Popen` lacks OS/container isolation (`SEC-009` = `Partial`) |
+| `THR-002` | **Malicious / Destructive Generated Code** (reverse shells, `rm -rf`, ransomware) | Critical | `SEC-001` (`malicious_request_patterns`), `SEC-002` (blocked executable extensions), `SEC-004` (`validate_generated_files`), `SEC-009` Docker policy | Medium in trusted-local mode; substantially reduced in hardened Docker mode |
+| `THR-003` | **Host Sandbox Escape / Resource Exhaustion** | Critical | `SEC-002` (`scrub_subprocess_env`), `SEC-003` (timeout limits), `SEC-009` Docker resource/network isolation | Medium in trusted-local mode; Docker mode is live-verified with CPU/memory/PID limits and cleanup |
 | `THR-004` | **Secret & API Key Exfiltration** (via Git push, file viewer, child env, or LLM errors) | Critical | `SEC-002`, `SEC-004`, `SEC-005` (`scan_repo_for_secret_leaks`, `.git`/`.env` read block), `LiteLLMAdapter._redact_secrets` | Low (`Implemented`) |
 | `THR-005` | **Path Traversal Outside Project Workspace** | High | `SEC-002` (`validate_workspace_path` `is_relative_to`), `SEC-005` (`validate_sensitive_file_access`) | Low (`Implemented`) |
 | `THR-006` | **SSRF via Git Remote Push** (targeting `localhost`, `169.254.*`, private IPs) | High | `SEC-005` (`validate_git_remote_url` HTTPS-only + private/loopback IP block) | Low (`Implemented`) |
 | `THR-007` | **Runaway Token / Cost Exhaustion Loop** | High | `SEC-003` (`ExecutionLimitsGuard` token/cost/recursion/timeout caps), `SEC-006` (80% drift alert), 2-cycle QA cap | Low (`Implemented`) |
-| `THR-008` | **Unauthorized Multi-User API Access** | High | CORS origin restriction only (`src/api/main.py`) | **High if network-exposed** — `SEC-010` (`Not Implemented` in local POC) |
+| `THR-008` | **Unauthorized Multi-User API Access** | High | `SEC-010` JWT/RBAC, project isolation, role checks, bootstrap hardening, and authenticated audit attribution | Medium if deployed without SSO/tenant federation or outside the trusted-network deployment model |
 
 ### 5. Deterministic SAST & Agent 5 OWASP Posture
 
-Agent 5 (`src/application/agents/security_reviewer.py`) runs a zero-token **Deterministic SAST Engine** (`src/application/agents/deterministic_sast.py`) prior to LLM review across both `channel-app/` and `mock-vendor-api/`:
+Agent 5 (`src/application/agents/security_reviewer.py`) runs deterministic SAST (`src/application/agents/sast_runner.py`, plus existing deterministic checks) prior to LLM review across both `channel-app/` and `mock-vendor-api/`:
 
 - **Detected CWE Categories**: `CWE-798` (hardcoded secrets/`.env`), `CWE-89` (SQL injection), `CWE-78` (command injection), `CWE-94` (code injection), `CWE-79` (XSS), `CWE-502` (insecure deserialization), `CWE-295` (TLS bypass), `CWE-327` (weak hashes), `CWE-942` (wildcard CORS + credentials), `CWE-489` (`DEBUG=True`), `CWE-693` (missing security headers).
-- **Grounding & Scoring**: Deterministic findings are preserved even if the LLM omits them (`merge_security_findings`), LLM findings are grounded against real repository files (`validate_and_ground_security_audit`), and a 0–100 **Security Score** plus OWASP Top 10 posture matrix is computed (`compute_security_posture`).
+- **Grounding & Scoring**: Bandit/Semgrep and deterministic findings are preserved even if the LLM omits them, findings are deduplicated by normalized location/CWE/rule with combined provenance, LLM findings are grounded against real repository files, and a 0–100 **Security Score** plus OWASP Top 10 posture matrix is computed.
 
 ### 6. Related Documents
 
@@ -1198,7 +1202,7 @@ Agent 5 (`src/application/agents/security_reviewer.py`) runs a zero-token **Dete
 | **Document ID** | `DOC-DB-009` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Backend Engineers, Data Architects, DBAs, DevOps Engineers |
 
@@ -1206,14 +1210,14 @@ Agent 5 (`src/application/agents/security_reviewer.py`) runs a zero-token **Dete
 
 AAISE persists all platform state via **SQLAlchemy 2.x** declarative models (`src/infrastructure/db/models.py`) and **Alembic** schema migrations (`alembic/`):
 
-- **Current POC Engine**: SQLite (`DATABASE_URL = "sqlite:///./data/aaise.db"` in `src/infrastructure/config.py`), configured in `src/infrastructure/db/session.py` with:
+- **Local Default Engine**: SQLite (`DATABASE_URL = "sqlite:///./data/aaise.db"` in `src/infrastructure/config.py`), configured in `src/infrastructure/db/session.py` with:
   - `connect_args={"check_same_thread": False, "timeout": 30.0}`
   - Connection hook (`set_sqlite_pragma`) enforcing `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=30000`, `PRAGMA foreign_keys=ON`, and `PRAGMA synchronous=NORMAL`.
-- **Enterprise Target Engines** (`Planned`): PostgreSQL and Microsoft SQL Server. `is_sqlite = settings.DATABASE_URL.startswith("sqlite")` already guards SQLite-specific connect args and `PRAGMA` hooks in `session.py`.
+- **PostgreSQL 16 Path** (`Implemented`): `docker-compose.yml`, `psycopg[binary]`, Alembic round-trip, locking/query verification, and SQLite-to-PostgreSQL migration are implemented and live-verified. SQL Server remains an unverified future target. `is_sqlite = settings.DATABASE_URL.startswith("sqlite")` guards SQLite-specific connect args and `PRAGMA` hooks.
 
 ### 2. Entity Relationship Diagram (ERD)
 
-*Diagram Scope: **As-Built** (`Independent-Agents @ f52a594 + reviewed working tree`). Covers all **22 ORM tables** and foreign-key relationships verified in `src/infrastructure/db/models.py`.*
+*Diagram Scope: **As-Built** (`Prod-Grade-Agents current remediation working tree`). Covers all **28 ORM tables** and foreign-key relationships verified in `src/infrastructure/db/models.py`.*
 
 ```mermaid
 erDiagram
@@ -1316,10 +1320,10 @@ erDiagram
 - **Already Portable (`Implemented`)**:
   - SQLAlchemy 2.x declarative models (`Mapped[...]`, `mapped_column(...)`) with zero raw SQL string concatenation.
   - `is_sqlite` guard in `src/infrastructure/db/session.py` isolates `check_same_thread` and SQLite `PRAGMA` statements.
-- **Required for Production PostgreSQL Migration (`Planned`)**:
-  - Install `psycopg[binary]` (or `psycopg2-binary`) driver in production dependencies.
-  - Configure SQLAlchemy connection pooling (`pool_pre_ping=True`, `pool_size`, `max_overflow`) in `session.py`.
-  - Audit UUID, JSON, and timezone-aware `DateTime` column types across all 4 Alembic migration scripts against a live PostgreSQL instance (`docs/TOMORROW_ACTION_PLAN.md` Part A, Item 1).
+- **PostgreSQL migration (`Implemented`)**:
+  - `psycopg[binary]`, PostgreSQL 16 Compose service, and fail-closed staging/production SQLite guard are configured.
+  - `scripts/migrate_sqlite_to_postgres.py --dry-run` and idempotent transfer are available.
+  - Alembic round-trip, core CRUD/locking/query paths, and migration parity were live-verified against PostgreSQL 16. SQL Server compatibility remains unverified.
 
 ### 6. Related Documents
 
@@ -1336,7 +1340,7 @@ erDiagram
 | **Document ID** | `DOC-API-010` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Backend Engineers, Frontend Engineers, Integration Architects, QA Engineers |
 
@@ -1345,7 +1349,7 @@ erDiagram
 - **Base URL Prefix**: `/api/v1` (`src/api/main.py`)
 - **OpenAPI / Swagger UI**: Auto-generated by FastAPI at `/docs`, `/redoc`, and `/openapi.json`
 - **CORS Allowed Origins** (`src/infrastructure/config.py`): `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:8080`, `http://127.0.0.1:8080`
-- **Authentication**: `Not Implemented` in current local POC (no JWT/OAuth2 middleware in `src/api/main.py`)
+- **Authentication**: JWT/RBAC is implemented for protected API routes; public routes are limited to health/metrics and first-admin auth bootstrap/login. SSO/OAuth2 is future scope.
 - **Frontend Consumer**: Typed REST & SSE client in `frontend/lib/api.ts`
 
 ### 2. REST & SSE Endpoint Catalog
@@ -1414,8 +1418,8 @@ erDiagram
 | **Cloud LLM Providers** (Gemini, Groq, OpenRouter, OpenAI, Anthropic, DeepSeek, Custom) | `src/infrastructure/llm/litellm_adapter.py` | Async HTTPS via LiteLLM (`acompletion`) | Env-based keys, secret redaction, 6 transient retries, fallback provider/model | `Implemented` |
 | **Local LLM Runtime (Ollama)** | `src/infrastructure/llm/ollama_adapter.py` | HTTP REST (`OLLAMA_BASE_URL`, default `http://localhost:11434`) | Local-only inference, zero token cost | `Implemented` |
 | **Local Git & Remote Push** | `src/infrastructure/git/git_service.py` | Subprocess Git CLI (`channel-app`, `mock-vendor-api`) | Conventional commits, `HighRiskGuard` HTTPS-only SSRF check + pre-push secret scan | `Implemented` |
-| **Local App Runtime** | `src/infrastructure/execution/process_manager.py` | Host `subprocess.Popen` + dynamic free port discovery | Env scrubbing (`ToolGatePolicy.scrub_subprocess_env`), rolling 1,000-line log cap | `Implemented` *(POC; Docker sandbox `Planned`)* |
-| **Relational Database** | `src/infrastructure/db/session.py` | SQLAlchemy 2.x + Alembic | SQLite WAL + `PRAGMA foreign_keys=ON` (`is_sqlite` guarded) | `Implemented` *(SQLite POC)* |
+| **Generated App Runtime** | `src/infrastructure/execution/process_manager.py`, `docker_sandbox.py` | Trusted local subprocess mode or hardened Docker mode with dynamic ports | Env scrubbing, command allowlists, digest-pinned images, read-only rootfs, CPU/memory/PID/network limits, cleanup | `Implemented` *(Docker mode live-verified; local mode explicit)* |
+| **Relational Database** | `src/infrastructure/db/session.py` | SQLAlchemy 2.x + Alembic | SQLite WAL locally; PostgreSQL 16 path with transactional migrations and locking | `Implemented` *(PostgreSQL live-verified; SQL Server future target)* |
 
 ### 5. Related Documents
 
@@ -1433,7 +1437,7 @@ erDiagram
 | **Document ID** | `DOC-STP-011` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | QA Engineers, Backend/Frontend Developers, Release Managers, Auditors |
 
@@ -1443,8 +1447,8 @@ AAISE enforces a multi-layered automated testing strategy executed via **Pytest*
 
 | Test Layer | Location | Module Count | Scope | Execution Status in This Baseline |
 | :--- | :--- | :---: | :--- | :---: |
-| **Unit Tests** | `tests/unit/test_*.py` | 42 | Domain models, agents, guardrails (6-layer Red-Team), LangGraph routing, LLM adapters, Git service, workspace naming, ZIP import | `Implemented` *(Full suite `Not Verified` in this doc-only pass; targeted suites verified in `docs/PROGRESS.md`)* |
-| **Integration Tests** | `tests/integration/test_*.py` | 11 | FastAPI routes, SQLite DB CRUD, live LLM providers, black-box QA flow, security trap, E2E multi-agent topology scenarios | `Implemented` *(Full suite `Not Verified` in this doc-only pass)* |
+| **Unit Tests** | `tests/unit/test_*.py` | Current repository suite | Domain models, agents, guardrails, LangGraph routing, LLM resilience, Git, SAST, contract validation, auth, observability, and database portability | `Implemented` *(targeted and full runs recorded in `docs/PROGRESS.md`/handover; environment-sensitive DB tests require the selected database service)* |
+| **Integration Tests** | `tests/integration/test_*.py` | Current repository suite | FastAPI routes, SQLite/PostgreSQL DB paths, live LLM probes, black-box QA, Docker sandbox, and topology scenarios | `Implemented` *(live Docker/PostgreSQL suites require Docker Desktop and are explicitly environment-gated)* |
 | **Frontend Static Checks** | `frontend/` | — | `tsc --noEmit`, `npm run lint` (`eslint`), `npm run build` | `Implemented` *(Verified in `docs/PROGRESS.md`)* |
 | **Performance / Load Tests** | — | 0 | Automated concurrency & stress benchmarking | `Not Implemented` |
 
@@ -1482,7 +1486,7 @@ AAISE enforces a multi-layered automated testing strategy executed via **Pytest*
 | Architecture requirement | `NFR-008` | `src/domain/`, `src/ports/`, `src/application/`, `src/infrastructure/`, `src/api/` | Layer structure inspected. No dedicated dependency-boundary test is mapped. | `Not Verified` (automated boundary check) |
 | `BR-008` | `FR-004`, `FR-012` | `litellm_adapter.py`, `ollama_adapter.py`, `provider_resolver.py`, `token_tracker.py`, `analytics.py` | `TC-011`, `TC-013` | `Implemented` |
 | `BR-009` | `FR-012`, `NFR-002`, `NFR-007` | `pre_llm_guardrail.py`, `tool_gate.py`, `limits.py`, `output_guardrail.py`, `high_risk_guard.py` | `TC-012` | `Implemented` |
-| `BR-010` | `NFR-001`, `NFR-003`, `NFR-006` | `process_manager.py`, `main.py`, `session.py` | *(Enterprise backlog)* | `Partial` / `Not Implemented` |
+| `BR-010` | `NFR-001`, `NFR-003`, `NFR-006` | `docker_sandbox.py`, `auth.py`, `session.py`, `docker-compose.yml` | Docker mode, JWT/RBAC, and PostgreSQL 16 are implemented; platform deployment containers and SQL Server remain future scope | `Partial` |
 
 ### 4. User Acceptance Testing (UAT) Criteria
 
@@ -1507,7 +1511,7 @@ Before releasing any milestone to pilot users, the following UAT gates must be v
 | **Document ID** | `DOC-EVAL-012` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified — Benchmarks Not Yet Executed)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | AI Engineers, QA Leads, Platform Architects, FinOps Stakeholders |
 
@@ -1562,13 +1566,13 @@ To transition AAISE from POC to enterprise production, the following benchmark s
 | **Document ID** | `DOC-OPS-013` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Local POC + Enterprise Target)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | DevOps Engineers, Platform Administrators, Release Engineers, SREs |
 
 ### 1. Deployment Architecture Diagram
 
-*Diagram Scope: **As-Built Local POC** (`Independent-Agents @ f52a594 + reviewed working tree`) alongside **Enterprise Target** components explicitly marked `(Planned)`.*
+*Diagram Scope: **Current local POC with optional production database/sandbox paths** (`Prod-Grade-Agents`). Full platform deployment containers remain a future target.*
 
 ```mermaid
 flowchart TB
@@ -1578,7 +1582,8 @@ flowchart TB
         FastAPI["FastAPI / Uvicorn Backend (Port 8081 - run_backend.py)"]
         SQLite[("SQLite DB (./data/aaise.db - WAL Mode)")]
         Workspaces["Local Project Workspaces (./workspace/{Slug}_{id})"]
-        GenApps["Generated App Subprocesses (Dynamic Free Ports via ProcessManager)"]
+        GenApps["Generated Apps (Trusted Local or Docker Sandbox Mode)"]
+        Sandbox["Hardened Docker Sandbox (Optional Runtime Mode)"]
         Ollama["Local Ollama Runtime (Port 11434 - Optional)"]
 
         Browser -->|"HTTP / SSE"| NextJS
@@ -1586,6 +1591,7 @@ flowchart TB
         FastAPI <--> SQLite
         FastAPI <--> Workspaces
         FastAPI --> GenApps
+        GenApps -.-> Sandbox
         FastAPI --> Ollama
     end
 
@@ -1594,11 +1600,11 @@ flowchart TB
         RemoteGit["HTTPS Git Remotes (GitHub / GitLab - Optional Push)"]
     end
 
-    subgraph EnterpriseTarget["Enterprise Production Target (Planned)"]
+    subgraph EnterpriseTarget["Future Full-Platform Deployment Target"]
         LB["Reverse Proxy / TLS + OAuth2 Auth Gateway (Planned)"]
         AppPods["Containerized Frontend & FastAPI Services (Planned)"]
-        Postgres[("PostgreSQL / SQL Server Managed DB (Planned)")]
-        DockerPool["Ephemeral Docker Sandbox Pool (Planned)"]
+        Postgres[("Managed PostgreSQL (Supported) / SQL Server (Future)")]
+        DockerPool["Ephemeral Docker Sandbox Pool (Supported Runtime Pattern)"]
         LB --> AppPods
         AppPods --> Postgres
         AppPods --> DockerPool
@@ -1666,7 +1672,7 @@ flowchart TB
 | **Application & Uvicorn Logs** | `run_backend.py` (`log_level="info"`), Python `logging` | Console / stdout | `Implemented` |
 | **Generated App Process Logs** | `ProcessManager` (`process_manager.py`) | In-memory rolling deque (1,000 lines/process) via `GET /api/v1/projects/{id}/logs` | `Implemented` |
 | **Workflow & Guardrail Events** | `workflow_events`, `llm_invocations`, `token_usage` tables | Durable in SQLite; surfaced via `/api/v1/analytics/*` and `AnalyticsDashboardModal.tsx` | `Implemented` |
-| **Centralized APM / OpenTelemetry** | — | Export to Datadog / Prometheus / Grafana | `Not Implemented` (`Planned`) |
+| **Centralized Observability** | `src/infrastructure/observability.py`, `/metrics` | Structured JSON logs, low-cardinality Prometheus metrics, OTel-compatible spans, workflow event audit rows | `Implemented`; external collector/export dashboards remain future deployment work |
 
 ### 5. Disaster Recovery & Rollback Procedures
 
@@ -1690,7 +1696,7 @@ flowchart TB
 | **Document ID** | `DOC-MAN-014` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | End Users (Software Engineers, QA, AppSec) and Platform Administrators |
 
@@ -1781,15 +1787,15 @@ Open **`Telemetry & QA`** in the top header (`AnalyticsDashboardModal.tsx`) to m
 | **Document ID** | `DOC-RMP-015` |
 | **Version** | `1.0.0` |
 | **Status** | `Baseline (As-Built Verified)` |
-| **Git Baseline** | Branch `Independent-Agents` at `f52a594`, plus the reviewed working tree |
+| **Git Baseline** | Branch `Prod-Grade-Agents`; current remediation working tree |
 | **Last Updated** | `2026-12-11` |
 | **Audience** | Executive Sponsors, Product Owners, Engineering Leads, Platform Users |
 
 ### 1. Current Release Baseline Summary (Enterprise POC v0.1.0)
 
-Milestones completed through `Independent-Agents @ f52a594 + reviewed working tree` (verified in `docs/PROGRESS.md`):
+Milestones completed through the `Prod-Grade-Agents` remediation working tree (verified in `docs/PROGRESS.md` and `docs/HANDOVER_REPORT.md`):
 
-- **Phases 0–7**: Clean Modular Monolith foundation, SQLite POC persistence (22 ORM tables, 4 Alembic migration scripts), provider-agnostic LLM Gateway, dual-repository local Git manager, five specialized AI agents, dynamic LangGraph orchestrator with durable checkpointing, Next.js 16 / React 19 streaming chat IDE, and E2E topology scenarios.
+- **Core platform**: Clean Modular Monolith foundation, SQLite local persistence with a verified PostgreSQL 16 path (28 ORM tables at current head), provider-agnostic LLM Gateway, dual-repository local Git manager, five specialized AI agents, dynamic LangGraph orchestrator with durable checkpointing, Next.js 16 / React 19 streaming chat IDE, and E2E topology scenarios.
 - **Hardening & Governance (Steps 118–151)**:
   - 6-layer defense-in-depth AI Guardrails + automated Red-Team test suite (`tests/unit/test_guardrails_redteam.py`).
   - Deterministic pre-LLM SAST engine + dual-repo scanning + 0–100 OWASP Top 10 Security Score (`deterministic_sast.py`).
@@ -1801,9 +1807,9 @@ Milestones completed through `Independent-Agents @ f52a594 + reviewed working tr
 
 | Limitation ID | Area | Current POC Behavior | Risk / Impact | Target Mitigation |
 | :---: | :--- | :--- | :--- | :--- |
-| `LIM-001` | **Host Process Execution** | Generated apps build and run as local `subprocess.Popen` processes via `ProcessManager` (`process_manager.py`) rather than ephemeral Docker containers | High security/isolation risk if running untrusted prompts on shared servers | Re-introduce Docker container sandboxing with CPU/RAM/network quotas (`NFR-001`) |
-| `LIM-002` | **No Authentication / RBAC** | FastAPI backend (`src/api/main.py`) has CORS middleware only; no JWT/OAuth2 or multi-user access control | Restricts deployment strictly to trusted local/private dev workstations | Add OAuth2/JWT auth middleware and role-based permissions (`NFR-003`) |
-| `LIM-003` | **SQLite Write Concurrency** | SQLite (`./data/aaise.db`, WAL mode) is single-writer and local-file-bound | Limits horizontal scaling and concurrent multi-user workflows | Complete PostgreSQL / SQL Server portability audit and connection pooling (`NFR-006`) |
+| `LIM-001` | **Trusted Local Execution Option** | Local mode still uses `subprocess.Popen`; Docker mode provides the hardened isolated runtime | Local mode is suitable only for trusted development workspaces | Use `AAISE_EXECUTION_MODE=docker` for untrusted generated-code execution |
+| `LIM-002` | **Identity Scope** | JWT/RBAC and project isolation are implemented; SSO/OAuth2 and tenant administration are not | Enterprise identity federation is not yet available | Add SSO/OAuth2 and tenant-level administration if required |
+| `LIM-003` | **SQLite Write Concurrency** | SQLite remains single-writer and local-file-bound by default | Limits horizontal scaling when local mode is used | Use the verified PostgreSQL 16 path for concurrent/shared deployments |
 | `LIM-004` | **Static Per-Agent Model Defaults** | Default provider/model per agent is statically read from `config/llm_config.json` unless manually overridden per project | Does not automatically optimize model selection for task complexity or available API keys | Implement AI-driven Auto LLM Assignment with manual override |
 | `LIM-005` | **Full QA Suite Re-Run on Remediation** | During QA remediation cycles, Agent 4 re-runs and displays the entire test suite instead of only previously failed test cases | Extra runtime, token overhead, and noisy remediation reports | Implement targeted failed-test-only remediation retesting |
 | `LIM-006` | **Modular Mode Guidance** | Modular Agent mode runs a single selected agent and stops without suggesting the logical next agent | Users must manually decide the next step in modular workflows | Emit clickable `next_agent_suggestions` after modular runs |
@@ -1816,10 +1822,10 @@ Milestones completed through `Independent-Agents @ f52a594 + reviewed working tr
 
 ### 3. Reconciled Variances vs. Legacy Documentation
 
-| Topic | Legacy Docs (`AGENTS.md` / `docs/REQUIREMENTS.md`) | Reviewed Working Tree (`f52a594` baseline) |
+| Topic | Legacy Docs (`AGENTS.md` / `docs/REQUIREMENTS.md`) | Current Remediation Working Tree (`Prod-Grade-Agents`) |
 | :--- | :--- | :--- |
-| **Database** | Microsoft SQL Server (`AI_SoftwareEngineer`) | SQLite (`./data/aaise.db`) via SQLAlchemy 2.x (`ADR-008`) |
-| **Execution Sandbox** | Ephemeral Docker containers (`ADR-005`) | Local `subprocess.Popen` (`process_manager.py`) |
+| **Database** | Microsoft SQL Server (`AI_SoftwareEngineer`) in legacy docs | SQLite local default plus supported PostgreSQL 16 path via SQLAlchemy 2.x/Alembic |
+| **Execution Sandbox** | Ephemeral Docker containers (`ADR-005`) | Trusted local mode by default, hardened Docker mode available and live-verified |
 | **Default Agent Models** | Mixed Gemini + Groq + Local Ollama (`ADR-006`) | All 5 default to Gemini Flash/Flash-Lite in `config/llm_config.json` |
 | **QA Remediation Cap** | Default 3 iterations (`FR-07.3`) | Strictly capped at 2 cycles (`graph_builder.py` line 158) |
 | **Frontend Charting** | `Recharts` listed in stack | Not installed in `frontend/package.json` |
@@ -1829,16 +1835,16 @@ Milestones completed through `Independent-Agents @ f52a594 + reviewed working tr
 
 #### Phase A — Near-Term Engineering Enhancements (Tracked in `docs/TOMORROW_ACTION_PLAN.md`)
 
-1. **DB-Agnostic PostgreSQL Readiness**: Audit ORM types/migrations, add `psycopg[binary]` & pool settings, and validate end-to-end execution on PostgreSQL.
+1. **DB-Agnostic PostgreSQL Readiness**: Completed for PostgreSQL 16; keep SQL Server compatibility as a future validation target.
 2. **AI-Driven Auto LLM Assignment**: Dynamically recommend/assign optimal provider & model per agent based on role, stack, complexity, and live API key availability.
 3. **Next-Agent Suggestions in Modular Mode**: Surface one-click recommended next-agent actions after each modular run in `ChatPanel.tsx`.
 4. **Targeted QA Remediation Retesting**: Track previously failed test IDs and execute/display only those failed cases during remediation passes (with optional full regression).
 
-#### Phase B — Enterprise Production Hardening (`Planned`)
+#### Phase B — Remaining Enterprise Hardening (`In Progress`)
 
-1. **Containerized Sandbox Runtime**: Re-enable ephemeral Docker sandboxes with strict CPU/RAM/network quotas (`NFR-001`).
-2. **Enterprise Identity & RBAC**: JWT/OAuth2 authentication, tenant/project isolation, and user-attributed audit trails (`NFR-003`).
-3. **CI/CD & Observability**: GitHub Actions / GitLab CI pipelines, OpenTelemetry tracing, and Prometheus/Grafana dashboards.
+1. **Containerized Platform Deployment**: Add backend/frontend deployment containers if deployment outside trusted local development is required; generated-app Docker sandbox is already implemented.
+2. **Enterprise Identity Federation**: Add SSO/OAuth2 and tenant administration on top of implemented JWT/RBAC.
+3. **Cassette and Runtime Evidence**: Complete recorded-LLM integration coverage and reproducible `samples/` demonstrations.
 4. **Quantitative AI Benchmarking**: Automated golden-dataset evaluation harness (`EVAL-001`..`EVAL-005`) and performance load testing.
 
 ### 5. Related Documents

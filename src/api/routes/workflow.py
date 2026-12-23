@@ -171,6 +171,7 @@ async def _run_orchestrator_job(
     except asyncio.CancelledError:
         logger.info(f"Background orchestrator task {run_id or project_id} was cancelled.")
         try:
+            db.rollback()
             if run_id:
                 r = db.query(WorkflowRunORM).filter_by(id=run_id).first()
                 if r:
@@ -182,6 +183,7 @@ async def _run_orchestrator_job(
         logger.error("Background orchestrator failed: %s", e)
 
         try:
+            db.rollback()
             if run_id:
                 r = db.query(WorkflowRunORM).filter_by(id=run_id).first()
                 if r and r.status == "RUNNING":
@@ -191,6 +193,7 @@ async def _run_orchestrator_job(
             logger.warning("Could not persist FAILED status: %s", db_exc)
 
         try:
+            db.rollback()
             save_chat_message(db, project_id, "assistant", f"Workflow Execution Error: {e}")
 
         except Exception as chat_exc:  # noqa: BLE001 - error chat persistence best-effort
@@ -1103,7 +1106,22 @@ async def start_workflow_endpoint(
                 if sup_decision.telemetry:
                     chat_meta["telemetry"] = sup_decision.telemetry
                 proj_ws_chat = resolve_project_workspace(project.id, project_name=project.name, db=db)
-                if not solo_agent and not (proj_ws_chat / "docs" / "TECHNICAL_DESIGN.md").exists():
+                cleaned_chat_in = (req.user_requirement or "").strip().lower().rstrip("!.,?")
+                is_pure_greeting = cleaned_chat_in in {
+                    "hi",
+                    "hello",
+                    "hey",
+                    "salam",
+                    "assalam o alaikum",
+                    "good morning",
+                    "good evening",
+                    "good afternoon",
+                    "yo",
+                    "sup",
+                    "thanks",
+                    "thank you",
+                } or len(cleaned_chat_in) < 12
+                if not solo_agent and not is_pure_greeting and not (proj_ws_chat / "docs" / "TECHNICAL_DESIGN.md").exists():
                     chat_meta["nextAgentSuggestions"] = [
                         {
                             "agentId": "unified",

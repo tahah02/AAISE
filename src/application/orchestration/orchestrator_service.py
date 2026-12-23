@@ -2117,6 +2117,7 @@ class OrchestratorService:
             )
             self.db.commit()
         except Exception as ev_exc:  # noqa: BLE001 - observability event must not block workflow start
+            self.db.rollback()
             logger.warning("Could not persist WORKFLOW_STARTED event: %s", ev_exc)
 
         with workflow_run_context(str(run.id)):
@@ -2305,6 +2306,7 @@ class OrchestratorService:
                         commit=True,
                     )
                 except Exception as ev_exc:  # noqa: BLE001 - never mask workflow outcome
+                    self.db.rollback()
                     logger.warning("Could not persist terminal workflow event: %s", ev_exc)
 
                 if is_terminal:
