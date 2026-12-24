@@ -392,6 +392,7 @@ async def test_cassette_sample02_five_agent_vendor_integration_full_pipeline(
         assert final["current_phase"] == "COMPLETED"
         assert final["qa_status"] == "PASSED"
         assert final["security_status"] == "PASSED"
+        assert len(gateway.played_calls) >= 10
 
         ws = Path(str(final["workspace_path"]))
         assert (ws / "docs" / "VENDOR_OPENAPI.json").exists()
@@ -555,6 +556,7 @@ async def test_cassette_qa_defect_detection_triggers_agent3_remediation_and_repa
         assert qa_exec_count["runs"] >= 2
         assert final["is_completed"] is True
         assert final["qa_status"] == "PASSED"
+        assert len([c for c in gateway.played_calls if c["agent_key"] == "AGENT_3"]) >= 2
         runs = session.query(TestRunORM).filter_by(project_id=project.id).all()
         assert len(runs) >= 2
         assert runs[0].status == "FAILED"
