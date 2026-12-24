@@ -1,0 +1,94 @@
+{
+  "sample_id": "03",
+  "slug": "03-brownfield-patch",
+  "project_name": "Student Registration Brownfield Patch",
+  "target_framework": "DOTNET_CSHARP",
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "execution_mode": "local",
+  "captured_at_utc": "2026-12-24T13:22:59.516369+00:00",
+  "is_completed": true,
+  "final_phase": "COMPLETED",
+  "build_verified": false,
+  "qa_status": "PASSED",
+  "security_status": "PASSED",
+  "channel_commit_hash": "81a94f958585231abc8d750aa9fcf252473f7250",
+  "mock_commit_hash": null,
+  "baseline_commit_hash": "65b05644fa865bddc09e7ab66b78fadfeaac821d",
+  "release_manifest": {
+    "release_tag": "v0.1.0",
+    "channel_commit_hash": "f972d785cd37deb30881477845387c58ce9a3422",
+    "mock_commit_hash": null,
+    "build_status": "PASSED",
+    "qa_status": "PASSED",
+    "security_status": "PASSED"
+  },
+  "approvals": [
+    {
+      "approval_id": "918b27de-964a-43d5-afff-797281c79fa0",
+      "gate_type": "SPECIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:22:09.199980+00:00"
+    },
+    {
+      "approval_id": "cd94f575-5689-40b5-a16e-88731bc3d19e",
+      "gate_type": "DEVELOPMENT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:22:45.022263+00:00"
+    },
+    {
+      "approval_id": "04088200-2b6c-48f8-bbbd-a129682399b7",
+      "gate_type": "QA_VERIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:22:50.533562+00:00"
+    },
+    {
+      "approval_id": "8559f973-91fe-4209-9d37-cbde8001c41d",
+      "gate_type": "SECURITY_AUDIT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:22:54.001452+00:00"
+    }
+  ],
+  "llm_calls_recorded": 7,
+  "token_totals": {
+    "invocations": 7,
+    "prompt_tokens": 69566,
+    "completion_tokens": 12852,
+    "total_tokens": 82418,
+    "estimated_cost_usd": 0.009073
+  },
+  "exported_files": {
+    "docs": [
+      "HANDOFF.md",
+      "STATUS.md",
+      "TECHNICAL_DESIGN.md",
+      "TRACKING.md",
+      "XUNIT_TEST_SPEC.md"
+    ],
+    "channel_app": [
+      ".gitignore",
+      "appsettings.json",
+      "channel-app.csproj",
+      "channel-app.sln",
+      "channel-app.Tests/channel-app.Tests.csproj",
+      "channel-app.Tests/IntegrationTests.cs",
+      "channel-app.Tests/UnitTests.cs",
+      "Controllers/HealthController.cs",
+      "Controllers/StudentsController.cs",
+      "Data/AppDbContext.cs",
+      "Data/DbInitializer.cs",
+      "Data/SqlitePragmaInterceptor.cs",
+      "Data/UtcValueConverter.cs",
+      "DTOs/StudentDtos.cs",
+      "Models/Student.cs",
+      "Program.cs",
+      "Properties/launchSettings.json",
+      "README.md",
+      "Repositories/IStudentRepository.cs",
+      "Repositories/StudentRepository.cs",
+      "Services/IStudentService.cs",
+      "Services/StudentService.cs"
+    ],
+    "mock_vendor_api": []
+  }
+}

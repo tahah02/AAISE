@@ -1,0 +1,94 @@
+{
+  "sample_id": "01",
+  "slug": "01-simple-crud-api",
+  "project_name": "Student Registration CRUD API",
+  "target_framework": "DOTNET_CSHARP",
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "execution_mode": "local",
+  "captured_at_utc": "2026-12-24T12:48:51.503773+00:00",
+  "is_completed": true,
+  "final_phase": "COMPLETED",
+  "build_verified": true,
+  "qa_status": "PASSED",
+  "security_status": "PASSED",
+  "channel_commit_hash": "b60f35f4dc443bc79c206185afcbe40bf60cf382",
+  "mock_commit_hash": null,
+  "baseline_commit_hash": null,
+  "release_manifest": {
+    "release_tag": "v0.1.0",
+    "channel_commit_hash": "bc1047d1cc7d7c5c9a2f45038486f48ef97fdb1e",
+    "mock_commit_hash": null,
+    "build_status": "PASSED",
+    "qa_status": "PASSED",
+    "security_status": "PASSED"
+  },
+  "approvals": [
+    {
+      "approval_id": "c5544880-2e76-4dee-887d-8da7f742eb89",
+      "gate_type": "SPECIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T12:48:00.848962+00:00"
+    },
+    {
+      "approval_id": "1cf33d14-5b1a-4283-b006-8cb5cb4bc4e4",
+      "gate_type": "DEVELOPMENT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T12:48:33.321298+00:00"
+    },
+    {
+      "approval_id": "c9286e16-69cc-4f1c-9230-19c97c62c15f",
+      "gate_type": "QA_VERIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T12:48:40.687133+00:00"
+    },
+    {
+      "approval_id": "1d458cdb-dad2-40d1-8197-13422576301c",
+      "gate_type": "SECURITY_AUDIT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T12:48:44.359754+00:00"
+    }
+  ],
+  "llm_calls_recorded": 7,
+  "token_totals": {
+    "invocations": 7,
+    "prompt_tokens": 59349,
+    "completion_tokens": 17649,
+    "total_tokens": 76998,
+    "estimated_cost_usd": 0.009745
+  },
+  "exported_files": {
+    "docs": [
+      "HANDOFF.md",
+      "STATUS.md",
+      "TECHNICAL_DESIGN.md",
+      "TRACKING.md",
+      "XUNIT_TEST_SPEC.md"
+    ],
+    "channel_app": [
+      ".gitignore",
+      "appsettings.json",
+      "channel-app.csproj",
+      "channel-app.sln",
+      "channel-app.Tests/channel-app.Tests.csproj",
+      "channel-app.Tests/IntegrationTests.cs",
+      "channel-app.Tests/UnitTests.cs",
+      "Controllers/HealthController.cs",
+      "Controllers/StudentsController.cs",
+      "Data/AppDbContext.cs",
+      "Data/DbInitializer.cs",
+      "Data/SqlitePragmaInterceptor.cs",
+      "Data/UtcValueConverter.cs",
+      "DTOs/StudentDtos.cs",
+      "Models/Student.cs",
+      "Program.cs",
+      "Properties/launchSettings.json",
+      "README.md",
+      "Repositories/IStudentRepository.cs",
+      "Repositories/StudentRepository.cs",
+      "Services/IStudentService.cs",
+      "Services/StudentService.cs"
+    ],
+    "mock_vendor_api": []
+  }
+}

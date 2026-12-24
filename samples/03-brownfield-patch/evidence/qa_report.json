@@ -1,0 +1,75 @@
+{
+  "test_runs": [
+    {
+      "test_run_id": "25b86fb3-3779-48d7-82cc-7c34f8d9f01f",
+      "execution_type": "BLACK_BOX_CONTRACT",
+      "status": "PASSED",
+      "passed_count": 6,
+      "failed_count": 0,
+      "executed_at": "2026-12-24T13:22:50.435995+00:00",
+      "results": [
+        {
+          "test_key": "IT-01",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/students",
+          "expected_status": 201,
+          "actual_status_code": 201,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 201 (110ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-02",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/students?search=jenkins",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (81ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-03",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/students/d9db1aab-5663-4539-bbbb-d478ed6c9ddf",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (27ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-04",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/students",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (6ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-05",
+          "category": "VALIDATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/students/00000000-0000-0000-0000-000000000000",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (11ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-06",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/health",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (1ms) - Contract verified cleanly."
+        }
+      ]
+    }
+  ],
+  "defects": []
+}

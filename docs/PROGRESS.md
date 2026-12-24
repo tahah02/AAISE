@@ -17,6 +17,62 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-24] P1-1 (`F-005`): Recorded-LLM Cassette Integration Test Suite, Live Smoke Test & CI Wiring (Completed)
+- **Implemented Changes**:
+  - `tests/cassettes/cassette_gateway.py` & `tests/cassettes/__init__.py`: Implemented `CassetteLLMGateway(ILLMGateway)` replaying real recorded Gemini transcripts from `samples/*/evidence/llm_transcript.json` with strict-order mode, per-agent queue replay, override injection, and `CassetteExhaustedError` fail-closed guard.
+  - `tests/integration/test_cassette_pipeline.py`: Added 11 deterministic full-pipeline cassette integration tests covering Sample 01 standalone CRUD, Sample 02 full 5-agent dual-repo vendor integration, Sample 03 brownfield surgical patch, compilation self-healing recovery, QA defect detection & Agent 3 remediation loop, human spec revision loop, optional QA disabled (`SKIPPED`), optional Security disabled (`NOT_SCANNED`), critical security release blocking (`RELEASE_BLOCKED`), checkpoint/approval/token persistence, and cassette schema + zero-secret-leak integrity.
+  - `src/infrastructure/git/git_service.py`: Fixed release-manifest bypass validation uncovered by the cassette suite so disabled Security Reviewer (`NOT_SCANNED` emitted by `graph_builder.py` as well as `SKIPPED...`) passes honest bypass validation instead of failing release promotion.
+  - `tests/integration/test_live_llm_smoke.py` & `.github/workflows/backend-ci.yml`: Added opt-in live LLM minimal-BRD smoke test (`AAISE_RUN_LIVE_SMOKE=1`) and wired `workflow_dispatch` `live-llm-smoke` job alongside mandatory PR/push cassette test gating in Backend CI.
+  - `docs/HANDOVER_REPORT.md`: Updated roadmap completion to **14 / 14 P0–P2 items completed (100%)**.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/integration/test_cassette_pipeline.py tests/integration/test_live_llm_smoke.py -v`: **`11 passed, 1 skipped in 28.95s`** (exit code 0).
+  - `AAISE_RUN_LIVE_SMOKE=1 python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/integration/test_live_llm_smoke.py -v`: **`1 passed in 25.69s`** (exit code 0, live `gemini-3.5-flash-lite`).
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_git_service.py -v`: **`12 passed in 7.43s`** (exit code 0).
+  - `py_compile` & `<= 100` char line-length check on all new/modified Python files: **exit code 0**.
+
+---
+
+### [2026-12-24] P0-1 Step 3: Live Gemini Verification for Sample 02 (5-Agent Vendor) & Sample 03 (Brownfield Patch), `samples/README.md` & Docs Alignment (Completed)
+- **Implemented Changes**:
+  - `scripts/run_demo_samples.py`: Updated default `--model` to `gemini-3.5-flash-lite`, fixed `_seed_brownfield_baseline()` to coerce `git_service.init_repository()` path and preserve `.git/` (`clean_dst=False`), and pointed independent `.NET` verification at the clean exported `generated/` trees so Agent 4's leftover `app.db` never contaminates post-QA `dotnet test`.
+  - `samples/02-vendor-integration-api/`: Captured full 5-agent dual-repo live execution on `gemini-3.5-flash-lite` (`mock-vendor-api` + `channel-app` + `VENDOR_OPENAPI.json`, 15 LLM calls, 239,515 tokens, ~$0.0253, release `v0.1.2`).
+  - `samples/03-brownfield-patch/`: Captured live surgical brownfield enhancement on top of Sample 01 baseline (`evidence/brownfield_patch.diff`, 7 LLM calls, 82,418 tokens, ~$0.0091, release `v0.1.0`).
+  - `samples/README.md`: Created evaluator guide with single-command reproduction instructions and authentic results matrix across all 3 samples.
+  - `docs/HANDOVER_REPORT.md` & `evaluation/05-benchmark-plan-and-results.md`: Marked `P0-1` (`F-001`) completed (`3/3` P0, `13/14` P0–P2) and recorded live benchmark evidence for Scenarios 1, 6, 7, and 8.
+- **Verification Evidence**:
+  - `python -u scripts/run_demo_samples.py --sample 02 --provider gemini --model gemini-3.5-flash-lite`: **`final_phase=COMPLETED`, `is_completed=true`, `build_verified=true`, `qa_status=PASSED`, `security_status=PASSED`** (`3m02s`; `channel-app` `12/12` xUnit + `mock-vendor-api` `3/3` xUnit + live dual-service QA **`9/9 PASSED`** after autonomous defect remediation).
+  - `python -u scripts/run_demo_samples.py --sample 03 --provider gemini --model gemini-3.5-flash-lite`: **`final_phase=COMPLETED`, `is_completed=true`, `qa_status=PASSED` (`6/6`), `security_status=PASSED`** (`1m16s`; clean-state `dotnet build` + `dotnet test` on exported `samples/03-brownfield-patch/generated/channel-app/` verified **`12 passed, 0 failed`**).
+  - Secret-leak scan across entire `samples/` tree: **`CLEAN (0 leaks)`**.
+
+---
+
+### [2026-12-24] P0-1 Step 2 / 2.1: Fix QA Synthetic Email PII Redaction Bug & Live Gemini Verification for Sample 01 (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/qa_engineer.py`: Passed `output_type="code"` on Agent 4's structured JSON test plan `execute_llm()` calls so real secrets/JWTs/connection strings remain redacted without `redact_pii()` corrupting synthetic test emails (e.g., `alex.rivera@campus.edu` → `[REDACTED_EMAIL]`), fixing false-negative HTTP 400 validation failures on live QA runs.
+  - `tests/unit/test_qa_engineer_agent.py`: Added `test_qa_test_plan_preserves_synthetic_emails_while_redacting_real_secrets`.
+  - `samples/01-simple-crud-api/`: Captured full live end-to-end execution artifacts on Google Gemini (`gemini-3.5-flash-lite`) — generated 22-file C# ASP.NET Core 8.0 + SQLite + xUnit project, Agent 1 TDD & test spec, 7-call secret-redacted LLM transcript, build/test CLI log, QA report, security scan report, workflow summary, and sample `README.md`.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_qa_engineer_agent.py tests/unit/test_guardrails_semantic_redteam.py -v`: **`17 passed in 10.64s`** (exit code 0).
+  - `python -u scripts/run_demo_samples.py --sample 01 --provider gemini --model gemini-3.5-flash-lite`: **`final_phase=COMPLETED`, `is_completed=true`, `build_verified=true`, `qa_status=PASSED`, `security_status=PASSED`** (`7 calls`, `76,998 tokens`, `$0.009745`, `1m19s`).
+  - Independent `.NET` verification (`samples/01-simple-crud-api/evidence/build_and_test.log`): `dotnet build channel-app.sln` → **`0 Warning(s), 0 Error(s)`**; `dotnet test channel-app.Tests` → **`12 passed, 0 failed, 0 skipped`**.
+  - Live black-box HTTP QA (`samples/01-simple-crud-api/evidence/qa_report.json`): **`6 passed, 0 failed`** (`200`, `201`, `409`, `400`, `200`, `404`), `0 defects`; Git Release Manifest `v0.1.0` created.
+  - Secret-leak scan across `samples/01-simple-crud-api/`: **`CLEAN (0 leaks)`**.
+
+---
+
+### [2026-12-24] P0-1 Step 1: Canonical C# Sample BRDs, Reproducible Demo Runner & Unit Tests (Completed)
+- **Implemented Changes**:
+  - `samples/01-simple-crud-api/BRD.md`: Lightweight Gemini-friendly C# ASP.NET Core 8.0 standalone Student CRUD API BRD (1 entity, 5 endpoints; Agent 2 disabled).
+  - `samples/02-vendor-integration-api/BRD.md`: Lightweight Gemini-friendly C# ASP.NET Core 8.0 full 5-agent Beneficiary Verification API BRD (1 entity + 1 Core Banking Vendor verification endpoint; Agent 2 enabled).
+  - `samples/03-brownfield-patch/BRD.md`: Focused C# ASP.NET Core 8.0 surgical brownfield patch BRD targeting Sample 01 baseline (student search filter + `/api/v1/students/count` + regression safety).
+  - `scripts/run_demo_samples.py`: Reproducible CLI demo runner using real `OrchestratorService`, isolated SQLite DB, real `GitService`, `RecordingLLMGateway` (secret-redacted via `redact_sensitive_text()`), clean source exporter (`export_clean_tree()`), independent `dotnet build` / `dotnet test` verifier, and evidence packager (`llm_transcript.json`, `workflow_summary.json`, `build_and_test.log`, `qa_report.json`, `security_report.json`, `brownfield_patch.diff`, `README.md`).
+  - `tests/unit/test_demo_runner.py`: Added 4 unit tests verifying secret redaction in `RecordingLLMGateway`, clean tree export filtering, BRD presence for all 3 samples, and end-to-end evidence packaging with mocked LLM gateway.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_demo_runner.py -v`: **`4 passed in 17.07s`** (exit code 0).
+  - `python -m py_compile scripts/run_demo_samples.py tests/unit/test_demo_runner.py`: **exit code 0**.
+
+---
+
 ### [2026-12-24] Documentation Update: Align `docs/HANDOVER_REPORT.md` with `main` Merge & Backend CI (Completed)
 - **Implemented Changes**:
   - `docs/HANDOVER_REPORT.md`: Updated branch status to `main` (merged from `Prod-Grade-Agents` via PR #4), marked `.github/workflows/backend-ci.yml` as implemented/active in Remaining Items and both Folder Structure trees, updated Ruff command to `ruff check src tests scripts`, and updated the Verification table with the Backend CI pipeline and recent Linux CI fixes.

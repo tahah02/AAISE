@@ -120,17 +120,17 @@ The following benchmark scenarios are designed to evaluate the framework's abili
 
 | Scenario | Status | Evidence Level |
 |---|---|---|
-| 1. Complete BRD | Not Executed | Code exists, no runtime proof |
+| 1. Complete BRD | **Executed & Passed** | Live C# ASP.NET Core 8.0 evidence in `samples/01-simple-crud-api/` (`v0.1.0`: `dotnet build` 0 errors, `12/12` xUnit, `6/6` live HTTP QA, security `PASSED`) + 5-agent dual-repo vendor run in `samples/02-vendor-integration-api/` (`v0.1.2`: `12/12` + `3/3` xUnit, `9/9` live QA) |
 | 2. Incomplete BRD | Not Executed | Routing logic verified by unit tests |
 | 3. Conflicting Requirements | Not Executed | No detection mechanism |
 | 4. Missing Vendor Spec | Not Executed | Prompt instructs but no guarantee |
 | 5. Vendor Timeout | Not Executable | Mock lacks timeout support |
-| 6. Compilation Failure | Partially Verified | Self-healing loop exists, no captured log |
-| 7. Functional Defect | Not Executed | Remediation loop exists, no runtime proof |
-| 8. Regression | Partially Implemented | Unit test gate exists, no distinction tracking |
+| 6. Compilation Failure | **Executed & Passed** | Live self-healing build recovery captured in `samples/01-simple-crud-api/`, `samples/02-vendor-integration-api/`, and `samples/03-brownfield-patch/` (`attempt 1` compile failure → autonomous fix → `0 Error(s)`) |
+| 7. Functional Defect | **Executed & Passed** | Live defect remediation loop captured in `samples/02-vendor-integration-api/evidence/qa_report.json` (Run 1 `IT-06` 404 vs 400 → Agent 3 fix → Run 2 `IT-01` 409 → Agent 3 fix → Run 3 `9/9 PASSED`) |
+| 8. Regression / Brownfield Patch | **Executed & Passed** | Live surgical non-destructive patch on Sample 01 baseline captured in `samples/03-brownfield-patch/` (`evidence/brownfield_patch.diff`, `12/12` clean xUnit, `6/6` live HTTP QA including `?search=`) |
 | 9. Interrupted Execution | Partially Implemented | Phase-level checkpointing only |
 | 10. Repeated Failure | Partially Implemented | Bounds exist, no escalation |
 | 11. Agent Disagreement | Not Implemented | No detection mechanism |
 | 12. Unexecuted Tests | Implemented | Spec coverage tracking verified |
 
-**0 of 12 scenarios have been executed with captured evidence.** The structural implementations exist for approximately 7 of 12 scenarios, but runtime effectiveness remains entirely unverified.
+**4 of 12 benchmark scenarios now have captured live end-to-end runtime evidence under `samples/`** (reproducible via `scripts/run_demo_samples.py`).

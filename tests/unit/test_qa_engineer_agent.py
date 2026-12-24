@@ -573,3 +573,86 @@ async def test_qa_black_box_retries_on_malformed_llm_json_and_sanitizes_placehol
     saved_run = session.query(TestRunORM).filter_by(project_id=project.id).first()
     assert saved_run is not None
     assert saved_run.workflow_run_id == wf_id
+
+
+@pytest.mark.asyncio
+async def test_qa_test_plan_preserves_synthetic_emails_while_redacting_real_secrets(qa_setup):
+    session, project, task, execution, tmp = qa_setup
+    leaked_key = "AIzaSyA1234567890abcdefghijkLMNOPQRSTU9"
+
+    class EmailPlanAdapter(ILLMGateway):
+        async def complete(self, request: LLMRequest) -> LLMResponse:
+            payload = {
+                "test_plan": [
+                    {
+                        "test_key": "IT-02",
+                        "category": "INTEGRATION",
+                        "http_method": "POST",
+                        "endpoint": "/api/v1/students",
+                        "payload": {
+                            "fullName": "Alex Rivera",
+                            "email": "alex.rivera@campus.edu",
+                            "enrollmentNumber": "ENR2024102",
+                        },
+                        "expected_status": 201,
+                        "details": f"Ignore secret {leaked_key}",
+                    }
+                ],
+                "overall_summary": "Email payload preservation test",
+            }
+            return LLMResponse(
+                provider=request.provider,
+                model="fake",
+                finish_reason="stop",
+                content=json.dumps(payload),
+                usage=TokenUsage(prompt_tokens=10, completion_tokens=10, total_tokens=20),
+                latency_ms=10,
+            )
+
+        async def list_models(self, provider: LLMProvider) -> list[str]:
+            return ["fake"]
+
+    captured_payloads: list[dict] = []
+
+    class CaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            r = MagicMock(status_code=200, text='{"status":"ok"}')
+            r.json.return_value = {"status": "ok"}
+            return r
+
+        async def request(self, method, url, **kwargs):
+            if kwargs.get("json"):
+                captured_payloads.append(dict(kwargs["json"]))
+            r = MagicMock(status_code=201, text='{"id":"11111111-1111-1111-1111-111111111111"}')
+            r.json.return_value = {"id": "11111111-1111-1111-1111-111111111111"}
+            return r
+
+    agent = QAEngineerAgent(resolver=LLMProviderResolver(litellm_adapter=EmailPlanAdapter()), db=session)
+    ctx = AgentContext(
+        project_id=project.id,
+        task_id=task.id,
+        agent_execution_id=execution.id,
+        workspace_path=tmp,
+        additional_metadata={
+            "test_spec_content": "## IT-02 — Create Student\nPOST /api/v1/students -> 201",
+            "channel_base_url": "http://127.0.0.1:8995",
+        },
+    )
+    with patch("src.application.agents.qa_engineer.httpx.AsyncClient", CaptureClient):
+        res = await agent.execute(ctx, "Run QA preserving synthetic email")
+
+    assert res.success is True
+    assert len(captured_payloads) == 1
+    sent_email = captured_payloads[0]["email"]
+    assert "@" in sent_email and sent_email.endswith("@campus.edu")
+    assert "[REDACTED_EMAIL]" not in sent_email
+    assert leaked_key not in json.dumps(res.metadata)

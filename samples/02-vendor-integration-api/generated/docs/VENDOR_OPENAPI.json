@@ -1,0 +1,26 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "AAISE Vendor API Contract",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/vendor/v1/accounts/verify": {
+      "post": {
+        "summary": "POST /vendor/v1/accounts/verify",
+        "responses": {
+          "200": {
+            "description": "Successful vendor response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

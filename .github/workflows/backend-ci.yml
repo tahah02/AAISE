@@ -5,6 +5,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "samples/**"
       - "alembic/**"
       - "scripts/**"
       - "config/**"
@@ -15,12 +16,20 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "samples/**"
       - "alembic/**"
       - "scripts/**"
       - "config/**"
       - "pyproject.toml"
       - "alembic.ini"
       - ".github/workflows/backend-ci.yml"
+  workflow_dispatch:
+    inputs:
+      run_live_smoke:
+        description: "Run live LLM smoke test against minimal BRD (requires GEMINI_API_KEY secret)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   backend-tests:
@@ -72,7 +81,28 @@ jobs:
         run: |
           python -c "import psycopg; conn = psycopg.connect('postgresql://aaise:aaise_ci_pw@127.0.0.1:5432/aaise_ci', autocommit=True); conn.execute('DROP DATABASE IF EXISTS aaise_ci_test'); conn.execute('CREATE DATABASE aaise_ci_test'); conn.close()"
 
-      - name: Backend unit and integration tests
+      - name: Backend unit and integration tests (incl. recorded LLM cassettes)
         env:
           AAISE_TEST_POSTGRES_URL: postgresql+psycopg://aaise:aaise_ci_pw@127.0.0.1:5432/aaise_ci_test
         run: pytest tests/unit tests/integration --ignore=tests/integration/test_docker_sandbox_live.py --ignore=tests/integration/test_llm_providers.py -v
+
+  live-llm-smoke:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_smoke == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,observability]"
+
+      - name: Run live LLM minimal BRD smoke test
+        env:
+          AAISE_RUN_LIVE_SMOKE: "1"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: pytest tests/integration/test_live_llm_smoke.py -v

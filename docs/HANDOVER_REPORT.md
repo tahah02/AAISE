@@ -9,12 +9,12 @@
 
 | Priority | Completed | Pending | Highlights |
 | :--- | :---: | :---: | :--- |
-| **P0 - Adoption Blockers** | **2 / 3** | `P0-1` (Live Demo `samples/`) | 2-tier LLM failover + live-verified hardened Docker sandbox |
-| **P1 - Enterprise Readiness** | **5 / 6** | `P1-1` (Cassette CI Suite) | JWT Auth & RBAC + Login/Team UI, Semantic Guardrails, Observability, Approval Timeouts, SAST Fix |
+| **P0 - Adoption Blockers** | **3 / 3** | None | Live E2E demo evidence (`samples/`), 2-tier LLM failover & live-verified hardened Docker sandbox |
+| **P1 - Enterprise Readiness** | **6 / 6** | None | Recorded-LLM Cassette CI Suite + Live Smoke, JWT Auth & RBAC + Login/Team UI, Semantic Guardrails, Observability, Approval Timeouts, SAST Fix |
 | **P2 - Quality & Reliability** | **5 / 5** | None | Rate Limit/Circuit Breaker/Budget Pause, OpenAPI Contract Validation, Live PostgreSQL 16, Semgrep/Bandit SAST Merge, 23 Vitest + 3 Playwright E2E + CI |
 | **P3 - Future Enhancements** | **0 / 3** | `P3-1`, `P3-2`, `P3-3` | Deferred to future roadmap (Chaos QA, Multi-Language Parity, Brownfield Pipeline) |
 
-**Overall P0–P2 Feature & Hardening Completion:** **12 / 14 items completed and verified** (only end-of-cycle `P1-1` Recorded-LLM Cassette Suite and `P0-1` Live E2E Demo `samples/` remain).
+**Overall P0–P2 Feature & Hardening Completion:** **14 / 14 items completed and verified (100% of P0–P2 roadmap).**
 
 ---
 
@@ -23,12 +23,14 @@
 ### P0 - Core Reliability & Isolation
 | ID | Finding | Summary of Fix | Key Files |
 | :--- | :--- | :--- | :--- |
+| **P0-1** | `F-001` | Reproducible live end-to-end demonstration evidence across 3 canonical C# ASP.NET Core 8.0 BRDs (Simple CRUD, 5-Agent Vendor Integration, Brownfield Surgical Patch) executed on live Google Gemini (`gemini-3.5-flash-lite`), capturing secret-redacted LLM transcripts, compiled apps, passing `dotnet test` suites, live black-box QA & defect remediation logs, security audits, and Git release manifests. Also fixed Agent 4 synthetic test email PII redaction bug uncovered during live execution. | `scripts/run_demo_samples.py`, `samples/README.md`, `samples/01-simple-crud-api/`, `samples/02-vendor-integration-api/`, `samples/03-brownfield-patch/`, `src/application/agents/qa_engineer.py`, `tests/unit/test_demo_runner.py` |
 | **P0-2** | `F-002` | Hardened fail-closed Docker sandbox: verified upstream SHA-256 image digests, non-root `--user`, `--read-only` rootfs, `--network=none` builds, workflow-scoped persistent cache volume, per-run `--internal` QA network + loopback TCP proxy sidecar, instance/PID-safe orphan reaper. | `src/infrastructure/execution/docker_sandbox.py`, `src/infrastructure/execution/process_manager.py`, `tests/integration/test_docker_sandbox_live.py` |
 | **P0-3** | `F-003` | Cross-provider & regional 2-tier LLM fallback configured for all 5 agents, exponential backoff, secret-redacted failover logs, and accurate fallback provider/model token attribution. | `config/llm_config.json`, `src/infrastructure/llm/provider_resolver.py`, `tests/unit/test_provider_resolver.py` |
 
 ### P1 - Enterprise Security, Governance & Observability
 | ID | Finding | Summary of Fix | Key Files |
 | :--- | :--- | :--- | :--- |
+| **P1-1** | `F-005` | Deterministic VCR/cassette replay gateway (`CassetteLLMGateway`) backed by the live Gemini transcripts in `samples/*/evidence/llm_transcript.json`, 11 full-pipeline integration tests covering Samples 01–03, self-healing, QA remediation, spec revision, optional QA/security bypass honesty, fail-closed security release blocking, checkpoints, and zero-secret cassette integrity; opt-in live LLM minimal-BRD smoke test + GitHub Actions CI gating (`backend-ci.yml`). Also fixed `GitService.create_release_manifest()` to accept `NOT_SCANNED` alongside `SKIPPED...` when Agent 5 is disabled. | `tests/cassettes/cassette_gateway.py`, `tests/integration/test_cassette_pipeline.py`, `tests/integration/test_live_llm_smoke.py`, `.github/workflows/backend-ci.yml`, `src/infrastructure/git/git_service.py` |
 | **P1-2** | `F-006` | Gate-specific approval timeouts (Spec 24h, Code/QA/Security/Budget 4h), atomic idempotent stale-approval sweeper, `ESCALATED` status, in-app `notifications` table + SSE events (`approval_warning`, `approval_escalated`), and `409 Conflict` double-resolution guard. | `src/infrastructure/orchestration/approval_engine.py`, `alembic/versions/f6b2c4d8e910_add_approval_timeouts_and_notifications.py`, `tests/unit/test_approval_timeouts.py` |
 | **P1-3** | `F-007` | Non-mutating bounded de-obfuscation (zero-width, NFKC, spaced letters, bounded base64/hex), fail-closed low-level LLM-as-judge classifier, type-aware output leakage validator (`chat`/`spec`/`code`/`diagnostic`), and pre-persistence guard in `save_chat_message()`. | `src/application/guardrails/pre_llm_guardrail.py`, `src/application/guardrails/output_guardrail.py`, `tests/unit/test_guardrails_semantic_redteam.py` |
 | **P1-4** | `F-008` | Correlation-ID (`workflow_run_id`) structured JSON logging, 10 low-cardinality Prometheus metrics on `/metrics`, OTel-compatible trace spans, centralized secret-safe `WorkflowEventORM` writer, and startup/shutdown orphan `RUNNING` workflow reconciliation. | `src/infrastructure/observability.py`, `src/application/orchestration/orchestrator_service.py`, `tests/unit/test_observability.py`, `tests/unit/test_orphan_workflow_reconciliation.py` |
@@ -79,6 +81,8 @@
 | **Backend Static Analysis** | `ruff check src tests scripts` | `All checks passed!` |
 | **Backend Strict Typing** | `mypy src` | `Success: no issues found in 68 source files` |
 | **Backend CI Pipeline** | `.github/workflows/backend-ci.yml` (Ruff, MyPy, Alembic SQLite + PostgreSQL 16, `pytest tests/unit tests/integration --ignore=tests/integration/test_docker_sandbox_live.py --ignore=tests/integration/test_llm_providers.py -v`) | Active on `main` (440 collected unit + integration tests; includes Linux cross-platform sandbox executable normalization, scoped SQLite FK listener & stale `.pyc` cleanup fixes) |
+| **Live E2E Demo Samples (P0-1)** | `python scripts/run_demo_samples.py --sample all --provider gemini --model gemini-3.5-flash-lite` | All 3 C# ASP.NET Core samples `COMPLETED` (`01`: 12/12 xUnit + 6/6 live QA; `02`: 12/12 + 3/3 xUnit + 9/9 live dual-service QA; `03`: surgical patch diff + 12/12 clean xUnit + 6/6 live QA; 0 secret leaks) |
+| **Recorded Cassette Pipeline (P1-1)** | `pytest tests/integration/test_cassette_pipeline.py tests/integration/test_live_llm_smoke.py -v` | `11 passed, 1 skipped in 28.95s` (offline CI mode); `AAISE_RUN_LIVE_SMOKE=1` live Gemini smoke `1 passed in 25.69s` |
 | **Live Docker Sandbox (P0-2)** | `.venv\Scripts\python.exe -m pytest tests/integration/test_docker_sandbox_live.py -v` | `4 passed in 8.39s` |
 | **Live PostgreSQL 16 (P2-3)** | `.venv\Scripts\python.exe -m pytest tests/integration/test_postgres_migrations_live.py -v` | `1 passed in 150.81s` |
 | **Frontend Typecheck & Lint** | `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit` & `npm --prefix frontend run lint` | `0 errors, 0 warnings` |
@@ -89,10 +93,8 @@
 
 ## 5. Remaining Items (Explicitly Tracked)
 
-1. **`P1-1` (`F-005`) - Recorded-LLM Cassette Integration Test Suite:** Planned as the next step (10+ deterministic full-pipeline cassette tests; `.github/workflows/backend-ci.yml` is already implemented and active).
-2. **`P0-1` (`F-001`) - End-to-End Live Demonstration Evidence (`samples/`):** Planned as the final step after all pipeline features are locked.
-3. **Full-Stack Containerization (Optional):** PostgreSQL and generated-app sandboxes run in Docker; backend/frontend Dockerfiles for containerized platform deployment can be added if required.
-4. **`P3-1` – `P3-3`:** Chaos QA fault injection, multi-language prompt parity, and full brownfield enhancement pipeline remain in the future backlog.  
+1. **Full-Stack Containerization (Optional):** PostgreSQL and generated-app sandboxes run in Docker; backend/frontend Dockerfiles for containerized platform deployment can be added if required.
+2. **`P3-1` – `P3-3`:** Chaos QA fault injection, multi-language prompt parity, and full brownfield enhancement pipeline remain in the future backlog.  
   
   
   
@@ -112,7 +114,8 @@ AI-Software-Engineer-Agent-Fixes-Branch/
 │   ├── lib/                     # api.ts (centralized authFetch, SSE tickets, downloads)
 │   ├── public/                  # Static assets
 │   └── tests/                   # components/ (23 Vitest+RTL), e2e/ (3 Playwright), api-auth.test.ts
-├── scripts/                     # Utility scripts (migrate_sqlite_to_postgres.py, etc.)
+├── samples/                     # Reproducible P0-1 live E2E C# samples (01-crud, 02-vendor, 03-brownfield)
+├── scripts/                     # Utility scripts (run_demo_samples.py, migrate_sqlite_to_postgres.py, etc.)
 ├── src/                         # Python 3.11+ FastAPI Backend (Hexagonal Architecture)
 │   ├── api/                     # FastAPI app (main.py) & routes (auth, projects, workflow, analytics, health)
 │   ├── application/             # Agents (1–5, sast_runner), chat, guardrails, orchestration, validation

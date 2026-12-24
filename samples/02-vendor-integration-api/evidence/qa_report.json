@@ -1,0 +1,404 @@
+{
+  "test_runs": [
+    {
+      "test_run_id": "58f9f217-ada8-4ec5-ba1a-855a73e34702",
+      "execution_type": "BLACK_BOX_CONTRACT",
+      "status": "FAILED",
+      "passed_count": 8,
+      "failed_count": 1,
+      "executed_at": "2026-12-24T13:20:04.566287+00:00",
+      "results": [
+        {
+          "test_key": "IT-01",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 201,
+          "actual_status_code": 201,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 201 (310ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-02",
+          "category": "CONFLICT",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 409,
+          "actual_status_code": 409,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 409 (49ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-03",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (8ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-04",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 422,
+          "actual_status_code": 422,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 422 (5ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-05",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (15ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-06",
+          "category": "VALIDATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 400,
+          "actual_status_code": 404,
+          "status": "FAILED",
+          "response_excerpt": "Assertion failed: Expected HTTP 400, received HTTP 404. Response: {\"title\":\"Not Found\",\"status\":404,\"detail\":\"Account not found\",\"instance\":\"/api/v1/beneficiaries\"}"
+        },
+        {
+          "test_key": "MT-01",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (5ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-02",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (1ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-03",
+          "category": "MOCK_VENDOR",
+          "http_method": "GET",
+          "endpoint": "/health",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (11ms) - Contract verified cleanly."
+        }
+      ]
+    },
+    {
+      "test_run_id": "96b90476-429a-45b8-9c2b-49675f44c99d",
+      "execution_type": "BLACK_BOX_CONTRACT",
+      "status": "FAILED",
+      "passed_count": 8,
+      "failed_count": 1,
+      "executed_at": "2026-12-24T13:20:31.200304+00:00",
+      "results": [
+        {
+          "test_key": "IT-01",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 201,
+          "actual_status_code": 409,
+          "status": "FAILED",
+          "response_excerpt": "Assertion failed: Expected HTTP 201, received HTTP 409. Response: {\"title\":\"Conflict\",\"status\":409,\"detail\":\"Account number 'PK36SCBL0000001123456701' already exists.\",\"instance\":\"/api/v1/beneficiaries\"}"
+        },
+        {
+          "test_key": "IT-02",
+          "category": "CONFLICT",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 409,
+          "actual_status_code": 409,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 409 (5ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-03",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (132ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-04",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 422,
+          "actual_status_code": 422,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 422 (9ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-05",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (10ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-06",
+          "category": "VALIDATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 400,
+          "actual_status_code": 400,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 400 (18ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-01",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (7ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-02",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (1ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-03",
+          "category": "MOCK_VENDOR",
+          "http_method": "GET",
+          "endpoint": "/health",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (12ms) - Contract verified cleanly."
+        }
+      ]
+    },
+    {
+      "test_run_id": "38f071ff-1295-41ec-a1b3-a4e3ce0f7d1c",
+      "execution_type": "BLACK_BOX_CONTRACT",
+      "status": "PASSED",
+      "passed_count": 9,
+      "failed_count": 0,
+      "executed_at": "2026-12-24T13:20:48.061018+00:00",
+      "results": [
+        {
+          "test_key": "IT-01",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 201,
+          "actual_status_code": 201,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 201 (279ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-02",
+          "category": "CONFLICT",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 409,
+          "actual_status_code": 409,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 409 (46ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-03",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (11ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-04",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 422,
+          "actual_status_code": 422,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 422 (6ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-05",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (15ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-06",
+          "category": "VALIDATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/beneficiaries",
+          "expected_status": 400,
+          "actual_status_code": 400,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 400 (12ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-01",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (4ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-02",
+          "category": "MOCK_VENDOR",
+          "http_method": "POST",
+          "endpoint": "/vendor/v1/accounts/verify",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (2ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "MT-03",
+          "category": "MOCK_VENDOR",
+          "http_method": "GET",
+          "endpoint": "/health",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (11ms) - Contract verified cleanly."
+        }
+      ]
+    }
+  ],
+  "defects": [
+    {
+      "id": "04837106-dab1-4250-84d7-5638c02e914a",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'POST /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "b12df00a-20ab-4af7-9adf-6cc231add748",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries/{param}', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "1afe9303-02e0-4f6f-8785-a6f678576915",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /health', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "c34aac6a-d3c0-4814-aeff-901049b5d335",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "325436e9-1786-4e52-a9b5-92ff5edb0867",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "Test IT-06 [POST /api/v1/beneficiaries] (Expected HTTP 400, Actual HTTP 404): Assertion failed: Expected HTTP 400, received HTTP 404. Response: {\"title\":\"Not Found\",\"status\":404,\"detail\":\"Account not found\",\"instance\":\"/api/v1/beneficiaries\"}"
+    },
+    {
+      "id": "ff1d2986-161d-4a9c-bff8-461657260b11",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'POST /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "123dab86-8ead-4214-9bf8-98537ffd6b87",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries/{param}', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "cee33c8c-36a3-46de-846d-5fb2523fd756",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /health', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "60759a00-98b6-4d79-940e-a91ec4bcdbbd",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "1165272f-4da6-49e8-85bd-4a4572b012d5",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "Test IT-01 [POST /api/v1/beneficiaries] (Expected HTTP 201, Actual HTTP 409): Assertion failed: Expected HTTP 201, received HTTP 409. Response: {\"title\":\"Conflict\",\"status\":409,\"detail\":\"Account number 'PK36SCBL0000001123456701' already exists.\",\"instance\":\"/api/v1/beneficiaries\"}"
+    },
+    {
+      "id": "0ebdcdad-2d32-416b-9c3d-eb0996f2429a",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'POST /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "447ca884-0536-4e23-8bb8-7afac07aaa63",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries/{param}', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "468db10a-68df-493c-b47d-ea90df0d0bd1",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /health', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    },
+    {
+      "id": "a789c63f-7da5-417d-a0e8-a41ba4495956",
+      "assigned_agent": "Agent 3: Main Coding Agent",
+      "severity": "HIGH",
+      "status": "RESOLVED",
+      "description": "[OpenAPI Contract Violation] Channel app HTTP client (channel-app.Tests/IntegrationTests.cs) calls 'GET /api/v1/beneficiaries', which does not match OpenAPI vendor contract (allowed on path: undefined)."
+    }
+  ]
+}

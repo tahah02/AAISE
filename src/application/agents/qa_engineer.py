@@ -630,7 +630,7 @@ class QAEngineerAgent(BaseAgent):
         )
 
         messages = self.build_initial_messages(context, user_content)
-        response = await self.execute_llm(context, messages, temperature=0.0)
+        response = await self.execute_llm(context, messages, temperature=0.0, output_type="code")
 
         content_data = extract_json_object(response.content or "") or {}
         results_list = parse_planned_http_tests(content_data)
@@ -642,7 +642,7 @@ class QAEngineerAgent(BaseAgent):
                     content='Your response could not be parsed or omitted `test_plan`. Return ONLY compact valid JSON `{"test_plan": [...], "overall_summary": "..."}` with NO `test_files`, NO `actual_status`, NO `status`, and NO markdown prose.',
                 ),
             ]
-            response = await self.execute_llm(context, retry_msgs, temperature=0.0)
+            response = await self.execute_llm(context, retry_msgs, temperature=0.0, output_type="code")
             content_data = extract_json_object(response.content or "") or {}
             results_list = parse_planned_http_tests(content_data)
 

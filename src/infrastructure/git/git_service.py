@@ -420,11 +420,12 @@ class GitService(IGitService):
                         f"Security scan '{security_scan_id}' is not PASSED (status={sec_scan.status})."
                     )
             else:
-                if not security_status.upper().startswith("SKIPPED") or not (
+                if not security_status.upper().startswith(("SKIPPED", "NOT_SCANNED")) or not (
                     security_bypass_reason and security_bypass_reason.strip()
                 ):
                     raise ValueError(
-                        "Disabled Security requires security_status='SKIPPED...' and non-empty security_bypass_reason."
+                        "Disabled Security requires security_status='SKIPPED...' or 'NOT_SCANNED' "
+                        "and non-empty security_bypass_reason."
                     )
 
         mock_hash = None

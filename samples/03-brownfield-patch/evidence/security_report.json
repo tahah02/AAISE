@@ -1,0 +1,11 @@
+{
+  "security_scans": [
+    {
+      "security_scan_id": "ddfbc6db-5f3c-4be7-bff7-ec271bebfc97",
+      "scanner_type": "AGENT_SAST_AUDIT",
+      "status": "PASSED",
+      "scanned_at": "2026-12-24T13:22:53.955715+00:00",
+      "findings": []
+    }
+  ]
+}

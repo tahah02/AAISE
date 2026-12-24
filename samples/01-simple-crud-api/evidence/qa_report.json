@@ -1,0 +1,75 @@
+{
+  "test_runs": [
+    {
+      "test_run_id": "87b4d9ba-145a-496f-b1d9-ac6cffbd4008",
+      "execution_type": "BLACK_BOX_CONTRACT",
+      "status": "PASSED",
+      "passed_count": 6,
+      "failed_count": 0,
+      "executed_at": "2026-12-24T12:48:40.602713+00:00",
+      "results": [
+        {
+          "test_key": "IT-01",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/health",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (5ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-02",
+          "category": "INTEGRATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/students",
+          "expected_status": 201,
+          "actual_status_code": 201,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 201 (103ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-03",
+          "category": "CONFLICT",
+          "http_method": "POST",
+          "endpoint": "/api/v1/students",
+          "expected_status": 409,
+          "actual_status_code": 409,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 409 (4ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-04",
+          "category": "VALIDATION",
+          "http_method": "POST",
+          "endpoint": "/api/v1/students",
+          "expected_status": 400,
+          "actual_status_code": 400,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 400 (10ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-05",
+          "category": "INTEGRATION",
+          "http_method": "GET",
+          "endpoint": "/api/v1/students",
+          "expected_status": 200,
+          "actual_status_code": 200,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 200 (40ms) - Contract verified cleanly."
+        },
+        {
+          "test_key": "IT-06",
+          "category": "INTEGRATION",
+          "http_method": "DELETE",
+          "endpoint": "/api/v1/students/00000000-0000-0000-0000-000000000000",
+          "expected_status": 404,
+          "actual_status_code": 404,
+          "status": "PASSED",
+          "response_excerpt": "HTTP 404 (24ms) - Contract verified cleanly."
+        }
+      ]
+    }
+  ],
+  "defects": []
+}

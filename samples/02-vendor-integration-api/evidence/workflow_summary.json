@@ -1,0 +1,114 @@
+{
+  "sample_id": "02",
+  "slug": "02-vendor-integration-api",
+  "project_name": "Beneficiary Transfer Vendor API",
+  "target_framework": "DOTNET_CSHARP",
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "execution_mode": "local",
+  "captured_at_utc": "2026-12-24T13:21:09.970228+00:00",
+  "is_completed": true,
+  "final_phase": "COMPLETED",
+  "build_verified": true,
+  "qa_status": "PASSED",
+  "security_status": "PASSED",
+  "channel_commit_hash": "d593d82cf8eea3f6d2c4b3c6dcabd50b3c02574e",
+  "mock_commit_hash": "ae9e8b7fc677e5ceaaf3546ef09599960bdff97e",
+  "baseline_commit_hash": null,
+  "release_manifest": {
+    "release_tag": "v0.1.2",
+    "channel_commit_hash": "909d01a21d0db919fabee64deaae82739c479823",
+    "mock_commit_hash": "d35706cb21fae388cfbadd4c8f57f309b4a65ca2",
+    "build_status": "PASSED",
+    "qa_status": "PASSED",
+    "security_status": "PASSED"
+  },
+  "approvals": [
+    {
+      "approval_id": "3c037afc-9f1a-494c-b0d6-a8c33d3bd8eb",
+      "gate_type": "SPECIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:18:41.205799+00:00"
+    },
+    {
+      "approval_id": "d67e3f19-7911-457b-b683-190b9bb9cd1c",
+      "gate_type": "MOCK_DEVELOPMENT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:19:16.531445+00:00"
+    },
+    {
+      "approval_id": "14b23f96-ea69-48cf-ad15-04d2d4ff038b",
+      "gate_type": "DEVELOPMENT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:19:54.235784+00:00"
+    },
+    {
+      "approval_id": "850aed36-24a2-4383-b41a-32c08c9bb88e",
+      "gate_type": "QA_VERIFICATION",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:20:48.210298+00:00"
+    },
+    {
+      "approval_id": "f60d76d5-a7a8-42f5-af41-2dfe79859e04",
+      "gate_type": "SECURITY_AUDIT",
+      "decision": "APPROVED",
+      "resolved_at": "2026-12-24T13:20:52.378532+00:00"
+    }
+  ],
+  "llm_calls_recorded": 15,
+  "token_totals": {
+    "invocations": 15,
+    "prompt_tokens": 206970,
+    "completion_tokens": 32545,
+    "total_tokens": 239515,
+    "estimated_cost_usd": 0.025285
+  },
+  "exported_files": {
+    "docs": [
+      "HANDOFF.md",
+      "STATUS.md",
+      "TECHNICAL_DESIGN.md",
+      "TRACKING.md",
+      "VENDOR_OPENAPI.json",
+      "XUNIT_TEST_SPEC.md"
+    ],
+    "channel_app": [
+      ".gitignore",
+      "appsettings.json",
+      "channel-app.csproj",
+      "channel-app.sln",
+      "channel-app.Tests/channel-app.Tests.csproj",
+      "channel-app.Tests/IntegrationTests.cs",
+      "channel-app.Tests/UnitTests.cs",
+      "Controllers/BeneficiariesController.cs",
+      "Data/AppDbContext.cs",
+      "Data/DbInitializer.cs",
+      "Data/SqlitePragmaInterceptor.cs",
+      "Data/UtcValueConverter.cs",
+      "DTOs/BeneficiaryDtos.cs",
+      "Models/Beneficiary.cs",
+      "Program.cs",
+      "Properties/launchSettings.json",
+      "README.md",
+      "Repositories/BeneficiaryRepository.cs",
+      "Repositories/IBeneficiaryRepository.cs",
+      "Services/BeneficiaryService.cs",
+      "Services/IBeneficiaryService.cs",
+      "Services/IVendorApiClient.cs",
+      "Services/VendorApiClient.cs"
+    ],
+    "mock_vendor_api": [
+      ".gitignore",
+      "Controllers/MockVendorController.cs",
+      "DTOs/MockDtos.cs",
+      "mock-vendor-api.csproj",
+      "mock-vendor-api.sln",
+      "mock-vendor-api.Tests/mock-vendor-api.Tests.csproj",
+      "mock-vendor-api.Tests/MockApiTests.cs",
+      "Program.cs",
+      "Properties/launchSettings.json",
+      "README.md",
+      "Services/MockVendorStore.cs"
+    ]
+  }
+}

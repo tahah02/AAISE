@@ -1,0 +1,523 @@
+diff --git a/Controllers/StudentsController.cs b/Controllers/StudentsController.cs
+index 34bd6c3..6173a20 100644
+--- a/Controllers/StudentsController.cs
++++ b/Controllers/StudentsController.cs
+@@ -17,12 +17,19 @@ namespace ChannelApp.Controllers
+         }
+ 
+         [HttpGet]
+-        public async Task<ActionResult<IEnumerable<StudentResponse>>> GetAll(CancellationToken cancellationToken)
++        public async Task<ActionResult<IEnumerable<StudentResponse>>> GetAll([FromQuery] string? search, CancellationToken cancellationToken)
+         {
+-            var students = await _studentService.GetAllStudentsAsync(cancellationToken);
++            var students = await _studentService.GetAllStudentsAsync(search, cancellationToken);
+             return Ok(students);
+         }
+ 
++        [HttpGet("count")]
++        public async Task<IActionResult> GetCount(CancellationToken cancellationToken)
++        {
++            var count = await _studentService.GetStudentCountAsync(cancellationToken);
++            return Ok(new { totalStudents = count });
++        }
++
+         [HttpGet("{id:guid}")]
+         public async Task<ActionResult<StudentResponse>> GetById(Guid id, CancellationToken cancellationToken)
+         {
+diff --git a/Repositories/IStudentRepository.cs b/Repositories/IStudentRepository.cs
+index 8853beb..f732089 100644
+--- a/Repositories/IStudentRepository.cs
++++ b/Repositories/IStudentRepository.cs
+@@ -5,10 +5,11 @@ namespace ChannelApp.Repositories
+ {
+     public interface IStudentRepository
+     {
+-        Task<IEnumerable<Student>> GetAllAsync(CancellationToken cancellationToken = default);
++        Task<IEnumerable<Student>> GetAllAsync(string? search = null, CancellationToken cancellationToken = default);
+         Task<Student?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+         Task<Student> AddAsync(Student student, CancellationToken cancellationToken = default);
+         Task DeleteAsync(Student student, CancellationToken cancellationToken = default);
+         Task<bool> ExistsByEmailOrEnrollmentAsync(string email, string enrollmentNumber, CancellationToken cancellationToken = default);
++        Task<int> GetCountAsync(CancellationToken cancellationToken = default);
+     }
+ }
+\ No newline at end of file
+diff --git a/Repositories/StudentRepository.cs b/Repositories/StudentRepository.cs
+index 9189926..a4fbc75 100644
+--- a/Repositories/StudentRepository.cs
++++ b/Repositories/StudentRepository.cs
+@@ -14,9 +14,20 @@ namespace ChannelApp.Repositories
+             _context = context;
+         }
+ 
+-        public async Task<IEnumerable<Student>> GetAllAsync(CancellationToken cancellationToken = default)
++        public async Task<IEnumerable<Student>> GetAllAsync(string? search = null, CancellationToken cancellationToken = default)
+         {
+-            return await _context.Students
++            var query = _context.Students.AsQueryable();
++
++            if (!string.IsNullOrWhiteSpace(search))
++            {
++                var term = search.Trim();
++                query = query.Where(s => 
++                    EF.Functions.Like(s.FullName, $"%{term}%") ||
++                    EF.Functions.Like(s.Email, $"%{term}%") ||
++                    EF.Functions.Like(s.EnrollmentNumber, $"%{term}%"));
++            }
++
++            return await query
+                 .OrderByDescending(s => s.CreatedAtUtc)
+                 .ToListAsync(cancellationToken);
+         }
+@@ -44,5 +55,10 @@ namespace ChannelApp.Repositories
+             return await _context.Students
+                 .AnyAsync(s => s.Email == email || s.EnrollmentNumber == enrollmentNumber, cancellationToken);
+         }
++
++        public async Task<int> GetCountAsync(CancellationToken cancellationToken = default)
++        {
++            return await _context.Students.CountAsync(cancellationToken);
++        }
+     }
+ }
+\ No newline at end of file
+diff --git a/Services/IStudentService.cs b/Services/IStudentService.cs
+index a3e1cbf..c2091de 100644
+--- a/Services/IStudentService.cs
++++ b/Services/IStudentService.cs
+@@ -5,9 +5,10 @@ namespace ChannelApp.Services
+ {
+     public interface IStudentService
+     {
+-        Task<IEnumerable<StudentResponse>> GetAllStudentsAsync(CancellationToken cancellationToken = default);
++        Task<IEnumerable<StudentResponse>> GetAllStudentsAsync(string? search = null, CancellationToken cancellationToken = default);
+         Task<StudentResponse?> GetStudentByIdAsync(Guid id, CancellationToken cancellationToken = default);
+         Task<StudentResponse> CreateStudentAsync(CreateStudentRequest request, CancellationToken cancellationToken = default);
+         Task<bool> DeleteStudentAsync(Guid id, CancellationToken cancellationToken = default);
++        Task<int> GetStudentCountAsync(CancellationToken cancellationToken = default);
+     }
+ }
+\ No newline at end of file
+diff --git a/Services/StudentService.cs b/Services/StudentService.cs
+index f9f0354..d954531 100644
+--- a/Services/StudentService.cs
++++ b/Services/StudentService.cs
+@@ -23,9 +23,9 @@ namespace ChannelApp.Services
+             _studentRepository = studentRepository;
+         }
+ 
+-        public async Task<IEnumerable<StudentResponse>> GetAllStudentsAsync(CancellationToken cancellationToken = default)
++        public async Task<IEnumerable<StudentResponse>> GetAllStudentsAsync(string? search = null, CancellationToken cancellationToken = default)
+         {
+-            var students = await _studentRepository.GetAllAsync(cancellationToken);
++            var students = await _studentRepository.GetAllAsync(search, cancellationToken);
+             return students.Select(MapToResponse);
+         }
+ 
+@@ -68,6 +68,11 @@ namespace ChannelApp.Services
+             return true;
+         }
+ 
++        public async Task<int> GetStudentCountAsync(CancellationToken cancellationToken = default)
++        {
++            return await _studentRepository.GetCountAsync(cancellationToken);
++        }
++
+         private static StudentResponse MapToResponse(Student student)
+         {
+             return new StudentResponse
+diff --git a/channel-app.Tests/IntegrationTests.cs b/channel-app.Tests/IntegrationTests.cs
+index a794253..9aab0fb 100644
+--- a/channel-app.Tests/IntegrationTests.cs
++++ b/channel-app.Tests/IntegrationTests.cs
+@@ -5,6 +5,7 @@ using System.Net;
+ using System.Net.Http;
+ using System.Net.Http.Json;
+ using System.Text.Json;
++using Microsoft.AspNetCore.Mvc;
+ using Xunit;
+ using FluentAssertions;
+ using Microsoft.AspNetCore.Mvc.Testing;
+@@ -31,7 +32,7 @@ namespace ChannelApp.Tests
+ 
+             response.StatusCode.Should().Be(HttpStatusCode.OK);
+             var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+-            json.GetProperty("status" ).GetString().Should().Be("healthy");
++            json.GetProperty("status").GetString().Should().Be("healthy");
+         }
+ 
+         [Fact]
+@@ -40,9 +41,9 @@ namespace ChannelApp.Tests
+             var client = _factory.CreateClient();
+             var request = new CreateStudentRequest
+             {
+-                FullName = "Sarah Jenkins",
+-                Email = $"sarah.jenkins.{Guid.NewGuid():N}@test.com",
+-                EnrollmentNumber = $"ENR-{Guid.NewGuid().ToString().Substring(0, 6)}"
++                FullName = "Alex Rivera",
++                Email = $"alex.rivera.{Guid.NewGuid():N}@test.com",
++                EnrollmentNumber = $"ENR-2023-002"
+             };
+ 
+             var response = await client.PostAsJsonAsync("/api/v1/students", request);
+@@ -59,95 +60,60 @@ namespace ChannelApp.Tests
+         }
+ 
+         [Fact]
+-        public async Task IT_03_DuplicateStudentEmailEnrollmentConflictHandling()
++        public async Task IT_03_EnhancedSearchFilterWithSubstringMatching()
+         {
+             var client = _factory.CreateClient();
+-            var email = $"alex.rivera.{Guid.NewGuid():N}@test.com";
+-            var enr = $"ENR-ALEX-{Guid.NewGuid().ToString().Substring(0, 4)}";
+-
+-            var request1 = new CreateStudentRequest
+-            {
+-                FullName = "Alex Rivera",
+-                Email = email,
+-                EnrollmentNumber = enr
+-            };
+-
+-            var response1 = await client.PostAsJsonAsync("/api/v1/students", request1);
+-            response1.StatusCode.Should().Be(HttpStatusCode.Created);
+-
+-            var request2 = new CreateStudentRequest
++            var uniqueEmail = $"sarah.jenkins.{Guid.NewGuid():N}@test.com";
++            var request = new CreateStudentRequest
+             {
+-                FullName = "Another Alex",
+-                Email = email,
+-                EnrollmentNumber = enr
++                FullName = "Sarah Jenkins",
++                Email = uniqueEmail,
++                EnrollmentNumber = $"ENR-{Guid.NewGuid().ToString()[..6]}"
+             };
+-
+-            var response2 = await client.PostAsJsonAsync("/api/v1/students", request2);
+-            response2.StatusCode.Should().Be(HttpStatusCode.Conflict);
++            var createResp = await client.PostAsJsonAsync("/api/v1/students", request);
++            createResp.StatusCode.Should().Be(HttpStatusCode.Created);
++
++            var searchResponse = await client.GetAsync("/api/v1/students?search=jenkins");
++            searchResponse.StatusCode.Should().Be(HttpStatusCode.OK);
++            var students = await searchResponse.Content.ReadFromJsonAsync<StudentResponse[]>();
++            students.Should().NotBeNull();
++            students.Should().Contain(s => s.FullName == "Sarah Jenkins");
+         }
+ 
+         [Fact]
+-        public async Task IT_04_CreateStudentValidationFailure()
++        public async Task IT_04_StudentCountSummaryEndpoint()
+         {
+             var client = _factory.CreateClient();
+-            var request = new CreateStudentRequest
+-            {
+-                FullName = "",
+-                Email = "invalid-email-format",
+-                EnrollmentNumber = "AB"
+-            };
+-
+-            var response = await client.PostAsJsonAsync("/api/v1/students", request);
+-            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
++            var response = await client.GetAsync("/api/v1/students/count");
++            response.StatusCode.Should().Be(HttpStatusCode.OK);
++            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
++            json.TryGetProperty("totalStudents", out var countProp).Should().BeTrue();
++            countProp.GetInt32().Should().BeGreaterThanOrEqualTo(0);
+         }
+ 
+         [Fact]
+-        public async Task IT_05_RetrieveStudentListAndIndividualRecord()
++        public async Task IT_05_PublicUnauthenticatedAccessVerification()
+         {
+             var client = _factory.CreateClient();
+-            var request = new CreateStudentRequest
+-            {
+-                FullName = "Elena Rostova",
+-                Email = $"elena.rostova.{Guid.NewGuid():N}@test.com",
+-                EnrollmentNumber = $"ENR-ELENA-{Guid.NewGuid().ToString().Substring(0, 4)}"
+-            };
+-
+-            var createResponse = await client.PostAsJsonAsync("/api/v1/students", request);
+-            createResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+-            var created = await createResponse.Content.ReadFromJsonAsync<StudentResponse>();
+-
+-            var listResponse = await client.GetAsync("/api/v1/students");
+-            listResponse.StatusCode.Should().Be(HttpStatusCode.OK);
++            var healthResponse = await client.GetAsync("/health");
++            healthResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+ 
+-            var getResponse = await client.GetAsync($"/api/v1/students/{created!.Id}");
+-            getResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+-            var fetched = await getResponse.Content.ReadFromJsonAsync<StudentResponse>();
+-            fetched!.Id.Should().Be(created.Id);
+-
+-            var notFoundResponse = await client.GetAsync($"/api/v1/students/{Guid.NewGuid()}");
+-            notFoundResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
++            var studentsResponse = await client.GetAsync("/api/v1/students");
++            studentsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+         }
+ 
+         [Fact]
+-        public async Task IT_06_DeleteStudentSuccessAndNotFound()
++        public async Task IT_06_Rfc9457ProblemDetailsErrorContract()
+         {
+             var client = _factory.CreateClient();
+-            var request = new CreateStudentRequest
+-            {
+-                FullName = "Muhammad Bilal",
+-                Email = $"muhammad.bilal.{Guid.NewGuid():N}@test.com",
+-                EnrollmentNumber = $"ENR-MB-{Guid.NewGuid().ToString().Substring(0, 4)}"
+-            };
+-
+-            var createResponse = await client.PostAsJsonAsync("/api/v1/students", request);
+-            createResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+-            var created = await createResponse.Content.ReadFromJsonAsync<StudentResponse>();
+-
+-            var deleteResponse = await client.DeleteAsync($"/api/v1/students/{created!.Id}");
+-            deleteResponse.StatusCode.Should().Be(HttpStatusCode.NoContent);
+-
+-            var secondDeleteResponse = await client.DeleteAsync($"/api/v1/students/{created.Id}");
+-            secondDeleteResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
++            var response = await client.GetAsync($"/api/v1/students/{Guid.NewGuid()}");
++            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
++            response.Content.Headers.ContentType?.MediaType.Should().Be("application/problem+json");
++
++            var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
++            problem.Should().NotBeNull();
++            problem!.Status.Should().Be(404);
++            problem.Title.Should().Be("Not Found");
+         }
+     }
+ }
+\ No newline at end of file
+diff --git a/channel-app.Tests/UnitTests.cs b/channel-app.Tests/UnitTests.cs
+index d2dcf47..ced906f 100644
+--- a/channel-app.Tests/UnitTests.cs
++++ b/channel-app.Tests/UnitTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json.Serialization;
+ using System;
+ using System.Threading;
+ using System.Threading.Tasks;
+@@ -16,86 +17,52 @@ namespace ChannelApp.Tests
+     public class UnitTests
+     {
+         [Fact]
+-        public void UT_01_FullNameLengthBoundaryValidation()
++        public void UT_01_ValidStudentEntityCreationAndUtcTimestamp()
+         {
+-            var requestShort = new CreateStudentRequest
+-            {
+-                FullName = "S",
+-                Email = "sarah.jenkins@test.com",
+-                EnrollmentNumber = "ENR-001"
+-            };
+-            var contextShort = new ValidationContext(requestShort);
+-            var resultsShort = new System.Collections.Generic.List<ValidationResult>();
+-            var isValidShort = Validator.TryValidateObject(requestShort, contextShort, resultsShort, true);
+-            isValidShort.Should().BeFalse();
+-
+-            var requestLong = new CreateStudentRequest
++            var student = new Student
+             {
+-                FullName = new string('A', 121),
++                Id = Guid.NewGuid(),
++                FullName = "Sarah Jenkins",
+                 Email = "sarah.jenkins@test.com",
+-                EnrollmentNumber = "ENR-001"
++                EnrollmentNumber = "ENR-2023-001",
++                CreatedAtUtc = DateTime.UtcNow
+             };
+-            var contextLong = new ValidationContext(requestLong);
+-            var resultsLong = new System.Collections.Generic.List<ValidationResult>();
+-            var isValidLong = Validator.TryValidateObject(requestLong, contextLong, resultsLong, true);
+-            isValidLong.Should().BeFalse();
+-        }
+ 
+-        [Fact]
+-        public void UT_02_EmailSyntaxValidationRules()
+-        {
+-            var request = new CreateStudentRequest
+-            {
+-                FullName = "Alex Rivera",
+-                Email = "alex.rivera-at-domain.com",
+-                EnrollmentNumber = "ENR-002"
+-            };
+-            var context = new ValidationContext(request);
+-            var results = new System.Collections.Generic.List<ValidationResult>();
+-            var isValid = Validator.TryValidateObject(request, context, results, true);
+-            isValid.Should().BeFalse();
++            student.Id.Should().NotBe(Guid.Empty);
++            student.FullName.Should().Be("Sarah Jenkins");
++            student.CreatedAtUtc.Kind.Should().Be(DateTimeKind.Utc);
+         }
+ 
+         [Fact]
+-        public void UT_03_EnrollmentNumberLengthBoundaryValidation()
++        public void UT_02_UnicodeScalarLengthValidation()
+         {
+-            var request = new CreateStudentRequest
++            var requestLong = new CreateStudentRequest
+             {
+-                FullName = "Muhammad Bilal",
+-                Email = "muhammad.bilal@test.com",
+-                EnrollmentNumber = "AB"
++                FullName = new string('é', 121),
++                Email = "sarah.jenkins@test.com",
++                EnrollmentNumber = "ENR-001"
+             };
+-            var context = new ValidationContext(request);
++            var context = new ValidationContext(requestLong);
+             var results = new System.Collections.Generic.List<ValidationResult>();
+-            var isValid = Validator.TryValidateObject(request, context, results, true);
++            var isValid = Validator.TryValidateObject(requestLong, context, results, true);
+             isValid.Should().BeFalse();
+         }
+ 
+         [Fact]
+-        public void UT_04_StudentEntityUtcTimestampGeneration()
++        public void UT_03_StrictJsonUnmappedMemberRejection()
+         {
+-            var student = new Student
++            var options = new System.Text.Json.JsonSerializerOptions
+             {
+-                Id = Guid.NewGuid(),
+-                FullName = "Sarah Jenkins",
+-                Email = "sarah.utc@test.com",
+-                EnrollmentNumber = "ENR-UTC-01",
+-                CreatedAtUtc = DateTime.UtcNow
++                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+             };
+-
+-            student.CreatedAtUtc.Should().NotBe(default(DateTime));
+-            student.CreatedAtUtc.Kind.Should().Be(DateTimeKind.Utc);
+-
+-            var converter = new UtcValueConverter();
+-            var dbValue = (DateTime)converter.ConvertToProvider(student.CreatedAtUtc)!;
+-            dbValue.Kind.Should().Be(DateTimeKind.Utc);
+-
+-            var modelValue = (DateTime)converter.ConvertFromProvider(dbValue)!;
+-            modelValue.Kind.Should().Be(DateTimeKind.Utc);
++            string jsonPayload = "{\"fullName\": \"Alex Rivera\", \"email\": \"alex@test.com\", \"enrollmentNumber\": \"ENR-02\", \"unexpectedField\": \"malicious\"}";
++            
++            Action act = () => System.Text.Json.JsonSerializer.Deserialize<CreateStudentRequest>(jsonPayload, options);
++            act.Should().Throw<System.Text.Json.JsonException>();
+         }
+ 
+         [Fact]
+-        public async Task UT_05_SqlitePragmaEnforcementValidation()
++        public async Task UT_04_SqlitePragmaInterceptorEnforcement()
+         {
+             var dbPath = Path.Combine(Path.GetTempPath(), $"pragma_{Guid.NewGuid():N}.db");
+             try
+@@ -115,8 +82,8 @@ namespace ChannelApp.Tests
+                     Convert.ToInt32(fkResult).Should().Be(1);
+ 
+                     cmd.CommandText = "PRAGMA journal_mode;";
+-                    var jmResult = await cmd.ExecuteScalarAsync();
+-                    jmResult?.ToString()?.ToLowerInvariant().Should().BeOneOf("wal", "memory");
++                    var journalResult = await cmd.ExecuteScalarAsync();
++                    journalResult?.ToString()?.ToLower().Should().Be("wal");
+                 }
+             }
+             finally
+@@ -126,19 +93,87 @@ namespace ChannelApp.Tests
+         }
+ 
+         [Fact]
+-        public void UT_06_UnhandledExceptionProblemDetailsMapping()
++        public async Task UT_05_CaseInsensitiveSubstringMatchLinqTranslation()
+         {
+-            var problemDetails = new ProblemDetails
++            var dbPath = Path.Combine(Path.GetTempPath(), $"search_{Guid.NewGuid():N}.db");
++            try
+             {
+-                Status = StatusCodes.Status500InternalServerError,
+-                Title = "Internal Server Error",
+-                Detail = "An unexpected error occurred.",
+-                Instance = "/api/v1/students"
+-            };
++                var options = new DbContextOptionsBuilder<AppDbContext>()
++                    .UseSqlite($"Data Source={dbPath};Pooling=False")
++                    .Options;
+ 
+-            problemDetails.Status.Should().Be(500);
+-            problemDetails.Title.Should().Be("Internal Server Error");
+-            problemDetails.Detail.Should().NotBeNullOrEmpty();
++                using (var ctx = new AppDbContext(options))
++                {
++                    ctx.Database.EnsureCreated();
++                    ctx.Students.Add(new Student
++                    {
++                        Id = Guid.NewGuid(),
++                        FullName = "Muhammad Bilal",
++                        Email = "muhammad.bilal@test.com",
++                        EnrollmentNumber = "ENR-MB-01",
++                        CreatedAtUtc = DateTime.UtcNow
++                    });
++                    await ctx.SaveChangesAsync();
++
++                    var repo = new ChannelApp.Repositories.StudentRepository(ctx);
++                    var results = await repo.GetAllAsync("MUHAMMAD");
++                    results.Should().ContainSingle(s => s.FullName == "Muhammad Bilal");
++                }
++            }
++            finally
++            {
++                try { File.Delete(dbPath); } catch (IOException) { }
++            }
++        }
++
++        [Fact]
++        public async Task UT_06_ImmutableCreatedAtPersistenceCheck()
++        {
++            var dbPath = Path.Combine(Path.GetTempPath(), $"immutable_{Guid.NewGuid():N}.db");
++            try
++            {
++                var options = new DbContextOptionsBuilder<AppDbContext>()
++                    .UseSqlite($"Data Source={dbPath};Pooling=False")
++                    .Options;
++
++                DateTime originalTime;
++                Guid studentId;
++                
++                using (var ctx = new AppDbContext(options))
++                {
++                    ctx.Database.EnsureCreated();
++                    var student = new Student
++                    {
++                        Id = Guid.NewGuid(),
++                        FullName = "Elena Rostova",
++                        Email = "elena@test.com",
++                        EnrollmentNumber = "ENR-ELENA-01",
++                        CreatedAtUtc = new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc)
++                    };
++                    originalTime = student.CreatedAtUtc;
++                    studentId = student.Id;
++                    ctx.Students.Add(student);
++                    await ctx.SaveChangesAsync();
++                }
++
++                using (var ctx = new AppDbContext(options))
++                {
++                    var student = await ctx.Students.FindAsync(studentId);
++                    student.Should().NotBeNull();
++                    student!.FullName = "Elena Updated";
++                    await ctx.SaveChangesAsync();
++                }
++
++                using (var ctx = new AppDbContext(options))
++                {
++                    var student = await ctx.Students.FindAsync(studentId);
++                    student!.CreatedAtUtc.Should().Be(originalTime);
++                }
++            }
++            finally
++            {
++                try { File.Delete(dbPath); } catch (IOException) { }
++            }
+         }
+     }
+ }
+\ No newline at end of file
