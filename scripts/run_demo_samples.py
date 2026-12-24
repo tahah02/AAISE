@@ -20,10 +20,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.application.orchestration.orchestrator_service import OrchestratorService  # noqa: E402
-from src.domain.enums import AgentType, LLMProvider, RepositoryType  # noqa: E402
-from src.infrastructure.config import settings  # noqa: E402
-from src.infrastructure.db.models import (  # noqa: E402
+from src.application.orchestration.orchestrator_service import OrchestratorService
+from src.domain.enums import AgentType, LLMProvider, RepositoryType
+from src.infrastructure.config import settings
+from src.infrastructure.db.models import (
     Base,
     DefectORM,
     GitReleaseManifestORM,
@@ -39,13 +39,13 @@ from src.infrastructure.db.models import (  # noqa: E402
     TokenUsageORM,
     WorkflowRunORM,
 )
-from src.infrastructure.git.git_service import GitService  # noqa: E402
-from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter  # noqa: E402
-from src.infrastructure.llm.ollama_adapter import OllamaAdapter  # noqa: E402
-from src.infrastructure.llm.provider_resolver import LLMProviderResolver  # noqa: E402
-from src.infrastructure.llm.token_tracker import TokenTrackerService  # noqa: E402
-from src.infrastructure.logging_sanitizer import redact_sensitive_text  # noqa: E402
-from src.ports.llm_gateway import ILLMGateway, LLMRequest, LLMResponse  # noqa: E402
+from src.infrastructure.git.git_service import GitService
+from src.infrastructure.llm.litellm_adapter import LiteLLMAdapter
+from src.infrastructure.llm.ollama_adapter import OllamaAdapter
+from src.infrastructure.llm.provider_resolver import LLMProviderResolver
+from src.infrastructure.llm.token_tracker import TokenTrackerService
+from src.infrastructure.logging_sanitizer import redact_sensitive_text
+from src.ports.llm_gateway import ILLMGateway, LLMRequest, LLMResponse
 
 _EXCLUDED_DIR_NAMES = frozenset({
     ".git",

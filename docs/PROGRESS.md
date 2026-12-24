@@ -17,6 +17,17 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-24] Backend CI Lint Fix: Resolve 14 Ruff Findings (`RUF100`, `RUF019`, `PYI034`, `PYI036`) (Completed)
+- **Implemented Changes**:
+  - `scripts/run_demo_samples.py`: Removed 11 unused `# noqa: E402` directives (`RUF100`).
+  - `tests/cassettes/cassette_gateway.py`: Simplified dictionary check to `if self._overrides.get(agent_key):` (`RUF019`).
+  - `tests/integration/test_cassette_pipeline.py`: Annotated `_ReplayHTTPClient.__aenter__` with `-> Self` (`PYI034`) and `__aexit__` with `*args: object` (`PYI036`).
+- **Verification Evidence**:
+  - `python -m py_compile scripts/run_demo_samples.py tests/cassettes/cassette_gateway.py tests/integration/test_cassette_pipeline.py`: **exit code 0**.
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_demo_runner.py tests/integration/test_cassette_pipeline.py -k "recording_gateway or sample01" -v`: **`2 passed in 8.83s`** (exit code 0).
+
+---
+
 ### [2026-12-24] P1-1 (`F-005`): Recorded-LLM Cassette Integration Test Suite, Live Smoke Test & CI Wiring (Completed)
 - **Implemented Changes**:
   - `tests/cassettes/cassette_gateway.py` & `tests/cassettes/__init__.py`: Implemented `CassetteLLMGateway(ILLMGateway)` replaying real recorded Gemini transcripts from `samples/*/evidence/llm_transcript.json` with strict-order mode, per-agent queue replay, override injection, and `CassetteExhaustedError` fail-closed guard.

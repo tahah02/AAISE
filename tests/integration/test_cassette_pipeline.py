@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -173,10 +173,10 @@ class _ReplayHTTPClient:
     def __init__(self, status_script: list[int] | None = None, **kwargs: Any) -> None:
         self._script = status_script
 
-    async def __aenter__(self) -> _ReplayHTTPClient:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *args: Any) -> bool:
+    async def __aexit__(self, *args: object) -> bool:
         return False
 
     async def get(self, url: str, **kwargs: Any) -> MagicMock:

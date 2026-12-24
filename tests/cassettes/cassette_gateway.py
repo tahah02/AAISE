@@ -75,7 +75,7 @@ class CassetteLLMGateway(ILLMGateway):
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         agent_key = str(request.agent_key or "UNKNOWN")
-        if agent_key in self._overrides and self._overrides[agent_key]:
+        if self._overrides.get(agent_key):
             override_content = self._overrides[agent_key].popleft()
             self.played_calls.append({
                 "call_index": len(self.played_calls) + 1,
