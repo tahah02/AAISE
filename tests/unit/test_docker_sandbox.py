@@ -85,6 +85,7 @@ def test_command_allowlist_blocks_shells_cross_phase_and_host_path_escape(tmp_pa
         ["sh", "-c", "id"],
         ["bash", "-c", "ls /"],
         ["powershell", "-Command", "Get-ChildItem"],
+        ["C:\\Windows\\System32\\cmd.exe", "/c", "dir"],
         ["curl", "https://example.com"],
         ["python", "-c", "import os; print(os.listdir('/'))"],
         ["node", "-e", "console.log(process.env)"],

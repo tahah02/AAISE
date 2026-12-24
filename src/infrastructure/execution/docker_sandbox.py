@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from src.application.guardrails.tool_gate import ToolGatePolicy
 from src.domain.enums import SandboxPhase, SandboxRuntime
@@ -143,9 +143,9 @@ def enforce_workspace_quota(workspace_path: Path, max_mb: int) -> int:
 
 
 def _normalize_executable_name(raw_exe: str) -> str:
-    name = Path(raw_exe).name.lower()
+    name = PurePosixPath(raw_exe.replace("\\", "/")).name.lower()
     if name.endswith((".exe", ".cmd", ".bat")):
-        name = Path(name).stem
+        name = PurePosixPath(name).stem
     return name
 
 

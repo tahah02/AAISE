@@ -4,7 +4,6 @@ import uuid
 import pytest
 from alembic.config import Config
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -38,7 +37,7 @@ def temp_db_session():
 
     engine = create_engine(db_url, connect_args={"check_same_thread": False})
 
-    @event.listens_for(Engine, "connect")
+    @event.listens_for(engine, "connect")
     def _set_fk(dbapi_conn, _):
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA foreign_keys=ON")
