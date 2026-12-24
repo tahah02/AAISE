@@ -17,6 +17,16 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-24] Backend CI Fix 2: Eliminate Stale Python Bytecode Cache in Unit Test Regression Gate (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`: Forwarded optional `extra_env` in `_run_trusted()`; updated `_execute_unit_test_regression_check()` for Python repositories to clear stale `__pycache__` directories under the repo (skipping `.git`, `.venv`, `venv`, `node_modules`, and symlinks) and run `pytest` with `PYTHONDONTWRITEBYTECODE=1`, preventing 1-second `mtime`/same-size `.pyc` cache collisions on rapid self-healing edits and fast Linux CI filesystems.
+  - `tests/unit/test_main_coder_agent.py`: Updated `test_unit_test_regression_check_catches_python_pytest_failures_and_passes_when_fixed` to preserve original `calc.py` `mtime` via `os.utime()` on the same-size rewrite (deterministically exercising the stale-`.pyc` race) and surface `out_pass` on failure.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_main_coder_agent.py -v`: **`13 passed in 54.53s`** (exit code 0).
+  - `python -m py_compile src/application/agents/main_coder.py tests/unit/test_main_coder_agent.py`: **exit code 0**.
+
+---
+
 ### [2026-12-24] Backend CI Fix: Cross-Platform Sandbox Executable Normalization & Scoped SQLite FK Listener (Completed)
 - **Implemented Changes**:
   - `src/infrastructure/execution/docker_sandbox.py`: Updated `_normalize_executable_name()` to normalize backslashes using `PurePosixPath(raw_exe.replace("\\", "/"))` so Windows-style executable paths (e.g., `C:\venv\Scripts\python.exe`, `C:\Windows\System32\cmd.exe`) normalize identically on Linux CI (`ubuntu-latest`) and Windows.
