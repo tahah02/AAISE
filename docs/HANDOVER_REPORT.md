@@ -1,6 +1,6 @@
 # AAISE Platform — Remediation & Engineering Handover Report
 
-**Branch:** `Prod-Grade-Agents`  
+**Branch:** `main` (merged from `Prod-Grade-Agents` via PR #4)  
 **Evaluation Baseline:** `evaluation/06-findings-and-risks.md` & `evaluation/07-improvement-roadmap.md`
 
 ---
@@ -76,9 +76,9 @@
 
 | Check | Command | Recorded Result |
 | :--- | :--- | :--- |
-| **Backend Static Analysis** | `.venv\Scripts\ruff.exe check src tests` | `All checks passed!` |
-| **Backend Strict Typing** | `.venv\Scripts\mypy.exe src` | `Success: no issues found in 68 source files` |
-| **Backend Full Suite** | `.venv\Scripts\python.exe -m pytest -q --tb=short` | `430+ passed, 0 failed` |
+| **Backend Static Analysis** | `ruff check src tests scripts` | `All checks passed!` |
+| **Backend Strict Typing** | `mypy src` | `Success: no issues found in 68 source files` |
+| **Backend CI Pipeline** | `.github/workflows/backend-ci.yml` (Ruff, MyPy, Alembic SQLite + PostgreSQL 16, `pytest tests/unit tests/integration --ignore=tests/integration/test_docker_sandbox_live.py --ignore=tests/integration/test_llm_providers.py -v`) | Active on `main` (440 collected unit + integration tests; includes Linux cross-platform sandbox executable normalization, scoped SQLite FK listener & stale `.pyc` cleanup fixes) |
 | **Live Docker Sandbox (P0-2)** | `.venv\Scripts\python.exe -m pytest tests/integration/test_docker_sandbox_live.py -v` | `4 passed in 8.39s` |
 | **Live PostgreSQL 16 (P2-3)** | `.venv\Scripts\python.exe -m pytest tests/integration/test_postgres_migrations_live.py -v` | `1 passed in 150.81s` |
 | **Frontend Typecheck & Lint** | `frontend\node_modules\.bin\tsc.cmd -p frontend\tsconfig.json --noEmit` & `npm --prefix frontend run lint` | `0 errors, 0 warnings` |
@@ -89,7 +89,7 @@
 
 ## 5. Remaining Items (Explicitly Tracked)
 
-1. **`P1-1` (`F-005`) - Recorded-LLM Cassette Integration Test Suite + Backend CI:** Planned as the next step (10+ deterministic full-pipeline cassette tests + `.github/workflows/backend-ci.yml`).
+1. **`P1-1` (`F-005`) - Recorded-LLM Cassette Integration Test Suite:** Planned as the next step (10+ deterministic full-pipeline cassette tests; `.github/workflows/backend-ci.yml` is already implemented and active).
 2. **`P0-1` (`F-001`) - End-to-End Live Demonstration Evidence (`samples/`):** Planned as the final step after all pipeline features are locked.
 3. **Full-Stack Containerization (Optional):** PostgreSQL and generated-app sandboxes run in Docker; backend/frontend Dockerfiles for containerized platform deployment can be added if required.
 4. **`P3-1` – `P3-3`:** Chaos QA fault injection, multi-language prompt parity, and full brownfield enhancement pipeline remain in the future backlog.  
@@ -99,7 +99,7 @@
 # Folder Structure
 AI-Software-Engineer-Agent-Fixes-Branch/
 ├── .github/
-│   └── workflows/               # CI pipelines (frontend-ci.yml)
+│   └── workflows/               # CI pipelines (backend-ci.yml, frontend-ci.yml)
 ├── alembic/
 │   └── versions/                # SQLAlchemy/Alembic DB migrations (head: d0f6a8b2c453)
 ├── config/                      # llm_config.json, guardrails_config.json
@@ -132,6 +132,7 @@ AI-Software-Engineer-Agent-Fixes-Branch/
 AI-Software-Engineer-Agent-Fixes-Branch/
 ├── .github/
 │   └── workflows/
+│       ├── backend-ci.yml
 │       └── frontend-ci.yml
 ├── alembic/
 │   ├── versions/
