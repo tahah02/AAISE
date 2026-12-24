@@ -1,5 +1,6 @@
 import json
 import logging
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -229,6 +230,7 @@ class MainCodingAgent(BaseAgent):
         cmd: list[str],
         timeout_seconds: int = 90,
         *,
+        extra_env: dict[str, str] | None = None,
         runtime: SandboxRuntime | None = None,
         phase: SandboxPhase = SandboxPhase.BUILD_TEST,
         execution_mode_override: str | None = None,
@@ -239,6 +241,7 @@ class MainCodingAgent(BaseAgent):
             cmd=cmd,
             cwd=repo_p,
             timeout_seconds=timeout_seconds,
+            extra_env=extra_env,
             runtime=runtime,
             phase=phase,
             subsystem="channel",
@@ -286,11 +289,20 @@ class MainCodingAgent(BaseAgent):
             test_files = list(repo_p.glob("tests/test_*.py")) + list(repo_p.glob("test_*.py"))
             if not test_files:
                 return True, "No Python unit tests found."
+            ignored_dirs = {".git", ".venv", "venv", "node_modules"}
+            for cache_dir in repo_p.rglob("__pycache__"):
+                if (
+                    cache_dir.is_dir()
+                    and not cache_dir.is_symlink()
+                    and not (set(cache_dir.relative_to(repo_p).parts) & ignored_dirs)
+                ):
+                    shutil.rmtree(cache_dir, ignore_errors=True)
             try:
                 res = self._run_trusted(
                     repo_path,
                     [sys.executable, "-m", "pytest", "-q"],
                     timeout_seconds=90,
+                    extra_env={"PYTHONDONTWRITEBYTECODE": "1"},
                     runtime=SandboxRuntime.PYTHON,
                     phase=SandboxPhase.BUILD_TEST,
                 )

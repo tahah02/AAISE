@@ -1,5 +1,3 @@
-"""Structured JSON logging, low-cardinality Prometheus metrics, OTel spans, and safe WorkflowEventORM writer."""
-
 import collections
 import contextlib
 import contextvars
@@ -96,8 +94,6 @@ def _format_labels(labels: dict[str, str]) -> str:
 
 
 class MetricsRegistry:
-    """Thread-safe low-cardinality Prometheus exposition registry."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._counters: dict[str, dict[tuple[tuple[str, str], ...], float]] = {}
@@ -240,7 +236,6 @@ def trace_span(
     attributes: dict[str, Any] | None = None,
     workflow_run_id: str | None = None,
 ) -> Generator[SpanRecord, None, None]:
-    """OTel-compatible tracing context manager with safe no-op fallback when opentelemetry is not installed."""
     run_id = workflow_run_id or get_workflow_run_id()
     record = SpanRecord(name=name, workflow_run_id=run_id, started_at=time.perf_counter())
     if attributes:
@@ -305,7 +300,6 @@ def record_workflow_event(
     *,
     commit: bool = False,
 ) -> WorkflowEventORM:
-    """Centralized, secret-safe WorkflowEventORM writer (flushes inside caller transaction)."""
     run_uuid = workflow_run_id if isinstance(workflow_run_id, uuid.UUID) else uuid.UUID(str(workflow_run_id))
     safe_body: dict[str, Any] = _sanitize_event_payload(payload or {})
     if phase:

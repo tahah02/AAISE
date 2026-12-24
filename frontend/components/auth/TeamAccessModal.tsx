@@ -41,12 +41,10 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Assign member form state
   const [selectedUserId, setSelectedUserId] = useState("");
   const [memberRole, setMemberRole] = useState<UserRole>("DEVELOPER");
   const [assigning, setAssigning] = useState(false);
 
-  // Create user form state (ADMIN only)
   const [newUsername, setNewUsername] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -155,7 +153,6 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-2xl bg-[#121317] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
       >
-        {/* Header */}
         <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="h-8 w-8 rounded-lg bg-white/[0.06] border border-white/[0.09] flex items-center justify-center text-zinc-200">
@@ -177,7 +174,6 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
           </button>
         </div>
 
-        {/* Tabs */}
         <div className="px-5 pt-2 border-b border-white/[0.07] flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -205,7 +201,6 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
           )}
         </div>
 
-        {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           {error && (
             <div

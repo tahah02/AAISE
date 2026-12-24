@@ -31,8 +31,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     install_global_log_sanitizer()
     install_structured_json_logging()
     from src.infrastructure.auth import validate_auth_startup_config
+    from src.infrastructure.db.session import validate_database_startup_config
 
     validate_auth_startup_config()
+    validate_database_startup_config()
     check_database_connection()
     from src.application.orchestration.orchestrator_service import reconcile_orphaned_workflow_runs
     from src.infrastructure.db.session import SessionLocal

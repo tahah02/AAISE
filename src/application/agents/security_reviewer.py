@@ -9,8 +9,11 @@ from sqlalchemy.orm import Session
 
 from src.application.agents.deterministic_sast import (
     compute_security_posture,
-    merge_security_findings,
     run_deterministic_sast,
+)
+from src.application.agents.sast_runner import (
+    DeterministicSASTRunner,
+    merge_and_deduplicate_findings,
 )
 from src.application.prompt_engine import prompt_wrapper
 from src.domain.agent_base import BaseAgent
@@ -179,8 +182,21 @@ class SecurityReviewerAgent(BaseAgent):
         local_secret_findings = self._scan_local_secret_files(channel_repo_path)
         local_secret_findings.extend(self._scan_local_secret_files(mock_repo_path, prefix="mock-vendor-api/"))
 
+        sast_runner = DeterministicSASTRunner()
+        channel_sast = sast_runner.scan_directory(channel_repo_path, target_repo="CHANNEL_APP")
+        mock_sast = (
+            sast_runner.scan_directory(mock_repo_path, target_repo="MOCK_VENDOR_API", prefix="mock-vendor-api/")
+            if mock_files
+            else None
+        )
+        tool_findings = list(channel_sast.findings) + (list(mock_sast.findings) if mock_sast else [])
+        sast_tools_status = list(channel_sast.tool_status) + (list(mock_sast.tool_status) if mock_sast else [])
+        active_sast_tools = sorted(
+            set(channel_sast.active_tools) | (set(mock_sast.active_tools) if mock_sast else set())
+        )
+
         det_findings, det_checks = run_deterministic_sast(files_data)
-        det_findings = local_secret_findings + det_findings
+        det_findings = merge_and_deduplicate_findings(local_secret_findings + tool_findings + det_findings, [])
         from src.infrastructure.logging_sanitizer import redact_sensitive_text
 
         for df in det_findings:
@@ -214,7 +230,7 @@ class SecurityReviewerAgent(BaseAgent):
             raw_content_data, files_data
         )
         llm_findings = content_data.get("findings", [])
-        findings_list = merge_security_findings(det_findings, llm_findings)
+        findings_list = merge_and_deduplicate_findings(det_findings, llm_findings)
 
         llm_checks = content_data.get("evaluated_checks", [])
         evaluated_checks = det_checks + [
@@ -258,10 +274,15 @@ class SecurityReviewerAgent(BaseAgent):
                 if isinstance(raw_wf_id, _uuid.UUID)
                 else (_uuid.UUID(str(raw_wf_id)) if raw_wf_id else None)
             )
+            scanner_label = (
+                "AGENT_SAST_AUDIT+" + "+".join(t.upper() for t in active_sast_tools)
+                if active_sast_tools
+                else "AGENT_SAST_AUDIT"
+            )
             scan = SecurityScanORM(
                 project_id=context.project_id,
                 workflow_run_id=wf_run_uuid,
-                scanner_type="AGENT_SAST_AUDIT",
+                scanner_type=scanner_label,
                 status=scan_status,
             )
             self.db.add(scan)
@@ -293,6 +314,9 @@ class SecurityReviewerAgent(BaseAgent):
                 "owasp_summary": owasp_summary,
                 "total_findings": len(findings_list),
                 "deterministic_findings_count": len(det_findings),
+                "sast_tool_findings_count": len(tool_findings),
+                "active_sast_tools": active_sast_tools,
+                "sast_tools_status": sast_tools_status,
                 "critical_or_high_count": critical_or_high,
                 "repos_scanned": repos_scanned,
                 "evaluated_checks": evaluated_checks,

@@ -61,6 +61,7 @@ class ApprovalGateType(str, Enum):
     QA_VERIFICATION = "QA_VERIFICATION"
     SECURITY_AUDIT = "SECURITY_AUDIT"
     RELEASE_PROMOTION = "RELEASE_PROMOTION"
+    BUDGET_PAUSED = "BUDGET_PAUSED"
 
 
 class ApprovalStatus(str, Enum):

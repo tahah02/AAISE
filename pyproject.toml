@@ -39,6 +39,9 @@ observability = [
     "opentelemetry-api>=1.28.0",
     "opentelemetry-sdk>=1.28.0",
 ]
+postgres = [
+    "psycopg[binary]>=3.2.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -17,6 +17,29 @@ Progress is tracked strictly through verifiable architectural milestones, not ar
 
 ---
 
+### [2026-12-24] Backend CI Fix 2: Eliminate Stale Python Bytecode Cache in Unit Test Regression Gate (Completed)
+- **Implemented Changes**:
+  - `src/application/agents/main_coder.py`: Forwarded optional `extra_env` in `_run_trusted()`; updated `_execute_unit_test_regression_check()` for Python repositories to clear stale `__pycache__` directories under the repo (skipping `.git`, `.venv`, `venv`, `node_modules`, and symlinks) and run `pytest` with `PYTHONDONTWRITEBYTECODE=1`, preventing 1-second `mtime`/same-size `.pyc` cache collisions on rapid self-healing edits and fast Linux CI filesystems.
+  - `tests/unit/test_main_coder_agent.py`: Updated `test_unit_test_regression_check_catches_python_pytest_failures_and_passes_when_fixed` to preserve original `calc.py` `mtime` via `os.utime()` on the same-size rewrite (deterministically exercising the stale-`.pyc` race) and surface `out_pass` on failure.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_main_coder_agent.py -v`: **`13 passed in 54.53s`** (exit code 0).
+  - `python -m py_compile src/application/agents/main_coder.py tests/unit/test_main_coder_agent.py`: **exit code 0**.
+
+---
+
+### [2026-12-24] Backend CI Fix: Cross-Platform Sandbox Executable Normalization & Scoped SQLite FK Listener (Completed)
+- **Implemented Changes**:
+  - `src/infrastructure/execution/docker_sandbox.py`: Updated `_normalize_executable_name()` to normalize backslashes using `PurePosixPath(raw_exe.replace("\\", "/"))` so Windows-style executable paths (e.g., `C:\venv\Scripts\python.exe`, `C:\Windows\System32\cmd.exe`) normalize identically on Linux CI (`ubuntu-latest`) and Windows.
+  - `tests/unit/test_docker_sandbox.py`: Added cross-platform regression assertion blocking `C:\Windows\System32\cmd.exe` in `test_command_allowlist_blocks_shells_cross_phase_and_host_path_escape`.
+  - `tests/integration/test_crud_operations.py`: Scoped `@event.listens_for(engine, "connect")` to the fixture's local SQLite `engine` instance instead of the global `Engine` class (removing the unused `Engine` import), preventing `PRAGMA foreign_keys=ON` from leaking onto PostgreSQL `psycopg` connections in `tests/integration/test_postgres_migrations_live.py`.
+- **Verification Evidence**:
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/unit/test_docker_sandbox.py -v`: **`17 passed in 23.09s`** (exit code 0).
+  - `python -m pytest -p no:locust -p no:langsmith -p no:hypothesis tests/integration/test_crud_operations.py tests/integration/test_postgres_migrations_live.py -v`: **`11 passed, 1 skipped in 22.32s`** (exit code 0; live PostgreSQL test skipped locally without `psycopg`).
+  - Post-CRUD isolation verification (`pytest.main` on `tests/integration/test_crud_operations.py` followed by fresh SQLite engine `PRAGMA foreign_keys` check): **`11 passed` & `CRUD_TESTS_PASSED_AND_ZERO_GLOBAL_LISTENER_LEAK`** (exit code 0).
+  - `python -m py_compile src/infrastructure/execution/docker_sandbox.py tests/unit/test_docker_sandbox.py tests/integration/test_crud_operations.py`: **exit code 0** (`ruff` and `mypy` are not installed in this host's global Python 3.11 environment; CI runs them in its dedicated workflow environment).
+
+---
+
 ### [2026-12-22] Step 216.1: Verified Upstream Docker Image Digests & Workflow-Scoped Persistent Cache Volume (Completed)
 - **Implemented Changes**:
   - `src/infrastructure/config.py`: Replaced placeholder digests with real multi-arch manifest-list SHA-256 digests verified directly via `docker buildx imagetools inspect`:

@@ -154,7 +154,6 @@ class OutputGuardrailService:
 
     @staticmethod
     def format_chat_response(text: str) -> str:
-        """Unified SDLC response formatter: unwrap JSON, strip emojis/em-dashes, redact sensitive data."""
         cleaned = (text or "").strip()
         if cleaned.startswith("{") and cleaned.endswith("}") and '"reply"' in cleaned:
             try:
@@ -288,7 +287,6 @@ class OutputGuardrailService:
         text: str,
         output_type: Literal["chat", "spec", "code", "diagnostic"] = "chat",
     ) -> str:
-        """Apply explicit type-aware Block vs. Redact output policy with safe audit logging."""
         if not text:
             return text
 

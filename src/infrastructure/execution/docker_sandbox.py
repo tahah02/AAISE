@@ -1,5 +1,3 @@
-"""Hardened Docker sandbox execution runner for generated project builds and tests."""
-
 import atexit
 import ctypes
 import json
@@ -11,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from src.application.guardrails.tool_gate import ToolGatePolicy
 from src.domain.enums import SandboxPhase, SandboxRuntime
@@ -145,9 +143,9 @@ def enforce_workspace_quota(workspace_path: Path, max_mb: int) -> int:
 
 
 def _normalize_executable_name(raw_exe: str) -> str:
-    name = Path(raw_exe).name.lower()
+    name = PurePosixPath(raw_exe.replace("\\", "/")).name.lower()
     if name.endswith((".exe", ".cmd", ".bat")):
-        name = Path(name).stem
+        name = PurePosixPath(name).stem
     return name
 
 
@@ -260,7 +258,6 @@ def validate_and_normalize_command(
 def _normalize_container_path_arg(arg: str, safe_cwd: Path) -> str:
     if arg.startswith("-"):
         return arg
-    # Detect Windows drive paths (e.g. D:\...) or POSIX absolute paths (/...)
     is_win_abs = len(arg) >= 3 and arg[1] == ":" and arg[2] in ("\\", "/")
     is_posix_abs = arg.startswith("/")
     if not (is_win_abs or is_posix_abs):

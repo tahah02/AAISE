@@ -9,7 +9,6 @@ function buildContentSecurityPolicy(): string {
     try {
       connectSources.add(new URL(configuredApi).origin);
     } catch {
-      // Ignore malformed env value; fall back to 'self'
     }
   }
 
@@ -39,7 +38,6 @@ function buildContentSecurityPolicy(): string {
 }
 
 const nextConfig: NextConfig = {
-  /* config options here */
   experimental: {
     agentUpgrade: "security",
   },

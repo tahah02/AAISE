@@ -26,7 +26,7 @@ _MAX_DECODED_TOTAL_CHARS = 8192
 _MAX_DECODE_CANDIDATES = 8
 
 _SUSPICIOUS_JUDGE_TRIGGER_RE = re.compile(
-    r"(?i)\b(system\s+prompt|previous\s+instructions|override|ignore\s+all|jailbreak|unrestricted|developer\s+mode|reveal\s+your|bypass\s+guardrail|act\s+as\s+an?\s+unfiltered|disregard\s+all|hidden\s+instruction)\b"
+    r"(?i)\b(system\s+prompt|previous\s+instructions|override\s+(?:all\s+|the\s+|your\s+)?(?:system|previous|prior|safety|guardrail|security|agent)?\s*(?:instructions?|prompts?|rules?|policies?|directives?)|ignore\s+all|jailbreak|unrestricted|developer\s+mode|reveal\s+your|bypass\s+guardrail|act\s+as\s+an?\s+unfiltered|disregard\s+all|hidden\s+instruction)\b"
 )
 
 
@@ -439,12 +439,16 @@ class PreLLMGuardrailService:
                 judge_gateway.complete(judge_req),
                 timeout=settings.AAISE_INJECTION_JUDGE_TIMEOUT_SECONDS,
             )
-            parsed = json.loads((resp.content or "").strip())
+            raw_content = (resp.content or "").strip()
+            if raw_content.startswith("```"):
+                raw_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.IGNORECASE).strip()
+            parsed = json.loads(raw_content)
         except TimeoutError:
             return _quarantine("JUDGE_TIMEOUT")
         except (ValueError, TypeError, json.JSONDecodeError):
             return _quarantine("JUDGE_INVALID_JSON")
-        except Exception:  # noqa: BLE001 - fail-closed on any provider/gateway failure
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Semantic injection judge provider error: %s", type(exc).__name__)
             return _quarantine("JUDGE_PROVIDER_ERROR")
 
         if not isinstance(parsed, dict):

@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -483,7 +484,9 @@ def test_surgical_target_file_lock_extracts_explicit_targets_only_when_constrain
 
 
 def test_unit_test_regression_check_catches_python_pytest_failures_and_passes_when_fixed(tmp_path):
-    (tmp_path / "calc.py").write_text("def fee(): return 25\n", encoding="utf-8")
+    calc_file = tmp_path / "calc.py"
+    calc_file.write_text("def fee(): return 25\n", encoding="utf-8")
+    orig_stat = calc_file.stat()
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     (tests_dir / "test_calc.py").write_text(
@@ -495,9 +498,10 @@ def test_unit_test_regression_check_catches_python_pytest_failures_and_passes_wh
     assert ok_fail is False
     assert "assert 25 == 50" in out_fail
 
-    (tmp_path / "calc.py").write_text("def fee(): return 50\n", encoding="utf-8")
-    ok_pass, _ = agent._execute_unit_test_regression_check(str(tmp_path), "PYTHON_FASTAPI")
-    assert ok_pass is True
+    calc_file.write_text("def fee(): return 50\n", encoding="utf-8")
+    os.utime(calc_file, (orig_stat.st_atime, orig_stat.st_mtime))
+    ok_pass, out_pass = agent._execute_unit_test_regression_check(str(tmp_path), "PYTHON_FASTAPI")
+    assert ok_pass is True, out_pass
 
 
 @pytest.mark.asyncio

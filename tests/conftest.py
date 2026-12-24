@@ -11,6 +11,7 @@ os.environ["ANONYMOUS_TELEMETRY"] = "False"
 @pytest.fixture(autouse=True)
 def _isolate_global_settings():
     from src.infrastructure.config import settings
+    from src.infrastructure.llm.resilience import default_circuit_breaker, default_rate_limiter
 
     orig_llm_config = settings._llm_config
     orig_llm_config_path = settings.LLM_CONFIG_PATH
@@ -18,6 +19,8 @@ def _isolate_global_settings():
     orig_jwt_secret = settings.AAISE_JWT_SECRET
     # Legacy unit/integration tests opt out of auth unless explicitly enabled (see test_auth_rbac.py)
     settings.AAISE_AUTH_ENABLED = False
+    default_rate_limiter.reset()
+    default_circuit_breaker.reset()
     try:
         yield
     finally:
@@ -25,3 +28,5 @@ def _isolate_global_settings():
         settings.LLM_CONFIG_PATH = orig_llm_config_path
         settings.AAISE_AUTH_ENABLED = orig_auth_enabled
         settings.AAISE_JWT_SECRET = orig_jwt_secret
+        default_rate_limiter.reset()
+        default_circuit_breaker.reset()

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   API_BASE,
+  isTrustedApiUrl,
   PermissionError,
   UnauthorizedError,
   authFetch,
@@ -186,6 +187,12 @@ test("Every protected API call sends Bearer token, while external URLs never rec
     URL.revokeObjectURL = origRevoke;
     delete (globalThis as Record<string, unknown>).document;
   }
+});
+
+test("Invalid API URL values are rejected without crashing", () => {
+  assert.equal(isTrustedApiUrl(undefined), false);
+  assert.equal(isTrustedApiUrl(null), false);
+  assert.equal(isTrustedApiUrl("   "), false);
 });
 
 test("Public login 401 returns inline error without firing onUnauthorized; protected 401 clears session", async () => {

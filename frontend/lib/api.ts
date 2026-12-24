@@ -67,7 +67,6 @@ function notifyUnauthorized(): void {
     try {
       listener();
     } catch {
-      // Ignore subscriber errors
     }
   });
 }
@@ -97,7 +96,6 @@ export function setAuthToken(token: string): void {
   try {
     storage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
   } catch {
-    // Ignore storage quota/disabled errors
   }
 }
 
@@ -107,11 +105,11 @@ export function clearAuthToken(): void {
   try {
     storage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
-    // Ignore storage errors
   }
 }
 
-export function isTrustedApiUrl(url: string): boolean {
+export function isTrustedApiUrl(url: string | null | undefined): boolean {
+  if (typeof url !== "string" || !url.trim()) return false;
   const trimmed = url.trim();
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     return true;
@@ -124,7 +122,6 @@ export function isTrustedApiUrl(url: string): boolean {
           return true;
         }
       } catch {
-        // Ignore malformed API_BASE
       }
     }
     if (typeof window !== "undefined" && window.location?.origin) {
@@ -421,7 +418,7 @@ export async function fetchProjects(): Promise<ProjectItem[]> {
 }
 
 export async function deleteProject(projectId: string): Promise<boolean> {
-  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}`, {
+  const res = await authFetch(`${API_BASE}/api/v1/projects/${projectId}?confirm=true`, {
     method: "DELETE",
   });
   await throwIfAuthError(res, "You do not have permission to delete this project.");
